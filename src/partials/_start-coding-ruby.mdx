@@ -5,7 +5,7 @@ ActiveRecord and Sequel also use. You need Ruby 3.1 or later and the gem: `gem i
 as they are. In a Rails app, the SQL in `migrate.rb` goes into a migration's `execute`.
 
 If your connection string has `sslmode=require`, the connection is encrypted but the server certificate is not
-checked. Write `sslmode=verify-full` in `DATABASE_URL` to check it.
+checked. Checking it needs a trusted root certificate; see [strict SSL](/deploy/tiger-cloud/tiger-cloud-aws/security/strict-ssl).
 
 ## Connect
 
@@ -43,8 +43,8 @@ conn = PG.connect(ENV.fetch("DATABASE_URL"))
 
 # Everything here runs inside one transaction: WITH NO DATA lets the continuous
 # aggregate be created without materializing, and the policy fills it.
-conn.transaction do |tx|
-  tx.exec(<<~SQL)
+conn.transaction do
+  conn.exec(<<~SQL)
     CREATE TABLE readings (
       time        TIMESTAMPTZ NOT NULL,
       sensor_id   INTEGER     NOT NULL,
@@ -60,10 +60,10 @@ conn.transaction do |tx|
 
   # The table comes with a columnstore policy that converts chunks older than
   # the chunk interval. To convert later, replace the policy.
-  tx.exec("CALL remove_columnstore_policy('readings')")
-  tx.exec("CALL add_columnstore_policy('readings', after => INTERVAL '3 days')")
+  conn.exec("CALL remove_columnstore_policy('readings')")
+  conn.exec("CALL add_columnstore_policy('readings', after => INTERVAL '3 days')")
 
-  tx.exec(<<~SQL)
+  conn.exec(<<~SQL)
     CREATE MATERIALIZED VIEW readings_hourly
     WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS
     SELECT
@@ -75,7 +75,7 @@ conn.transaction do |tx|
     GROUP BY bucket, sensor_id
     WITH NO DATA
   SQL
-  tx.exec(<<~SQL)
+  conn.exec(<<~SQL)
     SELECT add_continuous_aggregate_policy('readings_hourly',
       start_offset      => INTERVAL '3 days',
       end_offset        => INTERVAL '1 hour',
@@ -177,21 +177,21 @@ conn.close
 
 ```text
 Last hour, 15-minute averages for sensor 1:
-  2026-11-30 15:45  21.76
-  2026-11-30 16:00  22.48
-  2026-11-30 16:15  22.75
-  2026-11-30 16:30  22.57
-  2026-11-30 16:45  21.43
+  2026-11-30 15:45  22.37
+  2026-11-30 16:00  21.81
+  2026-11-30 16:15  22.52
+  2026-11-30 16:30  22.55
+  2026-11-30 16:45  22.15
 Last 3 hours from readings_hourly:
-  2026-11-30 14:00  sensor 1  22.65  49.9
-  2026-11-30 14:00  sensor 2  22.66  49.5
-  2026-11-30 14:00  sensor 3  22.70  49.3
-  2026-11-30 15:00  sensor 1  22.58  49.9
-  2026-11-30 15:00  sensor 2  22.61  49.8
-  2026-11-30 15:00  sensor 3  22.16  49.5
-  2026-11-30 16:00  sensor 1  22.55  49.7
-  2026-11-30 16:00  sensor 2  22.35  49.1
-  2026-11-30 16:00  sensor 3  22.14  50.0
+  2026-11-30 14:00  sensor 1  22.59  50.0
+  2026-11-30 14:00  sensor 2  22.45  49.5
+  2026-11-30 14:00  sensor 3  22.68  49.8
+  2026-11-30 15:00  sensor 1  22.51  49.9
+  2026-11-30 15:00  sensor 2  22.61  49.6
+  2026-11-30 15:00  sensor 3  22.78  49.5
+  2026-11-30 16:00  sensor 1  22.26  49.6
+  2026-11-30 16:00  sensor 2  22.04  49.9
+  2026-11-30 16:00  sensor 3  22.52  49.8
 ```
 
 ## Learn more
