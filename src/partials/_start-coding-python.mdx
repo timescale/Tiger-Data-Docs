@@ -1,475 +1,198 @@
 import * as C from "@constants";
-import { Callout } from "@stainless-api/docs/components";
-import { NumberedList, NumberedItem } from "@components/NumberedList";
-import IntegrationPrereqsSelfOnly from "./_prereqs-self-instance.mdx";
-import ConnectionDetails from "./_prereqs-connection-details.mdx";
-import { Prerequisites } from "@components/Prerequisites";
 
-<Prerequisites context="tutorial" id="prerequisites-python">
-<IntegrationPrereqsSelfOnly />
-<ConnectionDetails />
+Python talks to {C.TIMESCALE_DB} through [psycopg](https://www.psycopg.org/psycopg3/docs/), a {C.PG} driver.
+You need Python 3.10 or later and the driver: `pip install "psycopg[binary]"`. If your app still uses psycopg2,
+the SQL below is the same; only the driver calls differ. The files below run as they are.
 
-*   The `psycopg2` library installed.
-    For more information, see the [psycopg2 documentation](https://pypi.org/project/psycopg2/).
-*   (Optional) A [Python virtual environment](https://docs.python.org/3/library/venv.html).
-</Prerequisites>
+Tested on 2026-11-30 with psycopg 3.3.9, Python 3.14 and {C.TIMESCALE_DB} 2.32.1.
 
-## Connect to {C.TIMESCALE_DB}
+## Connect
 
-In this section, you create a connection to {C.TIMESCALE_DB} using the `psycopg2`
-library. This library is one of the most popular {C.PG} libraries for
-Python. It allows you to execute raw SQL queries efficiently and safely, and
-prevents common attacks such as SQL injection.
+`connect.py` reads `DATABASE_URL` from the environment, opens a connection, and reads the {C.TIMESCALE_DB}
+version, which proves the extension is there:
 
-<NumberedList>
+```python title="connect.py"
+import os
 
-<NumberedItem title="Import the psycogpg2 library:">
+import psycopg
 
-```python
-import psycopg2
+with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+    row = conn.execute(
+        "SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'"
+    ).fetchone()
+    print(f"Connected. TimescaleDB {row[0]}")
 ```
 
-</NumberedItem>
-
-<NumberedItem title={`Locate your ${C.TIMESCALE_DB} credentials`}>
-
-Use them to compose a connection string for `psycopg2`.
-
-You'll need:
-
-  *   password
-  *   username
-  *   host URL
-  *   port
-  *   database name
-
-</NumberedItem>
-
-<NumberedItem title="Compose your connection string variable">
-
-Use a [libpq connection string](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING) format:
-
-```python
-CONNECTION = "postgres://username:password@host:port/dbname"
+```text
+Connected. TimescaleDB 2.32.1
 ```
 
-If you require an SSL connection, use this version instead:
+## Create the schema
 
-```python
-CONNECTION = "postgres://username:password@host:port/dbname?sslmode=require"
+`migrate.py` is the {C.TIMESCALE_DB} part of a schema migration. It creates a {C.HYPERTABLE} with its
+{C.COLUMNSTORE} settings, replaces the default {C.COLUMNSTORE} policy with one that converts data after three
+days, and creates a {C.CAGG} that keeps hourly averages up to date.
+
+Everything runs inside one transaction, so it fits a migration tool as one step. `WITH NO DATA` is what makes
+that possible for the {C.CAGG}; the refresh policy fills it afterwards.
+
+```python title="migrate.py"
+import os
+
+import psycopg
+
+# Everything here runs inside one transaction: WITH NO DATA lets the continuous
+# aggregate be created without materializing, and the policy fills it.
+with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+    conn.execute("""
+        CREATE TABLE readings (
+            time        TIMESTAMPTZ NOT NULL,
+            sensor_id   INTEGER     NOT NULL,
+            temperature DOUBLE PRECISION,
+            humidity    DOUBLE PRECISION
+        ) WITH (
+            tsdb.hypertable,
+            tsdb.partition_column = 'time',
+            tsdb.chunk_interval = '1 day',
+            tsdb.segmentby = 'sensor_id'
+        )
+    """)
+
+    # The table comes with a columnstore policy that converts chunks older than
+    # the chunk interval. To convert later, replace the policy.
+    conn.execute("CALL remove_columnstore_policy('readings')")
+    conn.execute("CALL add_columnstore_policy('readings', after => INTERVAL '3 days')")
+
+    conn.execute("""
+        CREATE MATERIALIZED VIEW readings_hourly
+        WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS
+        SELECT
+            time_bucket('1 hour', time) AS bucket,
+            sensor_id,
+            avg(temperature) AS avg_temperature,
+            max(humidity)    AS max_humidity
+        FROM readings
+        GROUP BY bucket, sensor_id
+        WITH NO DATA
+    """)
+    conn.execute("""
+        SELECT add_continuous_aggregate_policy('readings_hourly',
+            start_offset      => INTERVAL '3 days',
+            end_offset        => INTERVAL '1 hour',
+            schedule_interval => INTERVAL '1 hour')
+    """)
+
+print("Schema created: readings, readings_hourly")
 ```
 
-Alternatively you can specify each parameter in the connection string as follows
-
-```python
-CONNECTION = "dbname=tsdb user=tsdbadmin password=secret host=host.com port=5432 sslmode=require"
+```text
+Schema created: readings, readings_hourly
 ```
 
-<Callout variant="warning">
+`timescaledb.materialized_only = false` makes the {C.CAGG} include rows newer than its last refresh, so a query
+sees the latest data without waiting for the policy.
 
+## Insert rows
 
-This method of composing a connection string is for test or development
-purposes only. For production, use environment variables for sensitive
-details like your password, hostname, and port number.
+`insert.py` shows the two ways an app writes time-series data: `executemany` for a few rows, and `COPY` for many.
 
-</Callout>
+```python title="insert.py"
+import os
+import random
+from datetime import datetime, timedelta, timezone
 
-</NumberedItem>
+import psycopg
 
-<NumberedItem title="Create a database session with psycopg2">
+now = datetime.now(timezone.utc)
 
-Use the `psycopg2` connect function to create a new database session and a new [cursor object](https://www.psycopg.org/docs/connection.html?highlight=cursor#connection.cursor) to interact with the database.
+with psycopg.connect(os.environ["DATABASE_URL"]) as conn, conn.cursor() as cur:
+    # A few rows: executemany with parameters.
+    cur.executemany(
+        "INSERT INTO readings (time, sensor_id, temperature, humidity) VALUES (%s, %s, %s, %s)",
+        [
+            (now, 1, 21.5, 40.0),
+            (now, 2, 22.1, 38.5),
+            (now, 3, 20.8, 45.2),
+        ],
+    )
 
-In your `main` function, add these lines:
+    # Many rows: COPY is the most efficient way to load data.
+    with cur.copy("COPY readings (time, sensor_id, temperature, humidity) FROM STDIN") as copy:
+        for minutes_ago in range(1, 3 * 24 * 60):
+            t = now - timedelta(minutes=minutes_ago)
+            for sensor_id in (1, 2, 3):
+                copy.write_row((t, sensor_id, 20 + random.random() * 5, 35 + random.random() * 15))
 
-```python
-CONNECTION = "postgres://username:password@host:port/dbname"
-with psycopg2.connect(CONNECTION) as conn:
-    cursor = conn.cursor()
-    # use the cursor to interact with your database
-    # cursor.execute("SELECT * FROM table")
+    count = conn.execute("SELECT count(*) FROM readings").fetchone()[0]
+    print(f"Inserted. readings now holds {count} rows")
 ```
 
-Alternatively, you can create a connection object and pass the object
-around as needed, like opening a cursor to perform database operations:
-
-```python
-CONNECTION = "postgres://username:password@host:port/dbname"
-conn = psycopg2.connect(CONNECTION)
-cursor = conn.cursor()
-# use the cursor to interact with your database
-cursor.execute("SELECT 'hello world'")
-print(cursor.fetchone())
+```text
+Inserted. readings now holds 12960 rows
 ```
 
-</NumberedItem>
+The `with psycopg.connect(...)` block commits when it ends. Without it, call `conn.commit()`.
 
-</NumberedList>
+## Query
 
-## Create a relational table
+`query.py` buckets raw readings with `time_bucket`, then reads the {C.CAGG} like any other table:
 
-In this section, you create a table called `sensors` which holds the ID, type,
-and location of your fictional sensors. Additionally, you create a hypertable
-called `sensor_data` which holds the measurements of those sensors. The
-measurements contain the time, sensor_id, temperature reading, and CPU
-percentage of the sensors.
+```python title="query.py"
+import os
 
-<NumberedList>
+import psycopg
 
-<NumberedItem title="Compose the SQL statement to create a relational table">
+with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+    # Aggregate raw readings into 15-minute buckets for the last hour.
+    print("Last hour, 15-minute averages for sensor 1:")
+    for bucket, avg_temperature in conn.execute(
+        """
+        SELECT time_bucket('15 minutes', time) AS bucket, avg(temperature)
+        FROM readings
+        WHERE sensor_id = %s AND time > now() - INTERVAL '1 hour'
+        GROUP BY bucket
+        ORDER BY bucket
+        """,
+        (1,),
+    ):
+        print(f"  {bucket:%Y-%m-%d %H:%M}  {avg_temperature:.2f}")
 
-This example creates a table called `sensors`, with columns `id`,
-`type` and `location`:
-
-```python
-query_create_sensors_table = """CREATE TABLE sensors (
-                                    id SERIAL PRIMARY KEY,
-                                    type VARCHAR(50),
-                                    location VARCHAR(50)
-                                );
-                                """
+    # Read the continuous aggregate like any other table.
+    print("Last 3 hours from readings_hourly:")
+    for bucket, sensor_id, avg_temperature, max_humidity in conn.execute(
+        """
+        SELECT bucket, sensor_id, avg_temperature, max_humidity
+        FROM readings_hourly
+        WHERE bucket > now() - INTERVAL '3 hours'
+        ORDER BY bucket, sensor_id
+        """
+    ):
+        print(f"  {bucket:%Y-%m-%d %H:%M}  sensor {sensor_id}  {avg_temperature:.2f}  {max_humidity:.1f}")
 ```
 
-</NumberedItem>
-
-<NumberedItem title="Execute the query and commit the changes">
-
-Open a cursor, execute the query you created in the previous step, and commit the query to make the changes persistent. Afterward, close the cursor to clean up:
-
-```python
-cursor = conn.cursor()
-# see definition in Step 1
-cursor.execute(query_create_sensors_table)
-conn.commit()
-cursor.close()
+```text
+Last hour, 15-minute averages for sensor 1:
+  2026-11-30 15:15  22.11
+  2026-11-30 15:30  22.41
+  2026-11-30 15:45  22.55
+  2026-11-30 16:00  22.59
+  2026-11-30 16:15  22.62
+Last 3 hours from readings_hourly:
+  2026-11-30 14:00  sensor 1  22.57  49.7
+  2026-11-30 14:00  sensor 2  22.43  49.6
+  2026-11-30 14:00  sensor 3  22.61  49.3
+  2026-11-30 15:00  sensor 1  22.54  49.9
+  2026-11-30 15:00  sensor 2  22.36  49.9
+  2026-11-30 15:00  sensor 3  22.60  49.9
+  2026-11-30 16:00  sensor 1  22.60  49.5
+  2026-11-30 16:00  sensor 2  22.79  47.7
+  2026-11-30 16:00  sensor 3  22.88  49.8
 ```
 
-</NumberedItem>
 
-</NumberedList>
+## Learn more
 
-## Create a hypertable
-
-When you have created the relational table, you can create a hypertable.
-Creating tables and indexes, altering tables, inserting data, selecting data,
-and most other tasks are executed on the hypertable.
-
-<NumberedList>
-
-<NumberedItem title="Create the `CREATE TABLE` SQL statement for your hypertable">
-
-Notice how the hypertable has the compulsory time column:
-
-```python
-# create sensor data hypertable
-query_create_sensordata_table = """CREATE TABLE sensor_data (
-                                        time TIMESTAMPTZ NOT NULL,
-                                        sensor_id INTEGER,
-                                        temperature DOUBLE PRECISION,
-                                        cpu DOUBLE PRECISION,
-                                        FOREIGN KEY (sensor_id) REFERENCES sensors (id)
-                                    );
-                                    """
-```
-
-</NumberedItem>
-
-<NumberedItem title="Convert the table to a hypertable">
-
-Formulate a `SELECT` statement that converts the `sensor_data` table to a hypertable. You must specify the table name to convert to a hypertable, and
-the name of the time column as the two arguments. For more information, see
-the [`create_hypertable` docs](/reference/timescaledb/hypertables/create_hypertable):
-
-```python
-query_create_sensordata_hypertable = "SELECT create_hypertable('sensor_data', by_range('time'));"
-```
-
-<Callout variant="note">
-
-
-The `by_range` dimension builder is an addition to {C.TIMESCALE_DB} 2.13.
-
-</Callout>
-
-</NumberedItem>
-
-<NumberedItem title="Execute the statements and commit your changes">
-
-Open a cursor with the connection, execute the statements from the previous steps, commit your changes, and close the cursor:
-
-```python
-cursor = conn.cursor()
-cursor.execute(query_create_sensordata_table)
-cursor.execute(query_create_sensordata_hypertable)
-# commit changes to the database to make changes persistent
-conn.commit()
-cursor.close()
-```
-
-</NumberedItem>
-
-</NumberedList>
-
-## Insert rows of data
-
-You can insert data into your hypertables in several different ways. In this
-section, you can use `psycopg2` with prepared statements, or you can use
-`pgcopy` for a faster insert.
-
-<NumberedList>
-
-<NumberedItem title="Insert relational data into the `sensors` table">
-
-Open a cursor with a connection to the database, use prepared statements to formulate the `INSERT` SQL statement, and then execute that statement:
-
-```python
-sensors = [('a', 'floor'), ('a', 'ceiling'), ('b', 'floor'), ('b', 'ceiling')]
-cursor = conn.cursor()
-for sensor in sensors:
-  try:
-    cursor.execute("INSERT INTO sensors (type, location) VALUES (%s, %s);",
-                (sensor[0], sensor[1]))
-  except (Exception, psycopg2.Error) as error:
-    print(error.pgerror)
-conn.commit()
-```
-
-</NumberedItem>
-
-<NumberedItem title="(Optional) Use separate SQL and data variables">
-
-Alternatively, you can pass variables to the `cursor.execute` function and separate the formulation of the SQL statement, `SQL`, from the data being passed with it into the prepared statement, `data`:
-
-```python
-SQL = "INSERT INTO sensors (type, location) VALUES (%s, %s);"
-sensors = [('a', 'floor'), ('a', 'ceiling'), ('b', 'floor'), ('b', 'ceiling')]
-cursor = conn.cursor()
-for sensor in sensors:
-  try:
-    data = (sensor[0], sensor[1])
-    cursor.execute(SQL, data)
-  except (Exception, psycopg2.Error) as error:
-    print(error.pgerror)
-conn.commit()
-```
-
-</NumberedItem>
-
-</NumberedList>
-
-If you choose to use `pgcopy` instead, install the `pgcopy` package
-[using pip](https://pypi.org/project/pgcopy/), and then add this line to your list of
-`import` statements:
-
-```python
-from pgcopy import CopyManager
-```
-
-<NumberedList>
-
-<NumberedItem title="Generate random sensor data">
-
-Use the `generate_series` function provided by {C.PG}. This example inserts a total of 480 rows of data (4
-readings, every 5 minutes, for 24 hours). In your application, this would be
-the query that saves your time-series data into the hypertable:
-
-```python
-# for sensors with ids 1-4
-for id in range(1, 4, 1):
-    data = (id,)
-    # create random data
-    simulate_query = """SELECT generate_series(now() - interval '24 hour', now(), interval '5 minute') AS time,
-                            %s as sensor_id,
-                            random()*100 AS temperature,
-                            random() AS cpu;
-                            """
-    cursor.execute(simulate_query, data)
-    values = cursor.fetchall()
-```
-
-</NumberedItem>
-
-<NumberedItem title="Define the column names for the target table">
-
-This example uses the `sensor_data` hypertable created earlier. This hypertable
-consists of columns named `time`, `sensor_id`, `temperature` and `cpu`. The
-column names are defined in a list of strings called `cols`:
-
-```python
-cols = ['time', 'sensor_id', 'temperature', 'cpu']
-```
-
-</NumberedItem>
-
-<NumberedItem title="Insert data using pgcopy CopyManager">
-
-Create an instance of the `pgcopy` CopyManager, `mgr`, and pass the connection variable, hypertable name, and list of column names. Then use the `copy` function to insert the data quickly.
-
-```python
-mgr = CopyManager(conn, 'sensor_data', cols)
-mgr.copy(values)
-```
-
-</NumberedItem>
-
-<NumberedItem title="Commit to persist changes:">
-
-```python
-conn.commit()
-```
-
-</NumberedItem>
-
-<NumberedItem title={`(Optional) Full sample code for pgcopy insert`}>
-
-The full sample code to insert data into {C.TIMESCALE_DB} using `pgcopy`, using the example of sensor data from four sensors:
-
-```python
-# insert using pgcopy
-def fast_insert(conn):
-    cursor = conn.cursor()
-
-    # for sensors with ids 1-4
-    for id in range(1, 4, 1):
-        data = (id,)
-        # create random data
-        simulate_query = """SELECT generate_series(now() - interval '24 hour', now(), interval '5 minute') AS time,
-                                %s as sensor_id,
-                                random()*100 AS temperature,
-                                random() AS cpu;
-                                """
-        cursor.execute(simulate_query, data)
-        values = cursor.fetchall()
-
-        # column names of the table you're inserting into
-        cols = ['time', 'sensor_id', 'temperature', 'cpu']
-
-        # create copy manager with the target table and insert
-        mgr = CopyManager(conn, 'sensor_data', cols)
-        mgr.copy(values)
-
-    # commit after all sensor data is inserted
-    # could also commit after each sensor insert is done
-    conn.commit()
-```
-
-</NumberedItem>
-
-<NumberedItem title="(Optional) You can also check if the insertion worked:">
-
-```python
-cursor.execute("SELECT * FROM sensor_data LIMIT 5;")
-print(cursor.fetchall())
-```
-
-</NumberedItem>
-
-</NumberedList>
-
-## Execute a query
-
-This section covers how to execute queries against your database.
-
-The first procedure shows a simple `SELECT *` query. For more complex queries,
-you can use prepared statements to ensure queries are executed safely against
-the database.
-
-For more information about properly using placeholders in `psycopg2`, see the
-[basic module usage document](https://www.psycopg.org/docs/usage.html).
-For more information about how to execute more complex queries in `psycopg2`,
-see the [psycopg2 documentation](https://www.psycopg.org/docs/usage.html).
-
-### Execute a query
-
-<NumberedList>
-
-<NumberedItem title="Define the SQL query">
-
-This example is a simple `SELECT` statement querying each row from the previously created `sensor_data` table.
-
-```python
-query = "SELECT * FROM sensor_data;"
-```
-
-</NumberedItem>
-
-<NumberedItem title="Execute the query">
-
-Open a cursor from the existing database connection, `conn`, and then execute the query you defined:
-
-```python
-cursor = conn.cursor()
-query = "SELECT * FROM sensor_data;"
-cursor.execute(query)
-```
-
-</NumberedItem>
-
-<NumberedItem title="Access the query results">
-
-Use one of `psycopg2`'s [results retrieval methods](https://www.psycopg.org/docs/cursor.html),
-such as `fetchall()` or `fetchmany()`. This example prints the results of
-the query, row by row. Note that the result of `fetchall()` is a list of
-tuples, so you can handle them accordingly:
-
-```python
-cursor = conn.cursor()
-query = "SELECT * FROM sensor_data;"
-cursor.execute(query)
-for row in cursor.fetchall():
-    print(row)
-cursor.close()
-```
-
-</NumberedItem>
-
-<NumberedItem title="(Optional) Use DictCursor for dictionary results">
-
-If you want a list of dictionaries instead, define the cursor using [`DictCursor`](https://www.psycopg.org/docs/extras.html#dictionary-like-cursor):
-
-```python
-cursor = conn.cursor(cursor_factory=psycopg2.extras.DictCursor)
-```
-
-Using this cursor, `cursor.fetchall()` returns a list of dictionary-like objects.
-
-</NumberedItem>
-
-</NumberedList>
-
-For more complex queries, you can use prepared statements to ensure queries are
-executed safely against the database.
-
-### Execute queries using prepared statements
-
-<NumberedList>
-
-<NumberedItem title="Write the query using prepared statements:">
-
-```python
-# query with placeholders
-cursor = conn.cursor()
-query = """
-           SELECT time_bucket('5 minutes', time) AS five_min, avg(cpu)
-           FROM sensor_data
-           JOIN sensors ON sensors.id = sensor_data.sensor_id
-           WHERE sensors.location = %s AND sensors.type = %s
-           GROUP BY five_min
-           ORDER BY five_min DESC;
-           """
-location = "floor"
-sensor_type = "a"
-data = (location, sensor_type)
-cursor.execute(query, data)
-results = cursor.fetchall()
-```
-
-</NumberedItem>
-
-</NumberedList>
-
-
-
-
-
-
+- [Hypertables](/learn/hypertables/creating-and-configuring-hypertables): the `CREATE TABLE ... WITH` options.
+- [Basic compression with hypercore](/build/how-to/basic-compression): `segmentby`, `orderby` and the policy.
+- [Continuous aggregates](/learn/continuous-aggregates): how refresh policies and real-time aggregation work.
+- [psycopg documentation](https://www.psycopg.org/psycopg3/docs/): connection pools, async, and row factories.

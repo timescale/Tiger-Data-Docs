@@ -323,6 +323,7 @@ export default defineConfig({
                 { label: "5-minute quickstart", link: "/get-started/quickstart/quickstart-5-minutes" },
                 { label: "Create a Tiger Cloud account", link: "/get-started/quickstart/create-account" },
                 { label: "Create a Tiger Cloud service", link: "/get-started/quickstart/create-service" },
+                { label: "Connect your app", link: "/get-started/quickstart/connect-your-app-cloud" },
                 { label: "Supported regions", link: "/get-started/supported-regions" },
               ],
             },
@@ -863,7 +864,6 @@ export default defineConfig({
                   collapsed: true,
                   items: [
                     { label: "Overview", link: "/integrate/code" },
-                    { label: "Connect your app", link: "/integrate/code/connect-your-app" },
                     { label: "Prisma", link: "/integrate/code/prisma" },
                   ],
                 },
