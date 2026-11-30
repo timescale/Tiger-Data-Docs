@@ -1937,9 +1937,21 @@ export default defineConfig({
       // The REST reference lists only the pages the site links: the overview and the topic
       // pages. The pages Stainless generates from the spec are noindexed by the route middleware.
       filter: (page: string) => !isRestReferencePath(page) || isRestReferencePage(page),
-    }), ...(process.env.SENTRY_DSN
+    }), ...(process.env.PUBLIC_SENTRY_DSN
+      // Browser errors only: the site is static, so there is no server to instrument. The SDK
+      // options live in sentry.client.config.ts; the integration's own option passthrough is
+      // deprecated. Source maps stay off until an auth token is set up (EDU-992).
       ? [sentry({
-          dsn: process.env.SENTRY_DSN,
+          clientInitPath: "sentry.client.config.ts",
+          enabled: { client: true, server: false },
+          sourcemaps: { disable: true },
+          telemetry: false,
+          bundleSizeOptimizations: {
+            excludeTracing: true,
+            excludeReplayIframe: true,
+            excludeReplayShadowDom: true,
+            excludeReplayWorker: true,
+          },
         })]
       : [])],
 
