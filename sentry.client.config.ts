@@ -8,6 +8,5 @@ Sentry.init({
   environment: import.meta.env.PUBLIC_VERCEL_ENV ?? "development",
   release: import.meta.env.PUBLIC_VERCEL_GIT_COMMIT_SHA,
   sampleRate: 1.0,
-  tracesSampleRate: 0,
   sendDefaultPii: false,
 });
