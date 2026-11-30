@@ -17,13 +17,14 @@ too many small {C.CHUNK}s can slow query planning and reduce {C.COLUMNSTORE} eff
 The {C.CHUNK} interval is the time range each {C.CHUNK} covers. It determines how many
 {C.CHUNK}s you get for a given time range:
 
-- **Default**: 7 days for timestamp columns. For integer columns, defaults vary by type
+- **Default**: 7 days for timestamp, date, and UUIDv7 columns. For integer columns, defaults vary by type
   (`smallint`: 10,000, `integer`: 100,000, `bigint`: 1,000,000).
 - **New {C.CHUNK}s only**: Changing the interval with
   [`set_chunk_time_interval()`](/reference/timescaledb/hypertables/set_chunk_time_interval)
   affects only {C.CHUNK}s created after the change. Existing {C.CHUNK}s keep their original
   boundaries.
-- **Minimum**: For timestamp types, intervals shorter than 1 second trigger a warning.
+- **Minimum**: An integer interval on a timestamp column is read as microseconds. A value below
+  1,000,000 (one second) triggers a warning.
 
 ## Sizing guideline
 
@@ -78,7 +79,8 @@ Or change it for an existing {C.HYPERTABLE}:
 SELECT set_chunk_time_interval('sensor_data', INTERVAL '1 day');
 ```
 
-You can also set a global default for all new {C.HYPERTABLE}s:
+You can also set a default for new {C.HYPERTABLE}s partitioned on a timestamp, date, or UUIDv7
+column. `SET` applies to the current session:
 
 ```sql
 SET timescaledb.default_chunk_time_interval = '1 day';
@@ -131,23 +133,26 @@ target: cloud, self-hosted
 3. [self-hosted] run SQL: `CREATE EXTENSION IF NOT EXISTS timescaledb;`
 4. run SQL: `CREATE TABLE readings (ts TIMESTAMPTZ NOT NULL, reading INT) WITH (tsdb.hypertable);`
 5. expect rows: `SELECT 1 FROM timescaledb_information.dimensions WHERE hypertable_name = 'readings' AND time_interval = INTERVAL '7 days'`
-6. run SQL: `CREATE TABLE counters_small (k SMALLINT NOT NULL, hits INT) WITH (tsdb.hypertable, tsdb.partition_column = 'k');`
-7. run SQL: `CREATE TABLE counters_int (k INTEGER NOT NULL, hits INT) WITH (tsdb.hypertable, tsdb.partition_column = 'k');`
-8. run SQL: `CREATE TABLE counters_big (k BIGINT NOT NULL, hits INT) WITH (tsdb.hypertable, tsdb.partition_column = 'k');`
-9. expect rows: `SELECT 1 FROM timescaledb_information.dimensions WHERE (hypertable_name, integer_interval) IN (('counters_small', 10000), ('counters_int', 100000), ('counters_big', 1000000)) HAVING count(*) = 3`
-10. run SQL: `INSERT INTO readings SELECT t, 1 FROM generate_series('2026-01-01 00:00+00'::timestamptz, '2026-01-20 00:00+00', INTERVAL '1 hour') AS t;`
-11. run SQL: `SELECT set_chunk_time_interval('readings', INTERVAL '2 hours');`
-12. run SQL: `INSERT INTO readings SELECT t, 2 FROM generate_series('2026-02-01 00:00+00'::timestamptz, '2026-02-01 05:00+00', INTERVAL '1 hour') AS t;`
-13. expect rows: `SELECT 1 FROM timescaledb_information.chunks WHERE hypertable_name = 'readings' HAVING count(*) FILTER (WHERE range_end - range_start = INTERVAL '7 days') = 3 AND count(*) FILTER (WHERE range_end - range_start = INTERVAL '2 hours') = 3`
-14. run SQL: `CREATE TABLE sensor_data (time TIMESTAMPTZ NOT NULL, device_id INT, value DOUBLE PRECISION) WITH (timescaledb.hypertable, timescaledb.chunk_interval = '1 day');`
-15. expect rows: `SELECT 1 FROM timescaledb_information.dimensions WHERE hypertable_name = 'sensor_data' AND time_interval = INTERVAL '1 day'`
-16. run SQL: `SELECT set_chunk_time_interval('sensor_data', INTERVAL '1 day');`
-17. run SQL:
+6. run SQL: `CREATE TABLE daily (d DATE NOT NULL, total NUMERIC) WITH (tsdb.hypertable, tsdb.partition_column = 'd');`
+7. run SQL: `CREATE TABLE orders (id UUID NOT NULL, amount NUMERIC) WITH (tsdb.hypertable, tsdb.partition_column = 'id');`
+8. expect rows: `SELECT 1 FROM timescaledb_information.dimensions WHERE hypertable_name IN ('daily', 'orders') AND time_interval = INTERVAL '7 days' HAVING count(*) = 2`
+9. run SQL: `CREATE TABLE counters_small (k SMALLINT NOT NULL, hits INT) WITH (tsdb.hypertable, tsdb.partition_column = 'k');`
+10. run SQL: `CREATE TABLE counters_int (k INTEGER NOT NULL, hits INT) WITH (tsdb.hypertable, tsdb.partition_column = 'k');`
+11. run SQL: `CREATE TABLE counters_big (k BIGINT NOT NULL, hits INT) WITH (tsdb.hypertable, tsdb.partition_column = 'k');`
+12. expect rows: `SELECT 1 FROM timescaledb_information.dimensions WHERE (hypertable_name, integer_interval) IN (('counters_small', 10000), ('counters_int', 100000), ('counters_big', 1000000)) HAVING count(*) = 3`
+13. run SQL: `INSERT INTO readings SELECT t, 1 FROM generate_series('2026-01-01 00:00+00'::timestamptz, '2026-01-20 00:00+00', INTERVAL '1 hour') AS t;`
+14. run SQL: `SELECT set_chunk_time_interval('readings', INTERVAL '2 hours');`
+15. run SQL: `INSERT INTO readings SELECT t, 2 FROM generate_series('2026-02-01 00:00+00'::timestamptz, '2026-02-01 05:00+00', INTERVAL '1 hour') AS t;`
+16. expect rows: `SELECT 1 FROM timescaledb_information.chunks WHERE hypertable_name = 'readings' HAVING count(*) FILTER (WHERE range_end - range_start = INTERVAL '7 days') = 3 AND count(*) FILTER (WHERE range_end - range_start = INTERVAL '2 hours') = 3`
+17. run SQL: `CREATE TABLE sensor_data (time TIMESTAMPTZ NOT NULL, device_id INT, value DOUBLE PRECISION) WITH (timescaledb.hypertable, timescaledb.chunk_interval = '1 day');`
+18. expect rows: `SELECT 1 FROM timescaledb_information.dimensions WHERE hypertable_name = 'sensor_data' AND time_interval = INTERVAL '1 day'`
+19. run SQL: `SELECT set_chunk_time_interval('sensor_data', INTERVAL '1 day');`
+20. run SQL:
     SET timescaledb.default_chunk_time_interval = '1 day';
     CREATE TABLE gauges (ts TIMESTAMPTZ NOT NULL, level REAL) WITH (tsdb.hypertable);
-18. expect rows: `SELECT 1 FROM timescaledb_information.dimensions WHERE hypertable_name = 'gauges' AND time_interval = INTERVAL '1 day'`
+21. expect rows: `SELECT 1 FROM timescaledb_information.dimensions WHERE hypertable_name = 'gauges' AND time_interval = INTERVAL '1 day'`
 
 Not scripted:
-- How the chunk interval works: the minimum-interval warning; no verb asserts a WARNING.
+- How the chunk interval works: the microsecond warning; no verb asserts a WARNING.
 
 </TestPlan>

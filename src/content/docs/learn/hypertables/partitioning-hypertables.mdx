@@ -56,9 +56,10 @@ CREATE TABLE events (
 );
 ```
 
-If you use background policies like retention or {C.COLUMNSTORE}, set
-[`integer_now_func`](/reference/timescaledb/hypertables/set_integer_now_func) so those
-policies know what "current" means:
+`CREATE TABLE ... WITH` also adds a {C.COLUMNSTORE} policy. On an integer column, policies need
+[`integer_now_func`](/reference/timescaledb/hypertables/set_integer_now_func) to know what
+"current" means: the {C.COLUMNSTORE} policy's job fails until you set it, and you cannot add a
+retention policy without it.
 
 ```sql
 CREATE OR REPLACE FUNCTION epoch_ms_now() RETURNS BIGINT
@@ -135,21 +136,20 @@ target: cloud, self-hosted
 13. expect rows: `SELECT 1 FROM timescaledb_information.chunks WHERE hypertable_name = 'orders'`
 14. run SQL: `CREATE TABLE events (epoch_ms BIGINT NOT NULL, device_id INT, payload JSONB) WITH (timescaledb.hypertable, timescaledb.partition_column = 'epoch_ms', timescaledb.chunk_interval = 86400000);`
 15. expect rows: `SELECT 1 FROM timescaledb_information.dimensions WHERE hypertable_name = 'events' AND integer_interval = 86400000`
-16. expect error containing `drop_after`: `SELECT add_retention_policy('events', drop_after => 2592000000)`
-17. run SQL: `CREATE OR REPLACE FUNCTION epoch_ms_now() RETURNS BIGINT LANGUAGE SQL STABLE AS $$ SELECT (extract(epoch FROM now()) * 1000)::BIGINT $$;`
-18. run SQL: `SELECT set_integer_now_func('events', 'epoch_ms_now');`
-19. expect rows: `SELECT 1 FROM timescaledb_information.dimensions WHERE hypertable_name = 'events' AND integer_now_func = 'epoch_ms_now'`
-20. run SQL: `SELECT add_retention_policy('events', drop_after => 2592000000);`
-21. expect rows: `SELECT 1 FROM timescaledb_information.jobs WHERE hypertable_name = 'events' AND proc_name = 'policy_retention'`
-22. run SQL: `ALTER TABLE events SET (timescaledb.enable_columnstore = true, timescaledb.segmentby = 'device_id');`
-23. run SQL: `CALL remove_columnstore_policy('events', if_exists => true);`
-24. run SQL: `CALL add_columnstore_policy('events', after => 604800000);`
-25. expect rows: `SELECT 1 FROM timescaledb_information.jobs WHERE hypertable_name = 'events' AND proc_name = 'policy_compression' AND config->>'compress_after' = '604800000'`
-26. run SQL: `CREATE TABLE my_table (ts TIMESTAMPTZ NOT NULL, device_id INT NOT NULL, reading REAL) WITH (tsdb.hypertable);`
-27. run SQL: `SELECT add_dimension('my_table', by_hash('device_id', 4));`
-28. expect rows: `SELECT 1 FROM timescaledb_information.dimensions WHERE hypertable_name = 'my_table' AND column_name = 'device_id' AND dimension_type = 'Space' AND num_partitions = 4`
-29. run SQL: `INSERT INTO my_table SELECT '2026-03-10 12:00+00', d, 1 FROM generate_series(1, 8) AS d;`
-30. expect rows: `SELECT 1 FROM timescaledb_information.chunks WHERE hypertable_name = 'my_table' HAVING count(*) > 1`
-31. expect error containing `device_id`: `CREATE UNIQUE INDEX ON my_table (ts)`
-32. expect error containing `does not exist`: `SELECT by_hash('device_id')`
+16. expect rows: `SELECT 1 FROM timescaledb_information.jobs WHERE hypertable_name = 'events' AND proc_name = 'policy_compression' AND config->>'compress_after' = '86400000'`
+17. expect error containing `integer_now function not set`: `DO $$ DECLARE j INT; BEGIN SELECT job_id INTO j FROM timescaledb_information.jobs WHERE hypertable_name = 'events' AND proc_name = 'policy_compression'; CALL run_job(j); END $$`
+18. expect error containing `drop_after`: `SELECT add_retention_policy('events', drop_after => 2592000000)`
+19. run SQL: `CREATE OR REPLACE FUNCTION epoch_ms_now() RETURNS BIGINT LANGUAGE SQL STABLE AS $$ SELECT (extract(epoch FROM now()) * 1000)::BIGINT $$;`
+20. run SQL: `SELECT set_integer_now_func('events', 'epoch_ms_now');`
+21. expect rows: `SELECT 1 FROM timescaledb_information.dimensions WHERE hypertable_name = 'events' AND integer_now_func = 'epoch_ms_now'`
+22. run SQL: `DO $$ DECLARE j INT; BEGIN SELECT job_id INTO j FROM timescaledb_information.jobs WHERE hypertable_name = 'events' AND proc_name = 'policy_compression'; CALL run_job(j); END $$;`
+23. run SQL: `SELECT add_retention_policy('events', drop_after => 2592000000);`
+24. expect rows: `SELECT 1 FROM timescaledb_information.jobs WHERE hypertable_name = 'events' AND proc_name = 'policy_retention'`
+25. run SQL: `CREATE TABLE my_table (ts TIMESTAMPTZ NOT NULL, device_id INT NOT NULL, reading REAL) WITH (tsdb.hypertable);`
+26. run SQL: `SELECT add_dimension('my_table', by_hash('device_id', 4));`
+27. expect rows: `SELECT 1 FROM timescaledb_information.dimensions WHERE hypertable_name = 'my_table' AND column_name = 'device_id' AND dimension_type = 'Space' AND num_partitions = 4`
+28. run SQL: `INSERT INTO my_table SELECT '2026-03-10 12:00+00', d, 1 FROM generate_series(1, 8) AS d;`
+29. expect rows: `SELECT 1 FROM timescaledb_information.chunks WHERE hypertable_name = 'my_table' HAVING count(*) > 1`
+30. expect error containing `device_id`: `CREATE UNIQUE INDEX ON my_table (ts)`
+31. expect error containing `does not exist`: `SELECT by_hash('device_id')`
 </TestPlan>
