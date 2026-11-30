@@ -7,6 +7,7 @@ keywords: [continuous aggregates, real-time aggregates]
 
 import * as C from "@constants";
 import { NumberedList, NumberedItem } from "@components/NumberedList";
+import TestPlan from "@components/TestPlan.astro";
 import CaggsRealTimeHistoricalDataRefreshes from "../../../../partials/_caggs-real-time-historical-data-refreshes.mdx";
 import RealTimeAgg from "../../../../partials/_real-time-aggregates.mdx";
 
@@ -59,3 +60,34 @@ ALTER MATERIALIZED VIEW table_name set (timescaledb.materialized_only = true);
   Toggle `materialized_only` and other settings.
 
 For more information, see the [troubleshooting section](/build/tips-and-tricks/troubleshoot-continuous-aggregates).
+
+<TestPlan>
+target: cloud, self-hosted
+
+1. fork the service
+2. [cloud] select the service
+3. [self-hosted] run SQL: `CREATE EXTENSION IF NOT EXISTS timescaledb;`
+4. run SQL: `CREATE TABLE readings (ts TIMESTAMPTZ NOT NULL, sensor INT NOT NULL, reading DOUBLE PRECISION) WITH (tsdb.hypertable);`
+5. run SQL: `INSERT INTO readings SELECT t, 1, 10 FROM generate_series('2026-01-01 00:00+00'::timestamptz, '2026-01-05 23:00+00', INTERVAL '1 hour') AS t;`
+6. run SQL: `CREATE MATERIALIZED VIEW table_name WITH (timescaledb.continuous) AS SELECT time_bucket('1 day', ts) AS day, count(*) AS n FROM readings GROUP BY 1;`
+7. expect rows: `SELECT 1 FROM timescaledb_information.continuous_aggregates WHERE view_name = 'table_name' AND materialized_only`
+8. expect rows: `SELECT 1 FROM table_name WHERE day = '2026-01-02 00:00+00' AND n = 24`
+9. run SQL: `INSERT INTO readings VALUES (now(), 1, 10);`
+10. expect no rows: `SELECT 1 FROM table_name WHERE day = time_bucket('1 day', now())`
+11. run SQL: `ALTER MATERIALIZED VIEW table_name set (timescaledb.materialized_only = false);`
+12. expect rows: `SELECT 1 FROM timescaledb_information.continuous_aggregates WHERE view_name = 'table_name' AND NOT materialized_only`
+13. expect rows: `SELECT 1 FROM table_name WHERE day = time_bucket('1 day', now())`
+14. run SQL: `INSERT INTO readings VALUES ('2026-01-02 06:30+00', 2, 10);`
+15. expect rows: `SELECT 1 FROM table_name WHERE day = '2026-01-02 00:00+00' AND n = 24`
+16. run SQL: `CALL refresh_continuous_aggregate('table_name', '2026-01-02 00:00+00', '2026-01-03 00:00+00');`
+17. expect rows: `SELECT 1 FROM table_name WHERE day = '2026-01-02 00:00+00' AND n = 25`
+18. run SQL: `ALTER MATERIALIZED VIEW table_name set (timescaledb.materialized_only = true);`
+19. expect rows: `SELECT 1 FROM timescaledb_information.continuous_aggregates WHERE view_name = 'table_name' AND materialized_only`
+20. expect no rows: `SELECT 1 FROM table_name WHERE day = time_bucket('1 day', now())`
+21. run SQL: `CREATE MATERIALIZED VIEW sensor_hourly WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS SELECT sensor, time_bucket('1 hour', ts) AS hour, max(reading) AS peak FROM readings GROUP BY 1, 2 WITH NO DATA;`
+22. expect rows: `SELECT 1 FROM timescaledb_information.continuous_aggregates WHERE view_name = 'sensor_hourly' AND NOT materialized_only`
+
+Not scripted:
+- Real-time aggregates and refreshing historical data: waiting for the next scheduled refresh; a run cannot wait for a policy schedule. The manual refresh is steps 16 and 17.
+
+</TestPlan>
