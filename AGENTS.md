@@ -215,7 +215,7 @@ The site builds with `pnpm build` and can deploy anywhere that serves static fil
 
 ## Environment
 
-No environment variables are required. Optional Algolia env vars configure hosted search (above).
+No environment variables are required. Optional Algolia env vars configure hosted search (above). Optional `PUBLIC_SENTRY_DSN` turns on browser error reporting (see the README's Sentry section).
 
 ## Reference docs
 
