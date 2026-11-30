@@ -6,6 +6,7 @@ keywords: [time-series table]
 ---
 
 import * as C from "@constants";
+import TestPlan from "@components/TestPlan.astro";
 
 {C.CHUNK_CAP} size affects insert and query performance. You want {C.CHUNK}s small enough to
 fit into memory so you can insert and query recent data without reading from disk. However,
@@ -121,3 +122,32 @@ historical data in batches. For a step-by-step walkthrough, see
   Change the {C.CHUNK} interval on an existing {C.HYPERTABLE}.
 - [`show_chunks()` reference](/reference/timescaledb/hypertables/show_chunks): Inspect existing
   {C.CHUNK}s and their ranges.
+
+<TestPlan>
+target: cloud, self-hosted
+
+1. fork the service
+2. [cloud] select the service
+3. [self-hosted] run SQL: `CREATE EXTENSION IF NOT EXISTS timescaledb;`
+4. run SQL: `CREATE TABLE readings (ts TIMESTAMPTZ NOT NULL, reading INT) WITH (tsdb.hypertable);`
+5. expect rows: `SELECT 1 FROM timescaledb_information.dimensions WHERE hypertable_name = 'readings' AND time_interval = INTERVAL '7 days'`
+6. run SQL: `CREATE TABLE counters_small (k SMALLINT NOT NULL, hits INT) WITH (tsdb.hypertable, tsdb.partition_column = 'k');`
+7. run SQL: `CREATE TABLE counters_int (k INTEGER NOT NULL, hits INT) WITH (tsdb.hypertable, tsdb.partition_column = 'k');`
+8. run SQL: `CREATE TABLE counters_big (k BIGINT NOT NULL, hits INT) WITH (tsdb.hypertable, tsdb.partition_column = 'k');`
+9. expect rows: `SELECT 1 FROM timescaledb_information.dimensions WHERE (hypertable_name, integer_interval) IN (('counters_small', 10000), ('counters_int', 100000), ('counters_big', 1000000)) HAVING count(*) = 3`
+10. run SQL: `INSERT INTO readings SELECT t, 1 FROM generate_series('2026-01-01 00:00+00'::timestamptz, '2026-01-20 00:00+00', INTERVAL '1 hour') AS t;`
+11. run SQL: `SELECT set_chunk_time_interval('readings', INTERVAL '2 hours');`
+12. run SQL: `INSERT INTO readings SELECT t, 2 FROM generate_series('2026-02-01 00:00+00'::timestamptz, '2026-02-01 05:00+00', INTERVAL '1 hour') AS t;`
+13. expect rows: `SELECT 1 FROM timescaledb_information.chunks WHERE hypertable_name = 'readings' HAVING count(*) FILTER (WHERE range_end - range_start = INTERVAL '7 days') = 3 AND count(*) FILTER (WHERE range_end - range_start = INTERVAL '2 hours') = 3`
+14. run SQL: `CREATE TABLE sensor_data (time TIMESTAMPTZ NOT NULL, device_id INT, value DOUBLE PRECISION) WITH (timescaledb.hypertable, timescaledb.chunk_interval = '1 day');`
+15. expect rows: `SELECT 1 FROM timescaledb_information.dimensions WHERE hypertable_name = 'sensor_data' AND time_interval = INTERVAL '1 day'`
+16. run SQL: `SELECT set_chunk_time_interval('sensor_data', INTERVAL '1 day');`
+17. run SQL:
+    SET timescaledb.default_chunk_time_interval = '1 day';
+    CREATE TABLE gauges (ts TIMESTAMPTZ NOT NULL, level REAL) WITH (tsdb.hypertable);
+18. expect rows: `SELECT 1 FROM timescaledb_information.dimensions WHERE hypertable_name = 'gauges' AND time_interval = INTERVAL '1 day'`
+
+Not scripted:
+- How the chunk interval works: the minimum-interval warning; no verb asserts a WARNING.
+
+</TestPlan>
