@@ -7,6 +7,7 @@ keywords: [time-series table]
 
 import * as C from "@constants";
 import { Callout } from "@stainless-api/docs/components";
+import TestPlan from "@components/TestPlan.astro";
 
 Every {C.HYPERTABLE} is partitioned on at least one column, called a **dimension**. The primary
 dimension is almost always **time**. Each {C.CHUNK} is assigned a range of time and only
@@ -115,3 +116,40 @@ explicitly — there is no default.
   Add hash or range dimensions.
 - [`set_chunk_time_interval()` reference](/reference/timescaledb/hypertables/set_chunk_time_interval):
   Change the {C.CHUNK} interval on an existing {C.HYPERTABLE}.
+
+<TestPlan>
+target: cloud, self-hosted
+
+1. fork the service
+2. [cloud] select the service
+3. [self-hosted] run SQL: `CREATE EXTENSION IF NOT EXISTS timescaledb;`
+4. run SQL: `CREATE TABLE sensor_data (time TIMESTAMPTZ NOT NULL, device_id INT, temperature DOUBLE PRECISION) WITH (timescaledb.hypertable, timescaledb.chunk_interval = '1 day');`
+5. expect rows: `SELECT 1 FROM timescaledb_information.dimensions WHERE hypertable_name = 'sensor_data' AND column_name = 'time' AND time_interval = INTERVAL '1 day'`
+6. run SQL: `INSERT INTO sensor_data VALUES ('2026-03-10 17:45+00', 1, 20.5);`
+7. expect rows: `SELECT 1 FROM timescaledb_information.chunks WHERE hypertable_name = 'sensor_data' AND range_start < (SELECT min(time) FROM sensor_data)`
+8. run SQL: `CREATE TABLE trips (started TIMESTAMP NOT NULL, fare NUMERIC) WITH (tsdb.hypertable, tsdb.partition_column = 'started');`
+9. run SQL: `CREATE TABLE daily_totals (day DATE NOT NULL, total NUMERIC) WITH (tsdb.hypertable, tsdb.partition_column = 'day');`
+10. run SQL: `CREATE TABLE orders (id UUID NOT NULL, amount NUMERIC) WITH (tsdb.hypertable, tsdb.partition_column = 'id');`
+11. expect rows: `SELECT 1 FROM timescaledb_information.dimensions WHERE hypertable_name IN ('trips', 'daily_totals', 'orders') AND dimension_type = 'Time' AND time_interval = INTERVAL '7 days' HAVING count(*) = 3`
+12. run SQL: `INSERT INTO orders VALUES (generate_uuidv7(), 12.50);`
+13. expect rows: `SELECT 1 FROM timescaledb_information.chunks WHERE hypertable_name = 'orders'`
+14. run SQL: `CREATE TABLE events (epoch_ms BIGINT NOT NULL, device_id INT, payload JSONB) WITH (timescaledb.hypertable, timescaledb.partition_column = 'epoch_ms', timescaledb.chunk_interval = 86400000);`
+15. expect rows: `SELECT 1 FROM timescaledb_information.dimensions WHERE hypertable_name = 'events' AND integer_interval = 86400000`
+16. expect error containing `drop_after`: `SELECT add_retention_policy('events', drop_after => 2592000000)`
+17. run SQL: `CREATE OR REPLACE FUNCTION epoch_ms_now() RETURNS BIGINT LANGUAGE SQL STABLE AS $$ SELECT (extract(epoch FROM now()) * 1000)::BIGINT $$;`
+18. run SQL: `SELECT set_integer_now_func('events', 'epoch_ms_now');`
+19. expect rows: `SELECT 1 FROM timescaledb_information.dimensions WHERE hypertable_name = 'events' AND integer_now_func = 'epoch_ms_now'`
+20. run SQL: `SELECT add_retention_policy('events', drop_after => 2592000000);`
+21. expect rows: `SELECT 1 FROM timescaledb_information.jobs WHERE hypertable_name = 'events' AND proc_name = 'policy_retention'`
+22. run SQL: `ALTER TABLE events SET (timescaledb.enable_columnstore = true, timescaledb.segmentby = 'device_id');`
+23. run SQL: `CALL remove_columnstore_policy('events', if_exists => true);`
+24. run SQL: `CALL add_columnstore_policy('events', after => 604800000);`
+25. expect rows: `SELECT 1 FROM timescaledb_information.jobs WHERE hypertable_name = 'events' AND proc_name = 'policy_compression' AND config->>'compress_after' = '604800000'`
+26. run SQL: `CREATE TABLE my_table (ts TIMESTAMPTZ NOT NULL, device_id INT NOT NULL, reading REAL) WITH (tsdb.hypertable);`
+27. run SQL: `SELECT add_dimension('my_table', by_hash('device_id', 4));`
+28. expect rows: `SELECT 1 FROM timescaledb_information.dimensions WHERE hypertable_name = 'my_table' AND column_name = 'device_id' AND dimension_type = 'Space' AND num_partitions = 4`
+29. run SQL: `INSERT INTO my_table SELECT '2026-03-10 12:00+00', d, 1 FROM generate_series(1, 8) AS d;`
+30. expect rows: `SELECT 1 FROM timescaledb_information.chunks WHERE hypertable_name = 'my_table' HAVING count(*) > 1`
+31. expect error containing `device_id`: `CREATE UNIQUE INDEX ON my_table (ts)`
+32. expect error containing `does not exist`: `SELECT by_hash('device_id')`
+</TestPlan>
