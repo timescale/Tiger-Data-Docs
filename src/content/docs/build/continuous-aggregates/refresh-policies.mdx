@@ -37,8 +37,8 @@ and the {C.HYPERTABLE} stay in sync, even when data is removed from the
 it is removed from the {C.HYPERTABLE}.
 
 You can change the way your {C.CAGG} is refreshed by calling
-`add_continuous_aggregate_policy`. A {C.CAGG} accepts one policy per refresh window, so remove the
-existing policies with `remove_continuous_aggregate_policy` first, or change its settings with
+`add_continuous_aggregate_policy`. A {C.CAGG} refuses a policy whose window overlaps an existing one, so
+remove the existing policy with `remove_continuous_aggregate_policy` first, or change its settings with
 [`alter_job`](/reference/timescaledb/jobs-automation/alter_job).
 
 Among others, `add_continuous_aggregate_policy` takes the following arguments:
@@ -77,7 +77,11 @@ Use [any {C.PG} client](/integrate/find-connection-details) to connect.
 </NumberedItem>
 
 <NumberedItem title="Create the refresh policy">
-Create a new policy on `conditions_summary_hourly` that keeps the {C.CAGG} up to date, and runs every hour:
+Remove any existing policy, then create a new one on `conditions_summary_hourly` that keeps the {C.CAGG} up to date, and runs every hour:
+
+```sql
+SELECT remove_continuous_aggregate_policy('conditions_summary_hourly', if_exists => true);
+```
 
 ```sql
 SELECT add_continuous_aggregate_policy('conditions_summary_hourly',
@@ -216,25 +220,26 @@ target: cloud, self-hosted
 5. run SQL: `INSERT INTO conditions SELECT t, d, extract(hour FROM t) * 100 + d FROM generate_series(now() - INTERVAL '60 days', now(), INTERVAL '1 hour') AS t, generate_series(1, 2) AS d;`
 6. run SQL: `CREATE MATERIALIZED VIEW conditions_summary_hourly WITH (timescaledb.continuous) AS SELECT device, time_bucket('1 hour', time) AS bucket, max(temperature), min(temperature), count(*) AS readings FROM conditions GROUP BY 1, 2;`
 7. run SQL: `CREATE FUNCTION hourly_policy_id() RETURNS int AS $$ SELECT job_id FROM timescaledb_information.jobs WHERE hypertable_name = 'conditions_summary_hourly' AND proc_name = 'policy_refresh_continuous_aggregate' $$ LANGUAGE sql;`
-8. run SQL: `SELECT add_continuous_aggregate_policy('conditions_summary_hourly', start_offset => NULL, end_offset => INTERVAL '1 h', schedule_interval => INTERVAL '1 h');`
-9. expect rows: `SELECT 1 FROM timescaledb_information.jobs WHERE job_id = hourly_policy_id() AND config->>'start_offset' IS NULL AND (config->>'end_offset')::interval = INTERVAL '1 hour' AND schedule_interval = INTERVAL '1 hour'`
-10. run SQL: `SELECT drop_chunks('conditions', older_than => INTERVAL '30 days');`
-11. run SQL: `CALL run_job(hourly_policy_id());`
-12. expect no rows: `SELECT 1 FROM conditions_summary_hourly WHERE bucket < time_bucket('1 hour', (SELECT min(time) FROM conditions))`
-13. run SQL: `SELECT remove_continuous_aggregate_policy('conditions_summary_hourly');`
-14. run SQL: `SELECT add_continuous_aggregate_policy('conditions_summary_hourly', start_offset => INTERVAL '1 month', end_offset => INTERVAL '1 h', schedule_interval => INTERVAL '1 h');`
-15. expect rows: `SELECT 1 FROM timescaledb_information.jobs WHERE job_id = hourly_policy_id() AND (config->>'start_offset')::interval = INTERVAL '1 month' AND (config->>'end_offset')::interval = INTERVAL '1 hour' AND schedule_interval = INTERVAL '1 hour'`
-16. run SQL: `SELECT drop_chunks('conditions', older_than => INTERVAL '14 days');`
-17. run SQL: `CALL run_job(hourly_policy_id());`
-18. expect rows: `SELECT 1 FROM conditions_summary_hourly WHERE bucket < time_bucket('1 hour', (SELECT min(time) FROM conditions)) LIMIT 1`
-19. run SQL: `SELECT remove_continuous_aggregate_policy('conditions_summary_hourly');`
-20. run SQL: `SELECT add_continuous_aggregate_policy('conditions_summary_hourly', start_offset => INTERVAL '1 day', end_offset => INTERVAL '1 h', schedule_interval => INTERVAL '1 h');`
-21. run SQL: `SELECT add_continuous_aggregate_policy('conditions_summary_hourly', start_offset => NULL, end_offset => INTERVAL '1 day', schedule_interval => INTERVAL '1 hour');`
-22. expect rows: `SELECT 1 FROM timescaledb_information.jobs WHERE hypertable_name = 'conditions_summary_hourly' AND proc_name = 'policy_refresh_continuous_aggregate' HAVING count(*) = 2`
-23. run SQL: `CREATE TABLE readings (time TIMESTAMPTZ NOT NULL, value INTEGER NOT NULL) WITH (tsdb.hypertable, tsdb.partition_column = 'time');`
-24. run SQL: `INSERT INTO readings SELECT t, 1 FROM generate_series('2021-04-20 00:00+00'::timestamptz, '2021-06-10 00:00+00', INTERVAL '1 day') AS t;`
-25. run SQL: `CREATE MATERIALIZED VIEW example WITH (timescaledb.continuous) AS SELECT time_bucket('1 day', time) AS bucket, sum(value) AS total FROM readings GROUP BY 1 WITH NO DATA;`
-26. run SQL: `CALL refresh_continuous_aggregate('example', '2021-05-01', '2021-06-01');`
-27. expect rows: `SELECT 1 FROM example WHERE bucket >= '2021-05-01' AND bucket < '2021-06-01' HAVING count(*) = 31`
-28. expect no rows: `SELECT 1 FROM example WHERE bucket < '2021-05-01' OR bucket >= '2021-06-01'`
+8. run SQL: `SELECT remove_continuous_aggregate_policy('conditions_summary_hourly', if_exists => true);`
+9. run SQL: `SELECT add_continuous_aggregate_policy('conditions_summary_hourly', start_offset => NULL, end_offset => INTERVAL '1 h', schedule_interval => INTERVAL '1 h');`
+10. expect rows: `SELECT 1 FROM timescaledb_information.jobs WHERE job_id = hourly_policy_id() AND config->>'start_offset' IS NULL AND (config->>'end_offset')::interval = INTERVAL '1 hour' AND schedule_interval = INTERVAL '1 hour'`
+11. run SQL: `SELECT drop_chunks('conditions', older_than => INTERVAL '30 days');`
+12. run SQL: `CALL run_job(hourly_policy_id());`
+13. expect no rows: `SELECT 1 FROM conditions_summary_hourly WHERE bucket < time_bucket('1 hour', (SELECT min(time) FROM conditions))`
+14. run SQL: `SELECT remove_continuous_aggregate_policy('conditions_summary_hourly');`
+15. run SQL: `SELECT add_continuous_aggregate_policy('conditions_summary_hourly', start_offset => INTERVAL '1 month', end_offset => INTERVAL '1 h', schedule_interval => INTERVAL '1 h');`
+16. expect rows: `SELECT 1 FROM timescaledb_information.jobs WHERE job_id = hourly_policy_id() AND (config->>'start_offset')::interval = INTERVAL '1 month' AND (config->>'end_offset')::interval = INTERVAL '1 hour' AND schedule_interval = INTERVAL '1 hour'`
+17. run SQL: `SELECT drop_chunks('conditions', older_than => INTERVAL '14 days');`
+18. run SQL: `CALL run_job(hourly_policy_id());`
+19. expect rows: `SELECT 1 FROM conditions_summary_hourly WHERE bucket < time_bucket('1 hour', (SELECT min(time) FROM conditions)) LIMIT 1`
+20. run SQL: `SELECT remove_continuous_aggregate_policy('conditions_summary_hourly');`
+21. run SQL: `SELECT add_continuous_aggregate_policy('conditions_summary_hourly', start_offset => INTERVAL '1 day', end_offset => INTERVAL '1 h', schedule_interval => INTERVAL '1 h');`
+22. run SQL: `SELECT add_continuous_aggregate_policy('conditions_summary_hourly', start_offset => NULL, end_offset => INTERVAL '1 day', schedule_interval => INTERVAL '1 hour');`
+23. expect rows: `SELECT 1 FROM timescaledb_information.jobs WHERE hypertable_name = 'conditions_summary_hourly' AND proc_name = 'policy_refresh_continuous_aggregate' HAVING count(*) = 2`
+24. run SQL: `CREATE TABLE readings (time TIMESTAMPTZ NOT NULL, value INTEGER NOT NULL) WITH (tsdb.hypertable, tsdb.partition_column = 'time');`
+25. run SQL: `INSERT INTO readings SELECT t, 1 FROM generate_series('2021-04-20 00:00+00'::timestamptz, '2021-06-10 00:00+00', INTERVAL '1 day') AS t;`
+26. run SQL: `CREATE MATERIALIZED VIEW example WITH (timescaledb.continuous) AS SELECT time_bucket('1 day', time) AS bucket, sum(value) AS total FROM readings GROUP BY 1 WITH NO DATA;`
+27. run SQL: `CALL refresh_continuous_aggregate('example', '2021-05-01', '2021-06-01');`
+28. expect rows: `SELECT 1 FROM example WHERE bucket >= '2021-05-01' AND bucket < '2021-06-01' HAVING count(*) = 31`
+29. expect no rows: `SELECT 1 FROM example WHERE bucket < '2021-05-01' OR bucket >= '2021-06-01'`
 </TestPlan>
