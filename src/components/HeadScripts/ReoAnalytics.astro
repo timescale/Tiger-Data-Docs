@@ -1,0 +1,29 @@
+---
+---
+
+<script is:inline>
+  // __onOsanoConsent can notify more than once before Reo's script finishes loading (Osano
+  // replaces window.Osano.cm during init, and OsanoConsent.astro rebinds to it - see that
+  // file's comments), so window.Reo alone isn't a reliable re-entry guard: load the script
+  // only on the first analytics-consent notification.
+  // Known limitation: Reo.dev's JS SDK documents no opt-out/stop call, so withdrawing
+  // consent after Reo has already loaded doesn't stop it mid-session - it only prevents it
+  // from loading on the next page view. PostHogAnalytics.astro can opt_out_capturing()
+  // because PostHog's SDK supports that; Reo's doesn't appear to.
+  var reoRequested = false;
+  window.__onOsanoConsent(function (state) {
+    if (!state.analytics || reoRequested) return;
+    reoRequested = true;
+    !(function () {
+      var clientId, onLoad, script;
+      clientId = "820ec5d52a9b14b";
+      onLoad = function () {
+        Reo.init({ clientID: clientId, enableThirdPartyTracking: true });
+      };
+      (script = document.createElement("script")).src = "https://static.reo.dev/" + clientId + "/reo.js";
+      script.defer = true;
+      script.onload = onLoad;
+      document.head.appendChild(script);
+    })();
+  });
+</script>
