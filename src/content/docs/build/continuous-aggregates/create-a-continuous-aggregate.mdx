@@ -139,7 +139,7 @@ SELECT add_continuous_aggregate_policy('cagg_rides_view',
 
 ## Create a {C.CAGG} with a JOIN
 
-In {C.TIMESCALE_DB} v2.10 and later, with {C.PG} v12 or later, you can
+In {C.TIMESCALE_DB} v2.10 and later, you can
 create a {C.CAGG} with a query that also includes a `JOIN`. For
 example:
 
@@ -164,9 +164,7 @@ including some additional restrictions, see the
 ## Query {C.CAGG}s
 
 When you have created a {C.CAGG} and set a refresh policy, you can
-query the view with a `SELECT` query. You can only specify a single {C.HYPERTABLE}
-in the `FROM` clause. Including more {C.HYPERTABLE}s, tables, views, or subqueries
-in your `SELECT` query is not supported. Additionally, make sure that the
+query the view with a `SELECT` query. Make sure that the
 {C.HYPERTABLE} you are querying does not have
 [row-level-security policies](https://www.postgresql.org/docs/current/ddl-rowsecurity.html)
 enabled.
@@ -273,13 +271,14 @@ Create a simple {C.HYPERTABLE} to store a value at a specific time:
 CREATE TABLE example (
   time       TIMESTAMPTZ       NOT NULL,
   value      DOUBLE PRECISION  NOT NULL
-) WITH (tsdb.hypertable, tsdb.partition_column = 'time');
+);
+SELECT create_hypertable('example', by_range('time'));
 ```
 </NumberedItem>
 
 <NumberedItem title={`Create a ${C.CAGG} without a window function`}>
 ```sql
-CREATE MATERIALIZED VIEW example_aggregate
+CREATE MATERIALIZED VIEW example_aggregate_lag
   WITH (timescaledb.continuous) AS
     SELECT
       time_bucket('10 minutes', time) AS bucket,
@@ -296,7 +295,7 @@ delta is calculated at query time.
 SELECT
   bucket,
   value - lag(value, 1) OVER (ORDER BY bucket) AS delta
-FROM example_aggregate;
+FROM example_aggregate_lag;
 ```
 </NumberedItem>
 </NumberedList>
@@ -340,10 +339,11 @@ target: cloud, self-hosted
 34. expect rows: `SELECT 1 FROM example_aggregate WHERE row_number = 1 AND amount_diff IS NULL LIMIT 1`
 35. expect rows: `SELECT 1 FROM example_aggregate WHERE row_number = 2 AND amount_diff < 0 LIMIT 1`
 36. run SQL: `DROP MATERIALIZED VIEW example_aggregate;`
-37. run SQL: `CREATE TABLE example (time TIMESTAMPTZ NOT NULL, value DOUBLE PRECISION NOT NULL) WITH (tsdb.hypertable, tsdb.partition_column = 'time');`
-38. run SQL: `INSERT INTO example SELECT t, extract(minute FROM t) FROM generate_series(now() - INTERVAL '2 hours', now(), INTERVAL '1 minute') AS t;`
-39. run SQL: `CREATE MATERIALIZED VIEW example_aggregate WITH (timescaledb.continuous) AS SELECT time_bucket('10 minutes', time) AS bucket, first(value, time) AS value FROM example GROUP BY bucket;`
-40. expect rows: `SELECT 1 FROM example_aggregate HAVING count(*) >= 12`
-41. run SQL: `SELECT bucket, value - lag(value, 1) OVER (ORDER BY bucket) AS delta FROM example_aggregate;`
-42. expect rows: `SELECT 1 FROM (SELECT value - lag(value, 1) OVER (ORDER BY bucket) AS delta FROM example_aggregate) AS d WHERE delta = 10 LIMIT 1`
+37. run SQL: `CREATE TABLE example (time TIMESTAMPTZ NOT NULL, value DOUBLE PRECISION NOT NULL);`
+38. run SQL: `SELECT create_hypertable('example', by_range('time'));`
+39. run SQL: `INSERT INTO example SELECT t, extract(minute FROM t) FROM generate_series(now() - INTERVAL '2 hours', now(), INTERVAL '1 minute') AS t;`
+40. run SQL: `CREATE MATERIALIZED VIEW example_aggregate_lag WITH (timescaledb.continuous) AS SELECT time_bucket('10 minutes', time) AS bucket, first(value, time) AS value FROM example GROUP BY bucket;`
+41. expect rows: `SELECT 1 FROM example_aggregate_lag HAVING count(*) >= 12`
+42. run SQL: `SELECT bucket, value - lag(value, 1) OVER (ORDER BY bucket) AS delta FROM example_aggregate_lag;`
+43. expect rows: `SELECT 1 FROM (SELECT value - lag(value, 1) OVER (ORDER BY bucket) AS delta FROM example_aggregate_lag) AS d WHERE delta = 10 LIMIT 1`
 </TestPlan>

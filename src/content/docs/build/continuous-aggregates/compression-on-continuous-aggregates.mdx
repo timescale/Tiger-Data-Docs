@@ -11,7 +11,7 @@ import SinceRelease from "@components/SinceRelease.astro";
 import DoWithAi from "@components/DoWithAi.astro";
 import TestPlan from "@components/TestPlan.astro";
 
-<SinceRelease version="2.20.0" product="tsdb" />
+<SinceRelease version="2.18.0" product="tsdb" />
 
 To save on storage costs, you use {C.HYPERCORE} to downsample historical data stored in {C.CAGG}s. After you
 [enable {C.HYPERCORE}](/reference/timescaledb/continuous-aggregates/alter_materialized_view) on a `MATERIALIZED VIEW`, you set a
@@ -20,8 +20,7 @@ To save on storage costs, you use {C.HYPERCORE} to downsample historical data st
 {C.COLUMNSTORE_CAP} works in the same way on [{C.HYPERTABLE}s and {C.CAGG}s](/learn/columnar-storage/understand-hypercore). When you enable
 {C.COLUMNSTORE} with no other options, your data is [ordered by](/reference/timescaledb/continuous-aggregates/alter_materialized_view#arguments) the `time_bucket` column
 followed by the remaining `GROUP BY` columns of the {C.CAGG}, and is not [segmented](/reference/timescaledb/continuous-aggregates/alter_materialized_view#arguments).
-Before {C.TIMESCALE_DB} v2.25.0, the default was to segment by the `GROUP BY` columns and order by the `time_bucket` column. [{C.RTAGG_CAP}](/learn/continuous-aggregates/real-time-aggregates)
-is disabled by default.
+Before {C.TIMESCALE_DB} v2.25.0, the default was to segment by the `GROUP BY` columns and order by the `time_bucket` column.
 
 <DoWithAi />
 
@@ -37,13 +36,13 @@ Set `timescaledb.enable_columnstore = true` when you alter the view:
 ALTER MATERIALIZED VIEW <cagg_name> set (timescaledb.enable_columnstore = true);
 ```
 
-To disable {C.HYPERCORE}, set `timescaledb.enable_columnstore = false`.
+To disable {C.HYPERCORE}, convert every {C.CHUNK} back to the {C.ROWSTORE}, then set `timescaledb.enable_columnstore = false`.
 </NumberedItem>
 
 <NumberedItem title={`Set the ${C.COLUMNSTORE} policy on the ${C.CAGG}`}>
-Before you set up a {C.COLUMNSTORE} policy on a {C.CAGG}, you first set the [refresh policy](/build/continuous-aggregates/refresh-policies). To
-prevent refresh policies from failing, set the {C.COLUMNSTORE} policy interval so that {C.TIMESCALE_DB} does not convert
-actively refreshed regions to the {C.COLUMNSTORE}. For example:
+Before you set up a {C.COLUMNSTORE} policy on a {C.CAGG}, you first set the [refresh policy](/build/continuous-aggregates/refresh-policies).
+Set the {C.COLUMNSTORE} policy interval beyond the refresh window, so that refreshes do not have to rewrite
+{C.CHUNK}s already in the {C.COLUMNSTORE}. For example:
 
 1. Set the refresh policy:
 
@@ -69,7 +68,7 @@ actively refreshed regions to the {C.COLUMNSTORE}. For example:
 
 As an alternative to a separate {C.COLUMNSTORE} policy, you can configure the refresh policy itself to move {C.CAGG} {C.CHUNK}s into the {C.COLUMNSTORE} after each refresh. Use this when you want refreshed data to land in the {C.COLUMNSTORE} on the same schedule as the refresh, with no gap between the two windows.
 
-When you enable `compress_after_refresh` on the refresh policy job, {C.TIMESCALE_DB} converts the {C.CAGG} {C.CHUNK}s in the refresh window to the {C.COLUMNSTORE} at the end of each scheduled refresh. {C.TIMESCALE_DB} processes each {C.CHUNK} in its own transaction, so the job resumes from the last completed {C.CHUNK} if interrupted.
+When you enable `compress_after_refresh` on the refresh policy job, {C.TIMESCALE_DB} converts the {C.CAGG} {C.CHUNK}s that lie entirely within the refresh window to the {C.COLUMNSTORE} at the end of each scheduled refresh. {C.TIMESCALE_DB} processes each {C.CHUNK} in its own transaction, so the job resumes from the last completed {C.CHUNK} if interrupted.
 
 `compress_after_refresh` is a JSONB key on the refresh policy job's `config` and defaults to `false`. Set it with [`alter_job`](/reference/timescaledb/jobs-automation/alter_job):
 

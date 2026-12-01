@@ -226,7 +226,7 @@ See [`show_chunks()`](/reference/timescaledb/hypertables/show_chunks) and
 
 Once you have verified that all data is present and the application is functioning as expected,
 drop the legacy table to reclaim disk space. Dropping a {C.HYPERTABLE} locks every one of its
-{C.CHUNK}s in one transaction, and with thousands of {C.CHUNK}s that exceeds the lock table of a
+{C.CHUNK}s in one transaction, and with thousands of {C.COLUMNSTORE} {C.CHUNK}s that exceeds the lock table of a
 default {C.PG} configuration (`max_locks_per_transaction = 64`) with `ERROR: out of shared memory`.
 Drop the {C.CHUNK}s first, one transaction each, then the empty {C.HYPERTABLE}:
 
@@ -271,11 +271,13 @@ CROSS JOIN
   -- Generate sensor IDs from 1 to 100
   generate_series(1, 100) AS s(sensor_id);
 
--- Convert every chunk older than one day to the columnstore
+-- Convert every chunk older than one day to the columnstore, one transaction
+-- per chunk so the lock table is not exhausted
 DO $$ DECLARE chunk regclass;
 BEGIN
   FOR chunk IN SELECT show_chunks('temperature_readings', older_than => INTERVAL '1 day') LOOP
     CALL convert_to_columnstore(chunk);
+    COMMIT;
   END LOOP;
 END $$;
 ```
@@ -354,7 +356,7 @@ target: cloud, self-hosted
 29. run SQL: `DROP TABLE temperature_readings_temp;`
 30. expect no rows: `SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_name = 'temperature_readings_temp'`
 31. run SQL: `INSERT INTO temperature_readings (time, sensor_id, temperature) SELECT t.time, s.sensor_id, random() * 30 + 10 AS temperature FROM generate_series(NOW() - INTERVAL '1 month', NOW(), INTERVAL '5 minutes') AS t(time) CROSS JOIN generate_series(1, 100) AS s(sensor_id);`
-32. run SQL: `DO $$ DECLARE chunk regclass; BEGIN FOR chunk IN SELECT show_chunks('temperature_readings', older_than => INTERVAL '1 day') LOOP CALL convert_to_columnstore(chunk); END LOOP; END $$;`
+32. run SQL: `DO $$ DECLARE chunk regclass; BEGIN FOR chunk IN SELECT show_chunks('temperature_readings', older_than => INTERVAL '1 day') LOOP CALL convert_to_columnstore(chunk); COMMIT; END LOOP; END $$;`
 33. expect rows: `SELECT 1 FROM temperature_readings HAVING count(*) > 1700000`
 34. expect rows: `SELECT 1 FROM timescaledb_information.chunks WHERE hypertable_name = 'temperature_readings' AND is_compressed HAVING count(*) >= 29`
 

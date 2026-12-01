@@ -28,6 +28,14 @@ example is named `metrics`. If the {C.CHUNK} is not already in the {C.COLUMNSTOR
 downsample it by taking the average of the raw data, then convert it to the
 {C.COLUMNSTORE}. This procedure uses a temporary table to store the data while calculating the average.
 
+A {C.HYPERTABLE} created with `CREATE TABLE ... WITH` has an automatic {C.COLUMNSTORE} policy that converts
+{C.CHUNK}s after one {C.CHUNK} interval, long before they reach `lag`, and this procedure skips {C.CHUNK}s that
+are already in the {C.COLUMNSTORE}. Remove that policy first:
+
+```sql
+CALL remove_columnstore_policy('metrics');
+```
+
 ```sql
 CREATE OR REPLACE PROCEDURE downsample_compress (job_id int, config jsonb)
 LANGUAGE PLPGSQL
@@ -99,14 +107,15 @@ target: cloud, self-hosted
 3. [self-hosted] run SQL: `CREATE EXTENSION IF NOT EXISTS timescaledb;`
 4. run SQL: `CREATE TABLE metrics (time TIMESTAMPTZ NOT NULL, device_id INTEGER NOT NULL, value DOUBLE PRECISION) WITH (tsdb.hypertable, tsdb.partition_column = 'time', tsdb.chunk_interval = '30 days');`
 5. run SQL: `INSERT INTO metrics SELECT t, d, d + extract(minute FROM t) FROM generate_series(now() - INTERVAL '15 months', now(), INTERVAL '10 minutes') AS t, generate_series(1, 2) AS d;`
-6. expect rows: `SELECT 1 FROM timescaledb_information.chunks WHERE hypertable_name = 'metrics' AND range_end < now() - INTERVAL '12 months' AND NOT is_compressed`
-7. run SQL: `CREATE OR REPLACE PROCEDURE downsample_compress (job_id int, config jsonb) LANGUAGE PLPGSQL AS $$ DECLARE lag interval; chunk REGCLASS; tmp_name name; BEGIN SELECT jsonb_object_field_text (config, 'lag')::interval INTO STRICT lag; IF lag IS NULL THEN RAISE EXCEPTION 'Config must have lag'; END IF; FOR chunk IN SELECT show.oid FROM show_chunks('metrics', older_than => lag) SHOW (oid) INNER JOIN pg_class pgc ON pgc.oid = show.oid INNER JOIN pg_namespace pgns ON pgc.relnamespace = pgns.oid INNER JOIN timescaledb_information.chunks chunk ON chunk.chunk_name = pgc.relname AND chunk.chunk_schema = pgns.nspname WHERE chunk.is_compressed::bool = FALSE LOOP RAISE NOTICE 'Processing chunk: %', chunk::text; SELECT '_tmp' || relname FROM pg_class WHERE oid = chunk INTO STRICT tmp_name; EXECUTE format($sql$ CREATE UNLOGGED TABLE %I AS SELECT time_bucket('1h', time), device_id, avg(value) FROM %s GROUP BY 1, 2; $sql$, tmp_name, chunk); EXECUTE format('TRUNCATE %s;', chunk); EXECUTE format('INSERT INTO %s(time, device_id, value) SELECT * FROM %I;', chunk, tmp_name); EXECUTE format('DROP TABLE %I;', tmp_name); CALL convert_to_columnstore (chunk); COMMIT; END LOOP; END $$;`
-8. run SQL: `SELECT add_job('downsample_compress','1d', config => '{"lag":"12 month"}');`
-9. expect rows: `SELECT 1 FROM timescaledb_information.jobs WHERE proc_name = 'downsample_compress' AND schedule_interval = INTERVAL '1 day' AND (config->>'lag')::interval = INTERVAL '12 months'`
-10. run SQL: `CREATE FUNCTION downsample_job_id() RETURNS int AS $$ SELECT job_id FROM timescaledb_information.jobs WHERE proc_name = 'downsample_compress' $$ LANGUAGE sql;`
-11. run SQL: `CALL run_job(downsample_job_id());`
-12. expect no rows: `SELECT 1 FROM timescaledb_information.chunks WHERE hypertable_name = 'metrics' AND range_end < now() - INTERVAL '12 months' AND NOT is_compressed`
-13. expect no rows: `SELECT 1 FROM metrics WHERE time < now() - INTERVAL '13 months' GROUP BY time_bucket('1h', time), device_id HAVING count(*) > 1`
-14. expect rows: `SELECT 1 FROM metrics WHERE time > now() - INTERVAL '1 month' GROUP BY time_bucket('1h', time), device_id HAVING count(*) = 6 LIMIT 1`
-15. expect no rows: `SELECT 1 FROM timescaledb_information.chunks WHERE hypertable_name = 'metrics' AND range_start > now() - INTERVAL '12 months' AND is_compressed`
+6. run SQL: `CALL remove_columnstore_policy('metrics');`
+7. expect rows: `SELECT 1 FROM timescaledb_information.chunks WHERE hypertable_name = 'metrics' AND range_end < now() - INTERVAL '12 months' AND NOT is_compressed`
+8. run SQL: `CREATE OR REPLACE PROCEDURE downsample_compress (job_id int, config jsonb) LANGUAGE PLPGSQL AS $$ DECLARE lag interval; chunk REGCLASS; tmp_name name; BEGIN SELECT jsonb_object_field_text (config, 'lag')::interval INTO STRICT lag; IF lag IS NULL THEN RAISE EXCEPTION 'Config must have lag'; END IF; FOR chunk IN SELECT show.oid FROM show_chunks('metrics', older_than => lag) SHOW (oid) INNER JOIN pg_class pgc ON pgc.oid = show.oid INNER JOIN pg_namespace pgns ON pgc.relnamespace = pgns.oid INNER JOIN timescaledb_information.chunks chunk ON chunk.chunk_name = pgc.relname AND chunk.chunk_schema = pgns.nspname WHERE chunk.is_compressed::bool = FALSE LOOP RAISE NOTICE 'Processing chunk: %', chunk::text; SELECT '_tmp' || relname FROM pg_class WHERE oid = chunk INTO STRICT tmp_name; EXECUTE format($sql$ CREATE UNLOGGED TABLE %I AS SELECT time_bucket('1h', time), device_id, avg(value) FROM %s GROUP BY 1, 2; $sql$, tmp_name, chunk); EXECUTE format('TRUNCATE %s;', chunk); EXECUTE format('INSERT INTO %s(time, device_id, value) SELECT * FROM %I;', chunk, tmp_name); EXECUTE format('DROP TABLE %I;', tmp_name); CALL convert_to_columnstore (chunk); COMMIT; END LOOP; END $$;`
+9. run SQL: `SELECT add_job('downsample_compress','1d', config => '{"lag":"12 month"}');`
+10. expect rows: `SELECT 1 FROM timescaledb_information.jobs WHERE proc_name = 'downsample_compress' AND schedule_interval = INTERVAL '1 day' AND (config->>'lag')::interval = INTERVAL '12 months'`
+11. run SQL: `CREATE FUNCTION downsample_job_id() RETURNS int AS $$ SELECT job_id FROM timescaledb_information.jobs WHERE proc_name = 'downsample_compress' $$ LANGUAGE sql;`
+12. run SQL: `CALL run_job(downsample_job_id());`
+13. expect no rows: `SELECT 1 FROM timescaledb_information.chunks WHERE hypertable_name = 'metrics' AND range_end < now() - INTERVAL '12 months' AND NOT is_compressed`
+14. expect no rows: `SELECT 1 FROM metrics WHERE time < now() - INTERVAL '13 months' GROUP BY time_bucket('1h', time), device_id HAVING count(*) > 1`
+15. expect rows: `SELECT 1 FROM metrics WHERE time > now() - INTERVAL '1 month' GROUP BY time_bucket('1h', time), device_id HAVING count(*) = 6 LIMIT 1`
+16. expect no rows: `SELECT 1 FROM timescaledb_information.chunks WHERE hypertable_name = 'metrics' AND range_start > now() - INTERVAL '12 months' AND is_compressed`
 </TestPlan>

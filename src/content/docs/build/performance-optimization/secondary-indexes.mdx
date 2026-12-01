@@ -78,6 +78,14 @@ CREATE TABLE metrics (
 
 <CreateHypertablePolicyNote />
 
+Add a day of readings, one row a minute, so there is data to query:
+
+```sql
+INSERT INTO metrics
+SELECT '2024-03-01 00:00:00+01'::timestamptz + i * INTERVAL '1 minute', i % 20, i % 10, random(), random()
+FROM generate_series(0, 2879) AS i;
+```
+
 </NumberedItem>
 
 <NumberedItem title={`Execute a query on the ${C.HYPERTABLE} without optimizations`}>
@@ -93,12 +101,11 @@ GROUP BY device_id;
 
 Gives the following result:
 
-```sql
-device_id |      avg_cpu       |     avg_disk_io
------------+--------------------+---------------------
-5 | 0.4954351575883885 | 0.49725603413909114
+```text
+ device_id |      avg_cpu       |    avg_disk_io
+-----------+--------------------+--------------------
+         5 | 0.4621627592920615 | 0.5238030366385927
 (1 row)
-Time: 29.216 ms
 ```
 
 </NumberedItem>
@@ -138,16 +145,15 @@ Time: 29.216 ms
 
 Gives the following result:
 
-```sql
-device_id |      avg_cpu       |     avg_disk_io
------------+--------------------+---------------------
-5 | 0.4954351575883885 | 0.49725603413909114
+```text
+ device_id |       avg_cpu       |    avg_disk_io
+-----------+---------------------+--------------------
+         5 | 0.46216275929206163 | 0.5238030366385926
 (1 row)
-Time: 1.828 ms
 ```
 
-As you see, using `orderby` and `segmentby` not only reduces the amount of space taken by your data, but also
-vastly improves query speed.
+`orderby` and `segmentby` reduce the space your data takes and speed up queries that filter on the
+`segmentby` column. The speedup shows on tables larger than this sample.
 
 </NumberedItem>
 

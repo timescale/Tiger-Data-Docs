@@ -42,21 +42,25 @@ In this procedure, we are using an example table called `example` that contains
 counter data.
 
 <NumberedList>
-<NumberedItem title="Create the table">
+<NumberedItem title={`Create the ${C.HYPERTABLE}`}>
 ```sql
 CREATE TABLE example (
     measure_id      BIGINT,
     ts              TIMESTAMPTZ ,
     val             DOUBLE PRECISION,
     PRIMARY KEY (measure_id, ts)
+) WITH (
+  tsdb.hypertable,
+  tsdb.chunk_interval='15 days'
 );
 ```
+
+<CreateHypertablePolicyNote />
 </NumberedItem>
 
 <NumberedItem title="Create the counter aggregate with a delta accessor">
 This gives you the change in the counter's value over the time period, accounting for any
-resets. This allows you to search for fifteen minute periods where the
-counter increased by a larger or smaller amount:
+resets.
 
 ```sql
 SELECT measure_id,
@@ -96,23 +100,9 @@ the counter aggregation, which makes it a little easier to understand what's
 going on in each part.
 
 <NumberedList>
-<NumberedItem title={`Create the ${C.HYPERTABLE}`}>
-```sql
-CREATE TABLE example (
-    measure_id      BIGINT,
-    ts              TIMESTAMPTZ ,
-    val             DOUBLE PRECISION,
-    PRIMARY KEY (measure_id, ts)
-) WITH (
-  tsdb.hypertable,
-  tsdb.chunk_interval='15 days'
-);
-```
-
-<CreateHypertablePolicyNote />
-</NumberedItem>
-
 <NumberedItem title="Create the counter aggregate with extrapolated delta">
+This procedure uses the `example` {C.HYPERTABLE} from the previous section.
+
 ```sql
 SELECT
     measure_id,
@@ -129,7 +119,7 @@ GROUP BY
 
 <Callout variant="note">
 In this procedure, `Prometheus` is used to do the extrapolation. {C.TIMESCALE_DB}'s
-current `extrapolation` function is built to mimic the Prometheus project's
+current `extrapolated_delta` function is built to mimic the Prometheus project's
 `increase` function, which measures the change of a counter extrapolated to the
 edges of the queried region.
 </Callout>
@@ -175,9 +165,7 @@ they are not parallelizable in {C.PG}. This is because {C.PG} handles
 parallelism by issuing rows randomly to workers. However, if your parallelism
 can guarantee sets of rows that are disjointed in time, the algorithm can be
 parallelized, as long as it is within a time range, and all rows go to the same
-worker. This is the case for both {C.CAGG}s and for distributed
-{C.HYPERTABLE}s, as long as the partitioning keys are in the `group by`, even though
-the aggregate itself doesn't really make sense otherwise.
+worker. This is the case for {C.CAGG}s, as long as the partitioning keys are in the group by.
 
 For more information about parallelism and ordering, see the
 [developer documentation](https://github.com/timescale/timescaledb-toolkit/blob/main/docs/counter_agg.md#counter-agg-ordering).
@@ -192,21 +180,18 @@ target: cloud, self-hosted
 5. [self-hosted] run command: `apt install timescaledb-toolkit-postgresql-18`
 6. [self-hosted] run SQL: `CREATE EXTENSION IF NOT EXISTS timescaledb;`
 7. [self-hosted] run SQL: `CREATE EXTENSION IF NOT EXISTS timescaledb_toolkit;`
-8. run SQL: `CREATE TABLE example (measure_id BIGINT, ts TIMESTAMPTZ, val DOUBLE PRECISION, PRIMARY KEY (measure_id, ts));`
+8. run SQL: `CREATE TABLE example (measure_id BIGINT, ts TIMESTAMPTZ, val DOUBLE PRECISION, PRIMARY KEY (measure_id, ts)) WITH (tsdb.hypertable, tsdb.chunk_interval='15 days');`
 9. run SQL: `INSERT INTO example VALUES (1, '2026-01-01 00:00+00', 10), (1, '2026-01-01 00:05+00', 20), (1, '2026-01-01 00:10+00', 5), (1, '2026-01-01 00:14+00', 15), (2, '2026-01-01 00:00+00', 100), (2, '2026-01-01 00:10+00', 130);`
 10. run SQL: `SELECT measure_id, delta(counter_agg(ts, val)) FROM example GROUP BY measure_id;`
 11. expect rows: `SELECT 1 FROM (SELECT measure_id, delta(counter_agg(ts, val)) AS d FROM example GROUP BY measure_id) t WHERE measure_id = 1 AND d = 25`
 12. run SQL: `SELECT measure_id, time_bucket('15 min'::interval, ts) as bucket, delta(counter_agg(ts, val)) FROM example GROUP BY measure_id, time_bucket('15 min'::interval, ts);`
-13. run SQL: `DROP TABLE example;`
-14. run SQL: `CREATE TABLE example (measure_id BIGINT, ts TIMESTAMPTZ, val DOUBLE PRECISION, PRIMARY KEY (measure_id, ts)) WITH (tsdb.hypertable, tsdb.chunk_interval='15 days');`
-15. expect rows: `SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_name = 'example'`
-16. expect rows: `SELECT 1 FROM timescaledb_information.dimensions WHERE hypertable_name = 'example' AND column_name = 'ts' AND time_interval = INTERVAL '15 days'`
-17. expect rows: `SELECT 1 FROM timescaledb_information.jobs WHERE proc_name = 'policy_compression' AND hypertable_name = 'example' AND (config->>'compress_after')::interval = INTERVAL '15 days'`
-18. run SQL: `INSERT INTO example VALUES (1, '2026-01-01 00:00+00', 10), (1, '2026-01-01 00:05+00', 20), (1, '2026-01-01 00:10+00', 5), (1, '2026-01-01 00:14+00', 15), (2, '2026-01-01 00:00+00', 100), (2, '2026-01-01 00:10+00', 130);`
-19. run SQL: `SELECT measure_id, time_bucket('15 min'::interval, ts) as bucket, extrapolated_delta(counter_agg(ts, val, toolkit_experimental.time_bucket_range('15 min'::interval, ts)), method => 'prometheus') as delta FROM example GROUP BY measure_id, time_bucket('15 min'::interval, ts);`
-20. expect rows: `SELECT 1 FROM (SELECT measure_id, extrapolated_delta(counter_agg(ts, val, toolkit_experimental.time_bucket_range('15 min'::interval, ts)), method => 'prometheus') AS d FROM example GROUP BY measure_id, time_bucket('15 min'::interval, ts)) t WHERE measure_id = 1 AND d > 25`
-21. run SQL: `CREATE MATERIALIZED VIEW example_15 WITH (timescaledb.continuous) AS SELECT measure_id, time_bucket('15 min'::interval, ts) as bucket, counter_agg(ts, val) FROM example GROUP BY measure_id, time_bucket('15 min'::interval, ts);`
-22. expect rows: `SELECT 1 FROM timescaledb_information.continuous_aggregates WHERE view_name = 'example_15'`
-23. run SQL: `SELECT measure_id, time_bucket('1 day'::interval, bucket), delta(rollup(counter_agg)) FROM example_15 GROUP BY measure_id, time_bucket('1 day'::interval, bucket);`
-24. expect rows: `SELECT 1 FROM (SELECT measure_id, delta(rollup(counter_agg)) AS d FROM example_15 GROUP BY measure_id, time_bucket('1 day'::interval, bucket)) t WHERE measure_id = 1 AND d = 25`
+13. expect rows: `SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_name = 'example'`
+14. expect rows: `SELECT 1 FROM timescaledb_information.dimensions WHERE hypertable_name = 'example' AND column_name = 'ts' AND time_interval = INTERVAL '15 days'`
+15. expect rows: `SELECT 1 FROM timescaledb_information.jobs WHERE proc_name = 'policy_compression' AND hypertable_name = 'example' AND (config->>'compress_after')::interval = INTERVAL '15 days'`
+16. run SQL: `SELECT measure_id, time_bucket('15 min'::interval, ts) as bucket, extrapolated_delta(counter_agg(ts, val, toolkit_experimental.time_bucket_range('15 min'::interval, ts)), method => 'prometheus') as delta FROM example GROUP BY measure_id, time_bucket('15 min'::interval, ts);`
+17. expect rows: `SELECT 1 FROM (SELECT measure_id, extrapolated_delta(counter_agg(ts, val, toolkit_experimental.time_bucket_range('15 min'::interval, ts)), method => 'prometheus') AS d FROM example GROUP BY measure_id, time_bucket('15 min'::interval, ts)) t WHERE measure_id = 1 AND d > 25`
+18. run SQL: `CREATE MATERIALIZED VIEW example_15 WITH (timescaledb.continuous) AS SELECT measure_id, time_bucket('15 min'::interval, ts) as bucket, counter_agg(ts, val) FROM example GROUP BY measure_id, time_bucket('15 min'::interval, ts);`
+19. expect rows: `SELECT 1 FROM timescaledb_information.continuous_aggregates WHERE view_name = 'example_15'`
+20. run SQL: `SELECT measure_id, time_bucket('1 day'::interval, bucket), delta(rollup(counter_agg)) FROM example_15 GROUP BY measure_id, time_bucket('1 day'::interval, bucket);`
+21. expect rows: `SELECT 1 FROM (SELECT measure_id, delta(rollup(counter_agg)) AS d FROM example_15 GROUP BY measure_id, time_bucket('1 day'::interval, bucket)) t WHERE measure_id = 1 AND d = 25`
 </TestPlan>

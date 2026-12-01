@@ -61,15 +61,18 @@ When you attempt a blocked operation, you receive an error such as:
 ```
 ERROR: operation not supported on hypertables with compressed chunks
 ERROR: operation not supported on hypertables that have columnstore enabled
+ERROR: cannot drop orderby or segmentby column from a hypertable with columnstore enabled
 ```
 
 If you encounter this error, you need to:
 
 1. Stop any {C.COLUMNSTORE} policy
-2. Convert the affected {C.CHUNK}s back into {C.ROWSTORE}
-3. For an operation blocked while {C.COLUMNSTORE} is enabled, disable {C.COLUMNSTORE}
+2. Convert every {C.CHUNK} back into {C.ROWSTORE}
+3. For an operation blocked while {C.COLUMNSTORE} is enabled, note the `segmentby` and `orderby` settings in
+   `timescaledb_information.hypertable_columnstore_settings`, then disable {C.COLUMNSTORE}
 4. Perform the schema change
-5. Re-enable {C.COLUMNSTORE} and restart the policy
+5. Re-enable {C.COLUMNSTORE} with the `timescaledb.segmentby` and `timescaledb.orderby` settings you noted,
+   because disabling {C.COLUMNSTORE} clears them, and restart the policy
 
 ### Example: change the column type on a {C.HYPERTABLE} with {C.COLUMNSTORE} enabled
 
@@ -78,7 +81,7 @@ This example shows how to change a column's data type on a {C.HYPERTABLE} with
 
 <NumberedList>
 
-<NumberedItem title="Check if you have a columnstore policy and note its settings">
+<NumberedItem title="Check if you have a columnstore policy">
 
 Query the jobs catalog to find the `job_id` and configuration for any existing {C.COLUMNSTORE} policy:
 

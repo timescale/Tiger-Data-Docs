@@ -18,7 +18,7 @@ When you enable `timescaledb.enable_cagg_rewrites`, {C.TIMESCALE_DB} can transpa
 
 ## How {C.CAGG} query rewrites work
 
-When you query a {C.HYPERTABLE} with `SELECT … GROUP BY time_bucket(…)`, {C.TIMESCALE_DB} looks for a {C.CAGG} on that {C.HYPERTABLE} whose definition matches the query's grouping columns, `time_bucket` width, and aggregates. If one matches, the planner replaces the {C.HYPERTABLE} scan with a scan of the {C.CAGG}'s materialization — the rewrite is invisible to the application.
+When you query a {C.HYPERTABLE} with `SELECT … GROUP BY time_bucket(…)`, {C.TIMESCALE_DB} looks for a {C.CAGG} on that {C.HYPERTABLE} whose definition matches the query's grouping columns, `time_bucket` width, and aggregates. If one matches, the planner replaces the aggregation over the {C.HYPERTABLE} with a read of the {C.CAGG}: materialized buckets from the materialization {C.HYPERTABLE} plus, as for any real-time {C.CAGG}, rows newer than the materialization watermark aggregated from the {C.HYPERTABLE}. The rewrite is invisible to the application.
 
 The match must be exact. {C.TIMESCALE_DB} does not reaggregate (for example, it does not roll up 1-hour {C.CAGG} buckets into 2-hour query buckets).
 
@@ -41,8 +41,10 @@ With `cagg_rewrites_debug_info` on, {C.TIMESCALE_DB} prints whether each query i
 ## Limitations
 
 - **Exact match required.** The query must aggregate the same columns with the same `time_bucket` width as the target {C.CAGG}. {C.TIMESCALE_DB} does not roll up smaller buckets into larger ones to match a query.
+- **`WHERE` clauses must match.** The query's `WHERE` clause must be the same as the {C.CAGG}'s definition. A {C.CAGG} without a `WHERE` clause matches only queries without one.
+- **No pending invalidations.** After a backfill or an update of already materialized data, queries are not rewritten until the {C.CAGG} is refreshed.
 - **Real-time {C.CAGG}s only.** A {C.CAGG} with the default `timescaledb.materialized_only = true` is not eligible. Set `materialized_only = false` on the {C.CAGG} you want the rewriter to use.
-- **{C.PG} 16 or later.** Rewrites are not supported on {C.PG} 15.
+- **{C.PG} 16 or later.** On {C.TIMESCALE_DB} 2.27 and 2.28, rewrites need {C.PG} 16 or later. Later versions run only on {C.PG} 16 and later.
 
 <TestPlan>
 target: cloud, self-hosted

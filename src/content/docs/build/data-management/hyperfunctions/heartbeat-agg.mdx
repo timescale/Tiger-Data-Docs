@@ -16,13 +16,36 @@ be somewhat awkward to use efficiently.
 This is one of the many cases where {C.HYPERFUNC} provide an efficient, simple solution for
 a frequently occurring problem. Heartbeat aggregation helps analyze event-based time-series data with intermittent or irregular signals.
 
-This example uses the [SustData public dataset](https://osf.io/2ac8q/). This dataset tracks
-the power usage of a small number of apartments and houses over four different
-deployment intervals. The data is collected in one-minute samples from each
-unit.
+This example uses generated data: one-minute power samples from a few units across three deployments,
+with gaps where a unit stopped reporting. Create the `power_samples` {C.HYPERTABLE} and load it:
 
-When you have loaded the data into {C.HYPERTABLE}s, you can create a materialized
-view containing weekly heartbeat aggregates for each of the units:
+```sql
+CREATE TABLE power_samples (tmstp TIMESTAMPTZ NOT NULL, iid INTEGER NOT NULL, deploy INTEGER NOT NULL, power DOUBLE PRECISION) WITH (tsdb.hypertable, tsdb.partition_column = 'tmstp');
+```
+
+```sql
+INSERT INTO power_samples (tmstp, iid, deploy, power)
+SELECT t, iid, deploy, 100 + random() * 50
+FROM (VALUES
+  (1, 17, '2026-01-05 00:00+00'::timestamptz, '2026-01-19 00:00+00'::timestamptz),
+  (1, 18, '2026-01-05 00:00+00', '2026-01-19 00:00+00'),
+  (2, 20, '2026-01-19 00:00+00', '2026-02-09 00:00+00'),
+  (2, 21, '2026-01-19 00:00+00', '2026-02-09 00:00+00'),
+  (3, 30, '2026-02-09 00:00+00', '2026-02-23 00:00+00'),
+  (3, 31, '2026-02-09 00:00+00', '2026-02-16 00:00+00'),
+  (3, 32, '2026-02-09 00:00+00', '2026-02-23 00:00+00'),
+  (3, 33, '2026-02-09 00:00+00', '2026-02-23 00:00+00'),
+  (3, 34, '2026-02-09 00:00+00', '2026-02-23 00:00+00'),
+  (3, 35, '2026-02-09 00:00+00', '2026-02-23 00:00+00')
+) AS units (deploy, iid, start_at, end_at),
+generate_series(start_at, end_at - INTERVAL '1 minute', INTERVAL '1 minute') AS t
+WHERE NOT (iid = 17 AND t >= '2026-01-10 02:00+00' AND t < '2026-01-10 03:00+00')
+  AND NOT (deploy = 2 AND t >= '2026-01-24 06:00+00' AND t < '2026-01-24 09:00+00')
+  AND NOT (deploy = 2 AND t >= '2026-01-31 00:00+00' AND t < '2026-02-01 00:00+00')
+  AND NOT (iid = 20 AND t >= '2026-02-05 12:00+00' AND t < '2026-02-05 12:30+00');
+```
+
+Then create a materialized view containing weekly heartbeat aggregates for each of the units:
 
 ```sql
 CREATE MATERIALIZED VIEW weekly_heartbeat AS
@@ -48,28 +71,12 @@ views the live ranges:
 SELECT live_ranges(rollup(heartbeat_agg)) FROM weekly_heartbeat WHERE unit = 17;
 ```
 
-```
-                     live_ranges
+```text
+                     live_ranges                     
 -----------------------------------------------------
- ("2010-09-18 00:00:00+00","2011-03-27 01:01:50+00")
- ("2011-03-27 03:00:52+00","2011-07-03 00:01:00+00")
- ("2011-07-05 00:00:00+00","2011-08-21 00:01:00+00")
- ("2011-08-22 00:00:00+00","2011-08-25 00:01:00+00")
- ("2011-08-27 00:00:00+00","2011-09-06 00:01:00+00")
- ("2011-09-08 00:00:00+00","2011-09-29 00:01:00+00")
- ("2011-09-30 00:00:00+00","2011-10-04 00:01:00+00")
- ("2011-10-05 00:00:00+00","2011-10-17 00:01:00+00")
- ("2011-10-19 00:00:00+00","2011-11-09 00:01:00+00")
- ("2011-11-10 00:00:00+00","2011-11-14 00:01:00+00")
- ("2011-11-15 00:00:00+00","2011-11-18 00:01:00+00")
- ("2011-11-20 00:00:00+00","2011-11-23 00:01:00+00")
- ("2011-11-24 00:00:00+00","2011-12-01 00:01:00+00")
- ("2011-12-02 00:00:00+00","2011-12-12 00:01:00+00")
- ("2011-12-13 00:00:00+00","2012-01-12 00:01:00+00")
- ("2012-01-13 00:00:00+00","2012-02-03 00:01:00+00")
- ("2012-02-04 00:00:00+00","2012-02-10 00:01:00+00")
- ("2012-02-11 00:00:00+00","2012-03-25 01:01:50+00")
- ("2012-03-25 03:00:51+00","2012-04-11 00:01:00+00")
+ ("2026-01-05 00:00:00+00","2026-01-10 02:01:00+00")
+ ("2026-01-10 03:00:00+00","2026-01-19 00:00:00+00")
+(2 rows)
 ```
 
 You can construct more elaborate queries. For example, to return the 5 units with the
@@ -80,17 +87,18 @@ SELECT unit, uptime(rollup(heartbeat_agg))
 FROM weekly_heartbeat
 WHERE deploy = 3
 GROUP BY unit
-ORDER BY uptime LIMIT 5;
+ORDER BY uptime, unit LIMIT 5;
 ```
 
-```
- unit |      uptime
-------+-------------------
-   31 | 203 days 22:05:00
-   34 | 222 days 22:05:00
-   32 | 222 days 22:05:00
-   35 | 222 days 22:05:00
-   30 | 222 days 22:05:00
+```text
+ unit | uptime  
+------+---------
+   31 | 7 days
+   30 | 14 days
+   32 | 14 days
+   33 | 14 days
+   34 | 14 days
+(5 rows)
 ```
 
 Combine aggregates from different units to get the combined
@@ -102,29 +110,22 @@ SELECT deploy, live_ranges(rollup(heartbeat_agg))
 FROM weekly_heartbeat group by deploy order by deploy;
 ```
 
-```
- deploy |                     live_ranges
+```text
+ deploy |                     live_ranges                     
 --------+-----------------------------------------------------
-      1 | ("2010-07-29 00:00:00+00","2010-11-26 00:01:00+00")
-      2 | ("2010-11-25 00:00:00+00","2011-03-27 01:01:59+00")
-      2 | ("2011-03-27 03:00:00+00","2012-03-25 01:01:59+00")
-      2 | ("2012-03-25 03:00:26+00","2012-04-17 00:01:00+00")
-      2 | ("2012-04-20 00:00:00+00","2012-04-21 00:01:00+00")
-      2 | ("2012-05-11 00:00:00+00","2012-05-13 00:01:00+00")
-      2 | ("2013-02-20 00:00:00+00","2013-02-21 00:01:00+00")
-      3 | ("2012-08-01 00:00:01+00","2013-03-31 01:01:16+00")
-      3 | ("2013-03-31 03:00:03+00","2013-05-22 00:01:00+00")
-      4 | ("2013-07-31 00:00:00+00","2014-03-30 01:01:49+00")
-      4 | ("2014-03-30 03:00:01+00","2014-04-25 00:01:00+00")
+      1 | ("2026-01-05 00:00:00+00","2026-01-19 00:00:00+00")
+      2 | ("2026-01-19 00:00:00+00","2026-01-24 06:01:00+00")
+      2 | ("2026-01-24 09:00:00+00","2026-01-31 00:01:00+00")
+      2 | ("2026-02-01 00:00:00+00","2026-02-09 00:00:00+00")
+      3 | ("2026-02-09 00:00:00+00","2026-02-23 00:00:00+00")
+(5 rows)
 ```
 
 Then use this data to make observations and draw conclusions:
 
-- The second deployment had a lot more problems than the other ones.
-- There were some readings from February 2013 that were incorrectly categorized as
-  a second deployment.
-- The timestamps are given in a local time without time zone, resulting in some missing hours around springtime
-  daylight savings time changes.
+- Unit 17 was down for an hour on 10 January.
+- The second deployment had two outages that took every unit down: three hours on 24 January and all of 31 January.
+- Unit 31 stopped reporting a week before the rest of the third deployment.
 
 For more information about heartbeat aggregation API calls, see the
 [hyperfunction API documentation](/reference/toolkit/state-tracking/heartbeat_agg/heartbeat_agg).
@@ -140,14 +141,13 @@ target: cloud, self-hosted
 6. [self-hosted] run SQL: `CREATE EXTENSION IF NOT EXISTS timescaledb;`
 7. [self-hosted] run SQL: `CREATE EXTENSION IF NOT EXISTS timescaledb_toolkit;`
 8. run SQL: `CREATE TABLE power_samples (tmstp TIMESTAMPTZ NOT NULL, iid INTEGER NOT NULL, deploy INTEGER NOT NULL, power DOUBLE PRECISION) WITH (tsdb.hypertable, tsdb.partition_column = 'tmstp');`
-9. run SQL: `INSERT INTO power_samples SELECT g, 17, 1, 100 FROM generate_series('2026-01-05 00:00+00'::timestamptz, '2026-01-05 06:00+00', '1 minute') AS g WHERE g NOT BETWEEN '2026-01-05 02:00+00' AND '2026-01-05 03:00+00';`
-10. run SQL: `INSERT INTO power_samples SELECT g, u, 3, 100 FROM generate_series('2026-02-02 00:00+00'::timestamptz, '2026-02-02 06:00+00', '1 minute') AS g, generate_series(30, 35) AS u WHERE u <> 31 OR g < '2026-02-02 03:00+00';`
-11. run SQL: `CREATE MATERIALIZED VIEW weekly_heartbeat AS SELECT time_bucket('1 week', tmstp) as week, iid as unit, deploy, heartbeat_agg(tmstp, time_bucket('1w', tmstp), '1w', '2m') FROM power_samples GROUP BY 1,2,3;`
-12. expect rows: `SELECT 1 FROM weekly_heartbeat WHERE unit = 17 AND deploy = 1`
-13. run SQL: `SELECT live_ranges(rollup(heartbeat_agg)) FROM weekly_heartbeat WHERE unit = 17;`
-14. expect rows: `SELECT 1 FROM (SELECT count(*) AS ranges FROM (SELECT live_ranges(rollup(heartbeat_agg)) FROM weekly_heartbeat WHERE unit = 17) r) c WHERE ranges = 2`
-15. run SQL: `SELECT unit, uptime(rollup(heartbeat_agg)) FROM weekly_heartbeat WHERE deploy = 3 GROUP BY unit ORDER BY uptime LIMIT 5;`
-16. expect rows: `SELECT 1 FROM (SELECT unit, uptime(rollup(heartbeat_agg)) AS up FROM weekly_heartbeat WHERE deploy = 3 GROUP BY unit ORDER BY up LIMIT 1) t WHERE unit = 31 AND up < INTERVAL '4 hours'`
-17. run SQL: `SELECT deploy, live_ranges(rollup(heartbeat_agg)) FROM weekly_heartbeat group by deploy order by deploy;`
-18. expect rows: `SELECT 1 FROM (SELECT deploy, count(*) AS ranges FROM (SELECT deploy, live_ranges(rollup(heartbeat_agg)) FROM weekly_heartbeat GROUP BY deploy) r GROUP BY deploy) c WHERE deploy = 3 AND ranges = 1`
+9. run SQL: `INSERT INTO power_samples (tmstp, iid, deploy, power) SELECT t, iid, deploy, 100 + random() * 50 FROM (VALUES (1, 17, '2026-01-05 00:00+00'::timestamptz, '2026-01-19 00:00+00'::timestamptz), (1, 18, '2026-01-05 00:00+00', '2026-01-19 00:00+00'), (2, 20, '2026-01-19 00:00+00', '2026-02-09 00:00+00'), (2, 21, '2026-01-19 00:00+00', '2026-02-09 00:00+00'), (3, 30, '2026-02-09 00:00+00', '2026-02-23 00:00+00'), (3, 31, '2026-02-09 00:00+00', '2026-02-16 00:00+00'), (3, 32, '2026-02-09 00:00+00', '2026-02-23 00:00+00'), (3, 33, '2026-02-09 00:00+00', '2026-02-23 00:00+00'), (3, 34, '2026-02-09 00:00+00', '2026-02-23 00:00+00'), (3, 35, '2026-02-09 00:00+00', '2026-02-23 00:00+00') ) AS units (deploy, iid, start_at, end_at), generate_series(start_at, end_at - INTERVAL '1 minute', INTERVAL '1 minute') AS t WHERE NOT (iid = 17 AND t >= '2026-01-10 02:00+00' AND t < '2026-01-10 03:00+00') AND NOT (deploy = 2 AND t >= '2026-01-24 06:00+00' AND t < '2026-01-24 09:00+00') AND NOT (deploy = 2 AND t >= '2026-01-31 00:00+00' AND t < '2026-02-01 00:00+00') AND NOT (iid = 20 AND t >= '2026-02-05 12:00+00' AND t < '2026-02-05 12:30+00');`
+10. run SQL: `CREATE MATERIALIZED VIEW weekly_heartbeat AS SELECT time_bucket('1 week', tmstp) as week, iid as unit, deploy, heartbeat_agg(tmstp, time_bucket('1w', tmstp), '1w', '2m') FROM power_samples GROUP BY 1,2,3;`
+11. expect rows: `SELECT 1 FROM weekly_heartbeat WHERE unit = 17 AND deploy = 1`
+12. run SQL: `SELECT live_ranges(rollup(heartbeat_agg)) FROM weekly_heartbeat WHERE unit = 17;`
+13. expect rows: `SELECT 1 FROM (SELECT count(*) AS ranges FROM (SELECT live_ranges(rollup(heartbeat_agg)) FROM weekly_heartbeat WHERE unit = 17) r) c WHERE ranges = 2`
+14. run SQL: `SELECT unit, uptime(rollup(heartbeat_agg)) FROM weekly_heartbeat WHERE deploy = 3 GROUP BY unit ORDER BY uptime, unit LIMIT 5;`
+15. expect rows: `SELECT 1 FROM (SELECT unit, uptime(rollup(heartbeat_agg)) AS up FROM weekly_heartbeat WHERE deploy = 3 GROUP BY unit ORDER BY up, unit LIMIT 1) t WHERE unit = 31 AND up = INTERVAL '7 days'`
+16. run SQL: `SELECT deploy, live_ranges(rollup(heartbeat_agg)) FROM weekly_heartbeat group by deploy order by deploy;`
+17. expect rows: `SELECT 1 FROM (SELECT deploy, count(*) AS ranges FROM (SELECT deploy, live_ranges(rollup(heartbeat_agg)) FROM weekly_heartbeat GROUP BY deploy) r GROUP BY deploy) c WHERE deploy = 3 AND ranges = 1`
 </TestPlan>
