@@ -853,6 +853,25 @@ paths:
         '4XX':
           $ref: '#/components/responses/ClientError'
   /projects/{project_id}/services/{service_id}/replicaSets/{replica_set_id}:
+    get:
+      operationId: getReplicaSet
+      tags:
+        - Read Replica Sets
+      summary: Get a Read Replica Set
+      description: Retrieves the details of a specific read replica set by its ID.
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/ServiceId'
+        - $ref: '#/components/parameters/ReplicaSetId'
+      responses:
+        '200':
+          description: Read replica set details.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadReplicaSet'
+        '4XX':
+          $ref: '#/components/responses/ClientError'
     delete:
       operationId: deleteReplicaSet
       tags:
@@ -887,7 +906,11 @@ paths:
               $ref: '#/components/schemas/ResizeInput'
       responses:
         '202':
-          $ref: '#/components/responses/SuccessMessage'
+          description: Resize request has been accepted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadReplicaSetActionResponse'
         '4XX':
           $ref: '#/components/responses/ClientError'
   /projects/{project_id}/services/{service_id}/replicaSets/{replica_set_id}/enablePooler:
@@ -903,7 +926,11 @@ paths:
         - $ref: '#/components/parameters/ReplicaSetId'
       responses:
         '200':
-          $ref: '#/components/responses/SuccessMessage'
+          description: Connection pooler enabled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadReplicaSetActionResponse'
         '4XX':
           $ref: '#/components/responses/ClientError'
   /projects/{project_id}/services/{service_id}/replicaSets/{replica_set_id}/disablePooler:
@@ -919,7 +946,11 @@ paths:
         - $ref: '#/components/parameters/ReplicaSetId'
       responses:
         '200':
-          $ref: '#/components/responses/SuccessMessage'
+          description: Connection pooler disabled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadReplicaSetActionResponse'
         '4XX':
           $ref: '#/components/responses/ClientError'
   /projects/{project_id}/services/{service_id}/replicaSets/{replica_set_id}/setEnvironment:
@@ -941,7 +972,11 @@ paths:
               $ref: '#/components/schemas/SetEnvironmentInput'
       responses:
         '200':
-          $ref: '#/components/responses/SuccessMessage'
+          description: Environment updated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadReplicaSetActionResponse'
         '4XX':
           $ref: '#/components/responses/ClientError'
 components:
@@ -1622,6 +1657,18 @@ components:
           $ref: '#/components/schemas/Endpoint'
         connection_pooler:
           $ref: '#/components/schemas/ConnectionPooler'
+    ReadReplicaSetActionResponse:
+      description: The read replica set the action was applied to.
+      allOf:
+        - $ref: '#/components/schemas/ReadReplicaSet'
+        - type: object
+          properties:
+            message:
+              type: string
+              deprecated: true
+              x-deprecated-reason: Use the read replica set fields instead.
+              description: Deprecated. Use the read replica set fields instead.
+              example: "Action completed successfully."
     ReplicaSetMetadata:
       type: object
       description: Additional metadata for the read replica set.
@@ -1644,18 +1691,32 @@ components:
       type: object
       minProperties: 1
       properties:
+        cpu_millicores:
+          type: integer
+          minimum: 1
+          description: The new CPU allocation in millicores.
+          example: 1000
+        memory_gb:
+          type: integer
+          minimum: 1
+          description: The new memory allocation in gigabytes.
+          example: 4
         cpu_millis:
           type: string
           pattern: "^[0-9]+$"
-          description: The new CPU allocation in milli-cores.
+          deprecated: true
+          x-deprecated-reason: Use `cpu_millicores` instead.
+          description: Deprecated. Use `cpu_millicores` instead. Ignored when `cpu_millicores` is set.
           example: "1000"
         memory_gbs:
           type: string
           pattern: "^[0-9]+$"
-          description: The new memory allocation in gigabytes.
+          deprecated: true
+          x-deprecated-reason: Use `memory_gb` instead.
+          description: Deprecated. Use `memory_gb` instead. Ignored when `memory_gb` is set.
           example: "4"
       description: >-
-        At least one of cpu_millis, memory_gbs, or iops must be provided. cpu_millis and memory_gbs must be provided together.
+        At least one of cpu_millicores, memory_gb, or iops must be provided. cpu_millicores and memory_gb must be provided together.
     BranchLogs:
       type: object
       description: The logs for a branch.
