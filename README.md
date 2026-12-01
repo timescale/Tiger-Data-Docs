@@ -129,7 +129,7 @@ The site uses [`@sentry/astro`](https://docs.sentry.io/platforms/javascript/guid
 PUBLIC_SENTRY_DSN=https://<key>@o<org>.ingest.us.sentry.io/<project>
 ```
 
-The SDK options are in `sentry.client.config.ts`: errors only, no tracing, no session replay. Source map upload is off. Omitting the variable disables Sentry silently: no errors, no events captured. The variable is `PUBLIC_` because the DSN is compiled into the browser bundle; a DSN is not a secret.
+The SDK options are in `sentry.client.config.ts`: errors only, no tracing, no session replay, and events from headless or automated browsers (crawlers) are dropped in `beforeSend`. Source map upload is off. Omitting the variable disables Sentry silently: no errors, no events captured. The variable is `PUBLIC_` because the DSN is compiled into the browser bundle; a DSN is not a secret.
 
 #### Sentry MCP for AI assistants
 
