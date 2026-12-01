@@ -65,8 +65,8 @@ complete relatedPosts list for that page: it REPLACES whatever is there now. \
 HARD RULES (set by the docs owner, non-negotiable):
 - HARD CAP: at most {max_links} links per card, counting everything (existing + \
 new). Never exceed {max_links}. This prevents cards from bloating over time.
-- At least 2 links per card. If you cannot reach 2, do not emit the card; record \
-the item in `dropped` with reason "only one link, cannot reach two".
+- A new card (a page with no card yet) may start with a single link. A card \
+can grow to the cap in later runs.
 - At most 2 customer stories per card.
 - No external-contributor names in labels (drop "(Justin Mitchel)", \
 "(DevopsToolbox)"). Customer names inside a customer-story label are fine.
