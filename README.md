@@ -123,13 +123,13 @@ No environment variables are required for a local build. Optional integrations a
 
 ### Optional: Sentry error monitoring
 
-The site uses [`@sentry/astro`](https://docs.sentry.io/platforms/javascript/guides/astro/) for client and server error monitoring. Set `SENTRY_DSN` in your environment (or as a CI/CD secret) to enable it:
+The site uses [`@sentry/astro`](https://docs.sentry.io/platforms/javascript/guides/astro/) to report browser errors (the site is static, so there is nothing to monitor on a server). Set `PUBLIC_SENTRY_DSN` in your environment to enable it:
 
 ```
-SENTRY_DSN=https://<key>@o<org>.ingest.us.sentry.io/<project>
+PUBLIC_SENTRY_DSN=https://<key>@o<org>.ingest.us.sentry.io/<project>
 ```
 
-Omitting the variable disables Sentry silently: no errors, no events captured.
+The SDK options are in `sentry.client.config.ts`: errors only, no tracing, no session replay, and events from headless or automated browsers (crawlers) are dropped in `beforeSend`. Source map upload is off. Omitting the variable disables Sentry silently: no errors, no events captured. The variable is `PUBLIC_` because the DSN is compiled into the browser bundle; a DSN is not a secret.
 
 #### Sentry MCP for AI assistants
 

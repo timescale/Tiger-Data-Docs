@@ -85,7 +85,7 @@ enforced in code as a safety net.
   Postgres content (different product), and pure social one-liners.
 - **Hard cap: at most `MAX_LINKS_PER_CARD` (4) links per card**, counting existing
   plus new. Never exceed it.
-- **At least 2 links per card.** If a topic can't reach two, it's dropped.
+- **A new card can start with one link.** It grows toward the cap in later runs.
 - **Replace, don't pile on.** For a page that already has a card, the matcher
   starts from its existing links and folds in the new one(s); if that would
   exceed the cap, it drops the weakest or oldest existing links to make room,
@@ -128,7 +128,9 @@ open a PR. Clean up `.learnmore-work/` when done (it's scratch; never commit it)
 
 `.github/workflows/weekly-external-links.yml` runs the pipeline weekly (and on
 manual dispatch), then opens a **pull request** against `main` with the drafted
-cards and a summary body. It never pushes to or merges `main`. Required repository
+cards and a summary body. The same report, with every dropped item and its
+reason, goes to the run's job summary, so a run that opens no PR keeps it. It
+never pushes to or merges `main`. Required repository
 secrets: `TIGER_DEN_TOKEN`, `CONCENTRATE_API_KEY`, and
 `ORG_AUTOMATION_TOKEN` (the existing token used by the other PR-opening workflows).
 
