@@ -105,12 +105,12 @@ Use [any {C.PG} client](/integrate/find-connection-details) to connect.
 </NumberedItem>
 
 <NumberedItem title="Create the refresh policy">
-Remove the existing policy, then create a new one on `conditions_summary_hourly`
+Remove any existing policy, then create a new one on `conditions_summary_hourly`
 that keeps data removed from the {C.HYPERTABLE} in the {C.CAGG}, and
 runs every hour:
 
 ```sql
-SELECT remove_continuous_aggregate_policy('conditions_summary_hourly');
+SELECT remove_continuous_aggregate_policy('conditions_summary_hourly', if_exists => true);
 ```
 
 ```sql
@@ -147,12 +147,12 @@ Use [any {C.PG} client](/integrate/find-connection-details) to connect.
 </NumberedItem>
 
 <NumberedItem title="Create the recent data policy">
-Remove the existing policy, then create a new one on `conditions_summary_hourly`
+Remove any existing policy, then create a new one on `conditions_summary_hourly`
 to refresh the {C.CAGG} with recently inserted data which runs
 hourly:
 
 ```sql
-SELECT remove_continuous_aggregate_policy('conditions_summary_hourly');
+SELECT remove_continuous_aggregate_policy('conditions_summary_hourly', if_exists => true);
 ```
 
 ```sql
@@ -226,13 +226,13 @@ target: cloud, self-hosted
 11. run SQL: `SELECT drop_chunks('conditions', older_than => INTERVAL '30 days');`
 12. run SQL: `CALL run_job(hourly_policy_id());`
 13. expect no rows: `SELECT 1 FROM conditions_summary_hourly WHERE bucket < time_bucket('1 hour', (SELECT min(time) FROM conditions))`
-14. run SQL: `SELECT remove_continuous_aggregate_policy('conditions_summary_hourly');`
+14. run SQL: `SELECT remove_continuous_aggregate_policy('conditions_summary_hourly', if_exists => true);`
 15. run SQL: `SELECT add_continuous_aggregate_policy('conditions_summary_hourly', start_offset => INTERVAL '1 month', end_offset => INTERVAL '1 h', schedule_interval => INTERVAL '1 h');`
 16. expect rows: `SELECT 1 FROM timescaledb_information.jobs WHERE job_id = hourly_policy_id() AND (config->>'start_offset')::interval = INTERVAL '1 month' AND (config->>'end_offset')::interval = INTERVAL '1 hour' AND schedule_interval = INTERVAL '1 hour'`
 17. run SQL: `SELECT drop_chunks('conditions', older_than => INTERVAL '14 days');`
 18. run SQL: `CALL run_job(hourly_policy_id());`
 19. expect rows: `SELECT 1 FROM conditions_summary_hourly WHERE bucket < time_bucket('1 hour', (SELECT min(time) FROM conditions)) LIMIT 1`
-20. run SQL: `SELECT remove_continuous_aggregate_policy('conditions_summary_hourly');`
+20. run SQL: `SELECT remove_continuous_aggregate_policy('conditions_summary_hourly', if_exists => true);`
 21. run SQL: `SELECT add_continuous_aggregate_policy('conditions_summary_hourly', start_offset => INTERVAL '1 day', end_offset => INTERVAL '1 h', schedule_interval => INTERVAL '1 h');`
 22. run SQL: `SELECT add_continuous_aggregate_policy('conditions_summary_hourly', start_offset => NULL, end_offset => INTERVAL '1 day', schedule_interval => INTERVAL '1 hour');`
 23. expect rows: `SELECT 1 FROM timescaledb_information.jobs WHERE hypertable_name = 'conditions_summary_hourly' AND proc_name = 'policy_refresh_continuous_aggregate' HAVING count(*) = 2`
