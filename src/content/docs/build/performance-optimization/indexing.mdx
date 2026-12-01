@@ -280,7 +280,7 @@ ALTER TABLE metrics SET (
 );
 ```
 
-The setting replaces the whole list, so repeat the indexes you want to keep. You can mix single-column and composite bloom indexes on the same {C.HYPERTABLE}. For `SELECT`, `UPDATE`, and `DELETE`, every bloom index that matches the predicates is checked, composite ones first; for upserts, the bloom index that covers the most conflict columns is used.
+The setting replaces the whole list, so repeat the indexes you want to keep. You can mix single-column and composite bloom indexes on the same {C.HYPERTABLE}. For `SELECT`, `UPDATE`, and `DELETE`, the bloom indexes that match the predicates are checked in turn, composite ones first, until one prunes the batch; for upserts, the bloom index that covers the most conflict columns is used.
 
 ### Verify with EXPLAIN
 
@@ -289,14 +289,14 @@ The setting replaces the whole list, so repeat the indexes you want to keep. You
 For `UPDATE`, `DELETE`, and `INSERT ... ON CONFLICT`, the `ModifyHypertable` node prints counters. A counter that is zero is left out:
 
 - **Batches scanned**: the {C.COLUMNSTORE} batches the statement looked at.
-- **Compressed batches filtered**: batches skipped by bloom indexes or by the segmentby and orderby keys without moving them back to the {C.ROWSTORE}. Batches excluded by a `minmax` index never appear in `Batches scanned`, so a selective statement that prints no counters is also what a working `minmax` index looks like.
-- **Batches filtered after decompression**: batches that had to be moved back to the {C.ROWSTORE} before being filtered out.
+- **Compressed batches filtered**: batches skipped by bloom indexes, or by the orderby keys after a segmentby lookup, without moving them back to the {C.ROWSTORE}. Batches excluded by a `minmax` index never appear in `Batches scanned`, so a selective statement that prints no counters is also what a working `minmax` index looks like.
+- **Batches filtered after decompression**: batches decompressed in memory and filtered out, without being written to the {C.ROWSTORE}.
 - **Batches decompressed** and **Tuples decompressed**: what was moved back to the {C.ROWSTORE}.
 - **Batches checked by bloom**, **Batches pruned by bloom**, **Batches without bloom**, **Batches bloom false positives**: how the bloom indexes did.
 
 For `SELECT`, pruning shows on the scan of the compressed {C.CHUNK} under the `ColumnarScan` node. Its `Filter` names the sparse-index metadata, such as `_ts_meta_v2_bloomh_device_id` or `_ts_meta_v2_max_cpu`, and its `Rows Removed by Filter` counts the batches it skipped, because each row of a compressed {C.CHUNK} is one batch. With `EXPLAIN (ANALYZE, VERBOSE)`, the `ColumnarScan` node also prints `Batches Removed by Filter`: batches that were moved back to the {C.ROWSTORE} and then rejected whole by the filter, which is the work a sparse index on that column would have saved.
 
-Use these to confirm bloom and minmax indexes are doing useful work for your workload. If a selective `UPDATE` or `DELETE` decompresses every batch it scans, or a selective `SELECT` removes no rows on the compressed {C.CHUNK} scan, your sparse indexes are not on the right columns.
+Use these to confirm bloom and minmax indexes are doing useful work for your workload. If a selective `UPDATE` or `DELETE` reports every scanned batch as `Batches decompressed` or `Batches filtered after decompression`, or a selective `SELECT` removes no rows on the compressed {C.CHUNK} scan, your sparse indexes are not on the right columns.
 
 <TestPlan>
 target: cloud, self-hosted

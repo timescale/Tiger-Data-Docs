@@ -29,11 +29,11 @@ downsample it by taking the average of the raw data, then convert it to the
 {C.COLUMNSTORE}. This procedure uses a temporary table to store the data while calculating the average.
 
 A {C.HYPERTABLE} created with `CREATE TABLE ... WITH` has an automatic {C.COLUMNSTORE} policy that converts
-{C.CHUNK}s after one {C.CHUNK} interval, long before they reach `lag`, and this procedure skips {C.CHUNK}s that
-are already in the {C.COLUMNSTORE}. Remove that policy first:
+{C.CHUNK}s after one {C.CHUNK} interval, and this procedure skips {C.CHUNK}s already in the {C.COLUMNSTORE}.
+Remove that policy first, and make sure the {C.COLUMNSTORE} is enabled on the {C.HYPERTABLE}:
 
 ```sql
-CALL remove_columnstore_policy('metrics');
+CALL remove_columnstore_policy('metrics', if_exists => true);
 ```
 
 ```sql
@@ -107,7 +107,7 @@ target: cloud, self-hosted
 3. [self-hosted] run SQL: `CREATE EXTENSION IF NOT EXISTS timescaledb;`
 4. run SQL: `CREATE TABLE metrics (time TIMESTAMPTZ NOT NULL, device_id INTEGER NOT NULL, value DOUBLE PRECISION) WITH (tsdb.hypertable, tsdb.partition_column = 'time', tsdb.chunk_interval = '30 days');`
 5. run SQL: `INSERT INTO metrics SELECT t, d, d + extract(minute FROM t) FROM generate_series(now() - INTERVAL '15 months', now(), INTERVAL '10 minutes') AS t, generate_series(1, 2) AS d;`
-6. run SQL: `CALL remove_columnstore_policy('metrics');`
+6. run SQL: `CALL remove_columnstore_policy('metrics', if_exists => true);`
 7. expect rows: `SELECT 1 FROM timescaledb_information.chunks WHERE hypertable_name = 'metrics' AND range_end < now() - INTERVAL '12 months' AND NOT is_compressed`
 8. run SQL: `CREATE OR REPLACE PROCEDURE downsample_compress (job_id int, config jsonb) LANGUAGE PLPGSQL AS $$ DECLARE lag interval; chunk REGCLASS; tmp_name name; BEGIN SELECT jsonb_object_field_text (config, 'lag')::interval INTO STRICT lag; IF lag IS NULL THEN RAISE EXCEPTION 'Config must have lag'; END IF; FOR chunk IN SELECT show.oid FROM show_chunks('metrics', older_than => lag) SHOW (oid) INNER JOIN pg_class pgc ON pgc.oid = show.oid INNER JOIN pg_namespace pgns ON pgc.relnamespace = pgns.oid INNER JOIN timescaledb_information.chunks chunk ON chunk.chunk_name = pgc.relname AND chunk.chunk_schema = pgns.nspname WHERE chunk.is_compressed::bool = FALSE LOOP RAISE NOTICE 'Processing chunk: %', chunk::text; SELECT '_tmp' || relname FROM pg_class WHERE oid = chunk INTO STRICT tmp_name; EXECUTE format($sql$ CREATE UNLOGGED TABLE %I AS SELECT time_bucket('1h', time), device_id, avg(value) FROM %s GROUP BY 1, 2; $sql$, tmp_name, chunk); EXECUTE format('TRUNCATE %s;', chunk); EXECUTE format('INSERT INTO %s(time, device_id, value) SELECT * FROM %I;', chunk, tmp_name); EXECUTE format('DROP TABLE %I;', tmp_name); CALL convert_to_columnstore (chunk); COMMIT; END LOOP; END $$;`
 9. run SQL: `SELECT add_job('downsample_compress','1d', config => '{"lag":"12 month"}');`
