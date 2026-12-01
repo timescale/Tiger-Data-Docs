@@ -1,12 +1,19 @@
 import * as C from "@constants";
+import Show from "@components/Show.astro";
 
 Node.js talks to {C.TIMESCALE_DB} through [node-postgres](https://node-postgres.com/), the `pg` package, and
-loads bulk data with [pg-copy-streams](https://github.com/brianc/node-postgres/tree/master/packages/pg-copy-streams).
+loads bulk data with [pg-copy-streams](https://github.com/brianc/node-pg-copy-streams).
 You need Node.js 16 or later and both packages: `npm install pg pg-copy-streams`. The files below are ES modules:
-with `"type": "module"` in `package.json`, they run as they are.
+with `"type": "module"` in `package.json`, they run as they are. Each opens one `pg.Client`. An app keeps one
+`pg.Pool` instead: `pool.query()` for a single statement, and `pool.connect()` to check out a client for a
+transaction or a `COPY`, released in a `finally`.
+
+<Show when={props.cloud}>
 
 If your connection string has `sslmode=require`, `pg` treats it as `verify-full` and prints a security warning
-once. Write `sslmode=verify-full` in `DATABASE_URL` to say what you mean.
+once per process. Write `sslmode=verify-full` in `DATABASE_URL` to say what you mean.
+
+</Show>
 
 ## Connect
 
@@ -22,6 +29,7 @@ await client.connect();
 const { rows } = await client.query(
   "SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'"
 );
+if (rows.length === 0) throw new Error("TimescaleDB is not installed in this database");
 console.log(`Connected. TimescaleDB ${rows[0].extversion}`);
 
 await client.end();
@@ -123,7 +131,8 @@ await client.connect();
 
 const now = new Date();
 
-// A few rows: parameterized INSERT, one statement per row.
+// A few rows: a parameterized INSERT per row. For a batch, send one INSERT
+// with many VALUES rows.
 for (const [sensorId, temperature, humidity] of [
   [1, 21.5, 40.0],
   [2, 22.1, 38.5],
@@ -135,8 +144,8 @@ for (const [sensorId, temperature, humidity] of [
   );
 }
 
-// Many rows: COPY is the most efficient way to load data. Each line is one row,
-// columns separated by tabs.
+// Many rows: COPY is the fastest way to load data. Each line is one row,
+// columns separated by tabs, times in UTC.
 function* lines() {
   for (let minutesAgo = 1; minutesAgo < 3 * 24 * 60; minutesAgo++) {
     const t = new Date(now.getTime() - minutesAgo * 60_000).toISOString();
@@ -150,7 +159,8 @@ await pipeline(
   client.query(copyFrom("COPY readings (time, sensor_id, temperature, humidity) FROM STDIN"))
 );
 
-const { rows } = await client.query("SELECT count(*) FROM readings");
+// count(*) is a bigint, which pg returns as a string; the cast makes it a number.
+const { rows } = await client.query("SELECT count(*)::int FROM readings");
 console.log(`Inserted. readings now holds ${rows[0].count} rows`);
 
 await client.end();
@@ -159,6 +169,9 @@ await client.end();
 ```text
 Inserted. readings now holds 12960 rows
 ```
+
+In the `COPY` text format, `NULL` is `\N`, and a backslash, tab or newline inside a value is escaped as `\\`,
+`\t` or `\n`.
 
 ## Query
 
@@ -205,21 +218,21 @@ await client.end();
 
 ```text
 Last hour, 15-minute averages for sensor 1:
-  2026-11-30 15:30  22.18
-  2026-11-30 15:45  22.76
-  2026-11-30 16:00  21.71
-  2026-11-30 16:15  23.02
-  2026-11-30 16:30  22.70
+  2026-12-01 06:15  22.49
+  2026-12-01 06:30  21.94
+  2026-12-01 06:45  22.77
+  2026-12-01 07:00  21.94
+  2026-12-01 07:15  21.89
 Last 3 hours from readings_hourly:
-  2026-11-30 14:00  sensor 1  22.39  49.9
-  2026-11-30 14:00  sensor 2  22.64  50.0
-  2026-11-30 14:00  sensor 3  22.48  49.7
-  2026-11-30 15:00  sensor 1  22.51  49.3
-  2026-11-30 15:00  sensor 2  22.51  49.9
-  2026-11-30 15:00  sensor 3  22.32  49.7
-  2026-11-30 16:00  sensor 1  22.42  49.4
-  2026-11-30 16:00  sensor 2  22.54  49.8
-  2026-11-30 16:00  sensor 3  22.70  49.3
+  2026-12-01 05:00  sensor 1  22.17  49.6
+  2026-12-01 05:00  sensor 2  22.62  49.2
+  2026-12-01 05:00  sensor 3  22.66  49.3
+  2026-12-01 06:00  sensor 1  22.32  49.9
+  2026-12-01 06:00  sensor 2  22.28  50.0
+  2026-12-01 06:00  sensor 3  22.68  49.5
+  2026-12-01 07:00  sensor 1  21.93  48.3
+  2026-12-01 07:00  sensor 2  22.10  49.9
+  2026-12-01 07:00  sensor 3  22.48  50.0
 ```
 
 ## Learn more
