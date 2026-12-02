@@ -1,433 +1,243 @@
 import * as C from "@constants";
-import { Callout } from "@stainless-api/docs/components";
-import { NumberedList, NumberedItem } from "@components/NumberedList";
-import IntegrationPrereqsSelfOnly from "./_prereqs-self-instance.mdx";
-import ConnectionDetails from "./_prereqs-connection-details.mdx";
-import { Prerequisites } from "@components/Prerequisites";
+import Show from "@components/Show.astro";
 
-<Prerequisites context="tutorial" id="prerequisites-nodejs">
-<IntegrationPrereqsSelfOnly />
-<ConnectionDetails />
+Node.js talks to {C.TIMESCALE_DB} through [node-postgres](https://node-postgres.com/), the `pg` package, and
+loads bulk data with [pg-copy-streams](https://github.com/brianc/node-pg-copy-streams).
+You need Node.js 16 or later and both packages: `npm install pg pg-copy-streams`. The files below are ES modules:
+with `"type": "module"` in `package.json`, they run as they are. Each opens one `pg.Client`. An app keeps one
+`pg.Pool` instead: `pool.query()` for a single statement, and `pool.connect()` to check out a client for a
+transaction or a `COPY`, released in a `finally`.
 
-*   [Node.js](https://nodejs.org) installed.
-*   The Node.js package manager [npm](https://docs.npmjs.com/getting-started) installed.
-</Prerequisites>
+<Show when={props.cloud}>
 
-## Connect to {C.TIMESCALE_DB}
+If your connection string has `sslmode=require`, `pg` treats it as `verify-full` and prints a security warning
+once per process. Write `sslmode=verify-full` in `DATABASE_URL` to say what you mean.
 
-In this section, you create a connection to {C.TIMESCALE_DB}  with a common Node.js
-ORM (object relational mapper) called [Sequelize](https://sequelize.org).
+</Show>
 
-<NumberedList>
+## Connect
 
-<NumberedItem title="Initialize a new Node.js app">
+`connect.js` reads `DATABASE_URL` from the environment, opens a connection, and reads the {C.TIMESCALE_DB}
+version, which proves the extension is there:
 
-At the command prompt, initialize a new Node.js app:
+```js title="connect.js"
+import pg from "pg";
 
-```bash
-npm init -y
+const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+await client.connect();
+
+const { rows } = await client.query(
+  "SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'"
+);
+if (rows.length === 0) throw new Error("TimescaleDB is not installed in this database");
+console.log(`Connected. TimescaleDB ${rows[0].extversion}`);
+
+await client.end();
 ```
 
-This creates a `package.json` file in your directory, which contains all
-of the dependencies for your project. It looks something like this:
+```text
+Connected. TimescaleDB 2.32.1
+```
 
-```json
-{
-  "name": "node-sample",
-  "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
-  "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
-  },
-  "keywords": [],
-  "author": "",
-  "license": "ISC"
+## Create the schema
+
+`migrate.js` is the {C.TIMESCALE_DB} part of a schema migration. It creates a {C.HYPERTABLE} with its
+{C.COLUMNSTORE} settings, replaces the default {C.COLUMNSTORE} policy with one that converts data after three
+days, and creates a {C.CAGG} that keeps hourly averages up to date.
+
+Everything runs inside one transaction, so it fits a migration tool as one step. `WITH NO DATA` is what makes
+that possible for the {C.CAGG}; the refresh policy fills it afterwards.
+
+```js title="migrate.js"
+import pg from "pg";
+
+const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+await client.connect();
+
+// Everything here runs inside one transaction: WITH NO DATA lets the continuous
+// aggregate be created without materializing, and the policy fills it.
+try {
+  await client.query("BEGIN");
+
+  await client.query(`
+    CREATE TABLE readings (
+      time        TIMESTAMPTZ NOT NULL,
+      sensor_id   INTEGER     NOT NULL,
+      temperature DOUBLE PRECISION,
+      humidity    DOUBLE PRECISION
+    ) WITH (
+      tsdb.hypertable,
+      tsdb.partition_column = 'time',
+      tsdb.chunk_interval = '1 day',
+      tsdb.segmentby = 'sensor_id'
+    )
+  `);
+
+  // The table comes with a columnstore policy that converts chunks older than
+  // the chunk interval. To convert later, replace the policy.
+  await client.query("CALL remove_columnstore_policy('readings')");
+  await client.query("CALL add_columnstore_policy('readings', after => INTERVAL '3 days')");
+
+  await client.query(`
+    CREATE MATERIALIZED VIEW readings_hourly
+    WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS
+    SELECT
+      time_bucket('1 hour', time) AS bucket,
+      sensor_id,
+      avg(temperature) AS avg_temperature,
+      max(humidity)    AS max_humidity
+    FROM readings
+    GROUP BY bucket, sensor_id
+    WITH NO DATA
+  `);
+  await client.query(`
+    SELECT add_continuous_aggregate_policy('readings_hourly',
+      start_offset      => INTERVAL '3 days',
+      end_offset        => INTERVAL '1 hour',
+      schedule_interval => INTERVAL '1 hour')
+  `);
+
+  await client.query("COMMIT");
+} catch (err) {
+  await client.query("ROLLBACK");
+  throw err;
+} finally {
+  await client.end();
 }
+
+console.log("Schema created: readings, readings_hourly");
 ```
 
-</NumberedItem>
-
-<NumberedItem title="Install Express.js">
-
-Install Express.js:
-
-```bash
-npm install express
+```text
+Schema created: readings, readings_hourly
 ```
 
-</NumberedItem>
-
-<NumberedItem title="Create a simple web page">
-
-Create a simple web page to check the connection. Create a new file called
-`index.js`, with this content:
-
-```js
-const express = require('express')
-const app = express()
-const port = 3000;
-
-app.use(express.json());
-app.get('/', (req, res) => res.send('Hello World!'))
-app.listen(port, () => console.log(`Example app listening at http://localhost:${port}`))
-```
-
-</NumberedItem>
-
-<NumberedItem title="Test your connection">
-
-Test your connection by starting the application:
-
-```bash
-node index.js
-```
-
-In your web browser, navigate to `http://localhost:3000`. If the connection
-is successful, it shows "Hello World!"
-
-</NumberedItem>
-
-<NumberedItem title="Add Sequelize to your project">
-
-Add Sequelize to your project:
-
-```bash
-npm install sequelize sequelize-cli pg pg-hstore
-```
-
-</NumberedItem>
-
-<NumberedItem title="Locate your credentials">
-
-Locate your {C.TIMESCALE_DB}  credentials and use them to compose a connection
-string for Sequelize.
-
-You'll need:
-
-  *   password
-  *   username
-  *   host URL
-  *   port
-  *   database name
-
-</NumberedItem>
-
-<NumberedItem title="Compose the connection string">
-
-Compose your connection string variable, using this format:
-
-```js
-'postgres://<user>:<password>@<host>:<port>/<dbname>'
-```
-
-</NumberedItem>
-
-<NumberedItem title="Configure Sequelize in index.js">
-
-Open the `index.js` file you created. Require Sequelize in the application,
-and declare the connection string:
-
-```js
-const Sequelize = require('sequelize')
-const sequelize = new Sequelize('postgres://<user>:<password>@<host>:<port>/<dbname>',
-    {
-        dialect: 'postgres',
-        protocol: 'postgres',
-        dialectOptions: {
-            ssl: {
-                require: true,
-                rejectUnauthorized: false
-            }
-        }
-    })
-```
-
-Make sure you add the SSL settings in the `dialectOptions` section if your
-{C.TIMESCALE_DB} instance requires SSL connections.
-
-</NumberedItem>
-
-<NumberedItem title="Test the database connection">
-
-You can test the connection by adding these lines to `index.js` after the
-`app.get` statement:
-
-```js
-sequelize.authenticate().then(() => {
-    console.log('Connection has been established successfully.');
-}).catch(err => {
-    console.error('Unable to connect to the database:', err);
-});
-```
-
-Start the application on the command line:
-
-```bash
-node index.js
-```
-
-If the connection is successful, you'll get output like this:
-
-```bash
-Example app listening at http://localhost:3000
-Executing (default): SELECT 1+1 AS result
-Connection has been established successfully.
-```
-
-</NumberedItem>
-
-</NumberedList>
-
-## Create a relational table
-
-In this section, you create a relational table called `page_loads`.
-
-<NumberedList>
-
-<NumberedItem title="Generate the model and migration">
-
-Use the Sequelize command line tool to create a table and model called `page_loads`:
-
-```bash
-npx sequelize model:generate --name page_loads \
---attributes userAgent:string,time:date
-```
-
-The output looks similar to this:
-
-```bash
-Sequelize CLI [Node: 12.16.2, CLI: 5.5.1, ORM: 5.21.11]
-
-New model was created at <PATH>.
-New migration was created at <PATH>.
-```
-
-</NumberedItem>
-
-<NumberedItem title="Edit the migration file">
-
-Edit the migration file so that it sets up a migration key:
-
-```js
-'use strict';
-module.exports = {
-  up: async (queryInterface, Sequelize) => {
-    await queryInterface.createTable('page_loads', {
-      userAgent: {
-        primaryKey: true,
-        type: Sequelize.STRING
-      },
-      time: {
-        primaryKey: true,
-        type: Sequelize.DATE
-      }
-    });
-  },
-  down: async (queryInterface, Sequelize) => {
-    await queryInterface.dropTable('page_loads');
-  }
-};
-```
-
-</NumberedItem>
-
-<NumberedItem title="Run the migration">
-
-Migrate the change and make sure that it is reflected in the database:
-
-```bash
-npx sequelize db:migrate
-```
-
-The output looks similar to this:
-
-```bash
-Sequelize CLI [Node: 12.16.2, CLI: 5.5.1, ORM: 5.21.11]
-
-Loaded configuration file "config/config.json".
-Using environment "development".
-== 20200528195725-create-page-loads: migrating =======
-== 20200528195725-create-page-loads: migrated (0.443s)
-```
-
-</NumberedItem>
-
-<NumberedItem title="Create the PageLoads model">
-
-Create the `PageLoads` model in your code. In the `index.js` file, above the
-`app.use` statement, add these lines:
-
-```js
-let PageLoads = sequelize.define('page_loads', {
-    userAgent: {type: Sequelize.STRING, primaryKey: true },
-    time: {type: Sequelize.DATE, primaryKey: true }
-}, { timestamps: false });
-```
-
-</NumberedItem>
-
-<NumberedItem title="Save data to the database">
-
-Instantiate a `PageLoads` object and save it to the database.
-
-</NumberedItem>
-
-</NumberedList>
-
-## Create a hypertable
-
-When you have created the relational table, you can create a hypertable.
-Creating tables and indexes, altering tables, inserting data, selecting data,
-and most other tasks are executed on the hypertable.
-
-<NumberedList>
-
-<NumberedItem title="Generate the hypertable migration">
-
-Create a migration to modify the `page_loads` relational table, and change
-it to a hypertable by first running the following command:
-
-```bash
-npx sequelize migration:generate --name add_hypertable
-```
-
-The output looks similar to this:
-
-```bash
-Sequelize CLI [Node: 12.16.2, CLI: 5.5.1, ORM: 5.21.11]
-
-migrations folder at <PATH> already exists.
-New migration was created at <PATH>/20200601202912-add_hypertable.js .
-```
-
-</NumberedItem>
-
-<NumberedItem title="Add the hypertable creation query">
-
-In the `migrations` folder, there is now a new file. Open the
-file, and add this content:
-
-```js
-'use strict';
-
-module.exports = {
-  up: (queryInterface, Sequelize) => {
-    return queryInterface.sequelize.query("SELECT create_hypertable('page_loads', by_range('time'));");
-  },
-
-  down: (queryInterface, Sequelize) => {
-  }
-};
-```
-
-<Callout variant="note">
-
-
-The `by_range` dimension builder is an addition to {C.TIMESCALE_DB}  2.13.
-
-</Callout>
-
-</NumberedItem>
-
-<NumberedItem title="Run the hypertable migration">
-
-At the command prompt, run the migration command:
-
-```bash
-npx sequelize db:migrate
-```
-
-The output looks similar to this:
-
-```bash
-Sequelize CLI [Node: 12.16.2, CLI: 5.5.1, ORM: 5.21.11]
-
-Loaded configuration file "config/config.json".
-Using environment "development".
-== 20200601202912-add_hypertable: migrating =======
-== 20200601202912-add_hypertable: migrated (0.426s)
-```
-
-</NumberedItem>
-
-</NumberedList>
-
-## Insert rows of data
-
-This section covers how to insert data into your hypertables.
-
-<NumberedList>
-
-<NumberedItem title="Modify the route to insert data">
-
-In the `index.js` file, modify the `/` route to get the `user-agent` from
-the request object (`req`) and the current timestamp. Then, call the
-`create` method on `PageLoads` model, supplying the user agent and timestamp
-parameters. The `create` call executes an `INSERT` on the database:
-
-```js
-app.get('/', async (req, res) => {
-    // get the user agent and current time
-    const userAgent = req.get('user-agent');
-    const time = new Date().getTime();
-
-    try {
-        // insert the record
-        await PageLoads.create({
-            userAgent, time
-        });
-
-        // send response
-        res.send('Inserted!');
-    } catch (e) {
-        console.log('Error inserting data', e)
+`timescaledb.materialized_only = false` makes the {C.CAGG} include rows newer than its last refresh, so a query
+sees the latest data without waiting for the policy.
+
+## Insert rows
+
+`insert.js` shows the two ways an app writes time-series data: a parameterized `INSERT` for a few rows, and
+`COPY` through a stream for many.
+
+```js title="insert.js"
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import pg from "pg";
+import { from as copyFrom } from "pg-copy-streams";
+
+const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+await client.connect();
+
+const now = new Date();
+
+// A few rows: a parameterized INSERT per row. For a batch, send one INSERT
+// with many VALUES rows.
+for (const [sensorId, temperature, humidity] of [
+  [1, 21.5, 40.0],
+  [2, 22.1, 38.5],
+  [3, 20.8, 45.2],
+]) {
+  await client.query(
+    "INSERT INTO readings (time, sensor_id, temperature, humidity) VALUES ($1, $2, $3, $4)",
+    [now, sensorId, temperature, humidity]
+  );
+}
+
+// Many rows: COPY is the fastest way to load data. Each line is one row,
+// columns separated by tabs, times in UTC.
+function* lines() {
+  for (let minutesAgo = 1; minutesAgo < 3 * 24 * 60; minutesAgo++) {
+    const t = new Date(now.getTime() - minutesAgo * 60_000).toISOString();
+    for (const sensorId of [1, 2, 3]) {
+      yield `${t}\t${sensorId}\t${20 + Math.random() * 5}\t${35 + Math.random() * 15}\n`;
     }
-})
+  }
+}
+await pipeline(
+  Readable.from(lines()),
+  client.query(copyFrom("COPY readings (time, sensor_id, temperature, humidity) FROM STDIN"))
+);
+
+// count(*) is a bigint, which pg returns as a string; the cast makes it a number.
+const { rows } = await client.query("SELECT count(*)::int FROM readings");
+console.log(`Inserted. readings now holds ${rows[0].count} rows`);
+
+await client.end();
 ```
 
-</NumberedItem>
-
-</NumberedList>
-
-## Execute a query
-
-This section covers how to execute queries against your database. In this
-example, every time the page is reloaded, all information currently in the table
-is displayed.
-
-<NumberedList>
-
-<NumberedItem title="Retrieve and display all data">
-
-Modify the `/` route in the `index.js` file to call the Sequelize `findAll`
-function and retrieve all data from the `page_loads` table using the
-`PageLoads` model:
-
-```js
-app.get('/', async (req, res) => {
-    // get the user agent and current time
-    const userAgent = req.get('user-agent');
-    const time = new Date().getTime();
-
-    try {
-        // insert the record
-        await PageLoads.create({
-            userAgent, time
-        });
-
-        // now display everything in the table
-        const messages = await PageLoads.findAll();
-        res.send(messages);
-    } catch (e) {
-        console.log('Error inserting data', e)
-    }
-})
+```text
+Inserted. readings now holds 12960 rows
 ```
 
-Now, when you reload the page, you should see all of the rows currently in the
-`page_loads` table.
+In the `COPY` text format, `NULL` is `\N`, and a backslash, tab or newline inside a value is escaped as `\\`,
+`\t` or `\n`.
 
-</NumberedItem>
+## Query
 
-</NumberedList>
+`query.js` buckets raw readings with `time_bucket`, then reads the {C.CAGG} like any other table:
+
+```js title="query.js"
+import pg from "pg";
+
+const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+await client.connect();
+
+const stamp = (d) => d.toISOString().slice(0, 16).replace("T", " ");
+
+// Aggregate raw readings into 15-minute buckets for the last hour.
+console.log("Last hour, 15-minute averages for sensor 1:");
+const recent = await client.query(
+  `SELECT time_bucket('15 minutes', time) AS bucket, avg(temperature) AS avg_temperature
+   FROM readings
+   WHERE sensor_id = $1 AND time > now() - INTERVAL '1 hour'
+   GROUP BY bucket
+   ORDER BY bucket`,
+  [1]
+);
+for (const row of recent.rows) {
+  console.log(`  ${stamp(row.bucket)}  ${row.avg_temperature.toFixed(2)}`);
+}
+
+// Read the continuous aggregate like any other table.
+console.log("Last 3 hours from readings_hourly:");
+const hourly = await client.query(
+  `SELECT bucket, sensor_id, avg_temperature, max_humidity
+   FROM readings_hourly
+   WHERE bucket > now() - INTERVAL '3 hours'
+   ORDER BY bucket, sensor_id`
+);
+for (const row of hourly.rows) {
+  console.log(
+    `  ${stamp(row.bucket)}  sensor ${row.sensor_id}  ${row.avg_temperature.toFixed(2)}  ${row.max_humidity.toFixed(1)}`
+  );
+}
+
+await client.end();
+```
+
+```text
+Last hour, 15-minute averages for sensor 1:
+  2026-12-01 06:15  22.49
+  2026-12-01 06:30  21.94
+  2026-12-01 06:45  22.77
+  2026-12-01 07:00  21.94
+  2026-12-01 07:15  21.89
+Last 3 hours from readings_hourly:
+  2026-12-01 05:00  sensor 1  22.17  49.6
+  2026-12-01 05:00  sensor 2  22.62  49.2
+  2026-12-01 05:00  sensor 3  22.66  49.3
+  2026-12-01 06:00  sensor 1  22.32  49.9
+  2026-12-01 06:00  sensor 2  22.28  50.0
+  2026-12-01 06:00  sensor 3  22.68  49.5
+  2026-12-01 07:00  sensor 1  21.93  48.3
+  2026-12-01 07:00  sensor 2  22.10  49.9
+  2026-12-01 07:00  sensor 3  22.48  50.0
+```
+
+## Learn more
+
+- [Hypertables](/learn/hypertables/creating-and-configuring-hypertables): the `CREATE TABLE ... WITH` options.
+- [Basic compression with hypercore](/build/how-to/basic-compression): `segmentby`, `orderby` and the policy.
+- [Continuous aggregates](/learn/continuous-aggregates): how refresh policies and real-time aggregation work.
+- [node-postgres documentation](https://node-postgres.com/): pooling, transactions, and types.
