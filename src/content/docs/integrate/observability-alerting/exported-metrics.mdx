@@ -24,7 +24,7 @@ This page lists the metrics you can export with all {C.CLOUD_LONG} exporters:
 
 - [{C.CLOUD_LONG} metrics](#tiger-cloud-metrics)
 - [{C.PG} metrics](#postgresql-metrics): [exporter](#exporter-metrics), [lock](#lock-metrics), [replication](#replication-metrics), [PG settings](#pg-settings-metrics), [PG stats](#pg-stats-metrics)
-- [{C.TIMESCALE_DB} metrics](#timescaledb-metrics): [job](#job-metrics)
+- [{C.TIMESCALE_DB} metrics](#timescaledb-metrics): [job](#job-metrics), [{C.HYPERTABLE} and {C.CHUNK}](#hypertable-and-chunk-metrics)
 - [{C.LAKE} metrics](#tiger-lake-metrics): [connector](#connector-metrics), [replication lag](#replication-lag-metrics)
 
 Every metric carries the `project_id`, `region`, and `service_id` labels, so you can filter them by these. Metrics are exported for every member of your service, so most of them also carry these labels to tell the members apart. Some metrics carry extra labels.
@@ -102,6 +102,39 @@ Job metrics carry these extra labels:
 Jobs only run on the primary, so job metrics carry no `role` or `ordinal` label, except `timescaledb_job_running`.
 
 Each metric covers at most 1000 jobs per service. In `timescaledb_job_runs_total`, the jobs beyond the first 1000 are summed into one series for each `job_type` and `status`, with `proc_name` and `target_object` set to `overflow`.
+
+### {C.HYPERTABLE_CAP} and {C.CHUNK} metrics
+
+These metrics show how many {C.HYPERTABLE}s, {C.CAGG}s, and {C.CHUNK}s your service has, and how much space they use. They are updated every 5 minutes.
+
+|Metric|Description|
+|-|-|
+|`timescaledb_hypertable_count`|Number of {C.HYPERTABLE}s, not counting {C.CAGG}s. This metric exists only if the service has at least one.|
+|`timescaledb_continuous_aggregate_count`|Number of {C.CAGG}s. This metric exists only if the service has at least one.|
+|`timescaledb_chunk_interval_seconds`|{C.CHUNK_CAP} interval, in seconds, of a {C.HYPERTABLE} partitioned by a timestamp, date, or UUID column.|
+|`timescaledb_chunk_interval_integer`|{C.CHUNK_CAP} interval of a {C.HYPERTABLE} partitioned by an integer column, in the units of that column.|
+|`timescaledb_chunk_count`|Number of {C.CHUNK}s stored on the service. Tiered {C.CHUNK}s are not included. This metric exists only if the object has at least one {C.CHUNK}.|
+|`timescaledb_chunk_count_by_storage`|Number of {C.CHUNK}s with rows in each `storage`. A {C.CHUNK} with rows in both the {C.ROWSTORE} and the {C.COLUMNSTORE} is counted in both, and the sum over `storage` can be above `timescaledb_chunk_count`.|
+|`timescaledb_chunk_tiered_count`|Number of {C.CHUNK}s on tiered storage. This metric exists only if the object has tiered {C.CHUNK}s.|
+|`timescaledb_object_size_bytes`|Size in bytes of the object on the service, one series for each `kind` and `storage`. The sum over both is the size of the object. Tiered {C.CHUNK}s are not included. A part that is empty has no series.|
+|`timescaledb_object_chunk_size_max_bytes`|Size in bytes of the biggest {C.CHUNK} of the object, both its {C.ROWSTORE} and {C.COLUMNSTORE} parts. Tiered {C.CHUNK}s are not included.|
+|`timescaledb_object_chunk_size_median_bytes`|Median size in bytes of the {C.CHUNK}s of the object, both parts of each {C.CHUNK}. Tiered {C.CHUNK}s are not included.|
+|`timescaledb_object_tiered_bytes`|Size in bytes of the {C.CHUNK}s of the object on tiered storage. This metric exists only if the object has tiered {C.CHUNK}s.|
+
+These metrics carry these extra labels:
+
+|Label|Description|
+|-|-|
+|`name`|The {C.HYPERTABLE} or {C.CAGG}, as `schema.name`. A {C.CAGG} is named by its view.|
+|`is_cagg`|`true` for a {C.CAGG}, `false` for a {C.HYPERTABLE}.|
+|`kind`|On `timescaledb_object_size_bytes`: what the bytes are. `table` is the table data, which is almost nothing for a {C.CHUNK} in the {C.COLUMNSTORE}. `index` is the indexes. `toast` is the TOAST table and its index, where the {C.COLUMNSTORE} data is stored.|
+|`storage`|On `timescaledb_chunk_count_by_storage` and `timescaledb_object_size_bytes`: where the {C.CHUNK}s have rows, `rowstore` or `columnstore`.|
+
+Limits:
+
+- The {C.HYPERTABLE} and {C.CHUNK} metrics have series only for the first 1000 {C.HYPERTABLE}s and the first 1000 {C.CAGG}s of each service. In `timescaledb_chunk_count`, the other objects are summed into `name` set to `overflow`.
+- The size metrics are approximate. They are a little below the real size, and the difference is small for large {C.CHUNK}s but can be noticeable for small ones.
+- The size metrics are not available for a service with more than 30,000 {C.CHUNK}s. If a service has `timescaledb_chunk_count` series but no size series, it is over this limit.
 
 ## {C.LAKE} metrics
 
