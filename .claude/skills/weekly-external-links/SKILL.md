@@ -2,7 +2,8 @@
 name: weekly-external-links
 description: Pull recent content from Tiger Den (Tiger Data's marketing content hub), match it to docs pages, and draft learnMore right-rail cards on a review branch. Use for the recurring "add new external links to the docs" task, or when asked to refresh learnMore cards from recent blog/video/customer content.
 user-invocable: true
-allowed-tools: Read Grep Glob Edit Write Bash
+disable-model-invocation: true
+allowed-tools: Read, Grep, Glob, Edit, Write, Bash(python3 .claude/skills/weekly-external-links/scripts/*), Bash(pnpm build:*), Bash(pnpm lint:prose:*)
 argument-hint: "[--days N] (default 7)"
 effort: high
 ---
@@ -23,9 +24,12 @@ third-party / KOL publication as a "content item", which makes it the single
 source for this refresh: one place to read everything that was published.
 
 Access is the read-only **`TIGER_DEN_TOKEN`**. The matching step uses
-**`ANTHROPIC_API_KEY`**. Both
-live in the gitignored `.env` locally (see `.env.example`) and as repository
-secrets for the scheduled run.
+**`ANTHROPIC_AUTH_TOKEN`** (a Concentrate AI key - all LLM access goes through
+Concentrate, not a raw Anthropic key; see
+[the org's LLM gateway doc](https://github.com/timescale/engineering-docs/blob/main/tools/llm-gateway.md)).
+Both live in the gitignored `.env` locally (see `.env.example`) and as repository
+secrets (named `CONCENTRATE_API_KEY` there, shared with `claude-code-review.yml`)
+for the scheduled run.
 
 ## Pipeline
 
@@ -81,7 +85,7 @@ enforced in code as a safety net.
   Postgres content (different product), and pure social one-liners.
 - **Hard cap: at most `MAX_LINKS_PER_CARD` (4) links per card**, counting existing
   plus new. Never exceed it.
-- **At least 2 links per card.** If a topic can't reach two, it's dropped.
+- **A new card can start with one link.** It grows toward the cap in later runs.
 - **Replace, don't pile on.** For a page that already has a card, the matcher
   starts from its existing links and folds in the new one(s); if that would
   exceed the cap, it drops the weakest or oldest existing links to make room,
@@ -112,7 +116,7 @@ learnMore:
 Run the pipeline, then review the working tree directly. Verify before handing off:
 
 ```bash
-pnpm build:local        # must succeed
+pnpm build              # must succeed
 pnpm lint:prose         # 0 errors in your additions
 grep -rn '—' src/content/docs --include='*.mdx' | grep -E 'label:|relatedPostsHeading:'   # must be empty
 ```
@@ -124,9 +128,11 @@ open a PR. Clean up `.learnmore-work/` when done (it's scratch; never commit it)
 
 `.github/workflows/weekly-external-links.yml` runs the pipeline weekly (and on
 manual dispatch), then opens a **pull request** against `main` with the drafted
-cards and a summary body. It never pushes to or merges `main`. Required repository
-secrets: `TIGER_DEN_TOKEN`, `ANTHROPIC_API_KEY`, and `ORG_AUTOMATION_TOKEN` (the
-existing token used by the other PR-opening workflows).
+cards and a summary body. The same report, with every dropped item and its
+reason, goes to the run's job summary, so a run that opens no PR keeps it. It
+never pushes to or merges `main`. Required repository
+secrets: `TIGER_DEN_TOKEN`, `CONCENTRATE_API_KEY`, and
+`ORG_AUTOMATION_TOKEN` (the existing token used by the other PR-opening workflows).
 
 ## Idempotency
 

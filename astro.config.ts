@@ -3,187 +3,48 @@ import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "astro/config";
+import { unified } from "@astrojs/markdown-remark";
 import type { AstroIntegration } from "astro";
-import {
-  fileSystemSDKJSONLoader,
-  generateAPIReferenceItems,
-  stainlessDocs,
-} from "@stainless-api/docs";
-import type { ReferenceSidebarConfigItem } from "@stainless-api/docs";
+import { fileSystemSDKJSONLoader, stainlessDocs } from "@stainless-api/docs";
 import starlightLlmsTxt from "starlight-llms-txt";
 import sitemap from "@astrojs/sitemap";
 import rehypeBasePath from "./src/plugins/rehype-base-path";
 import rehypePagefindWeight from "./src/plugins/rehype-pagefind-weight";
 import remarkResolveConstantsInHeadings from "./src/plugins/remark-resolve-constants-in-headings";
 import { createSitemapSerializer } from "./src/lib/sitemap-lastmod";
+import { getRestTopics, isRestReferencePage, isRestReferencePath, REST_REFERENCE_PATH } from "./src/lib/rest-topics";
 
 import sentry from "@sentry/astro";
 
 const require = createRequire(import.meta.url);
 
 /**
- * Stainless labels sidebar entries by capitalising every word of the
- * stainless.yml key ("Retrieve Replica Sets", "Set Ha", "Vpcs"). House style
- * is sentence case, with product acronyms kept as acronyms.
+ * Tiger Cloud REST reference sidebar: one group per topic page, one entry per
+ * endpoint, linking to the endpoint's anchor on that page.
  */
-const NAV_ACRONYMS: Record<string, string> = {
-  ha: "HA",
-  vpc: "VPC",
-  vpcs: "VPCs",
-};
-
-/** Label a method page by its spec summary ("Stop a service") rather than its key ("Stop"). */
-function labelFor(item: ReferenceSidebarConfigItem): string {
-  const summary = item.kind === "method_page" ? item.metadata?.summary : undefined;
-  return sentenceCase(summary?.trim() || item.label);
-}
-
-function sentenceCase(label: string): string {
-  return label
-    .split(" ")
-    .map((word, i) => {
-      const lower = word.toLowerCase();
-      if (NAV_ACRONYMS[lower]) return NAV_ACRONYMS[lower];
-      return i === 0 ? lower.charAt(0).toUpperCase() + lower.slice(1) : lower;
-    })
-    .join(" ");
-}
-
-/**
- * Flatten the generated REST reference sidebar to one level of groups.
- *
- * Stainless nests resource groups the way `stainless/stainless.yml` nests
- * resources (projects > services > metrics > details), which buries most
- * endpoints two or three levels deep. Hoist every nested group to the top
- * level, and fold a group with a single method into its parent. Page URLs
- * are unaffected: they come from the resource tree, not from the sidebar.
- */
-function flattenApiReferenceSidebar(
-  items: ReferenceSidebarConfigItem[],
-): ReferenceSidebarConfigItem[] {
-  const out: ReferenceSidebarConfigItem[] = [];
-  const visit = (item: ReferenceSidebarConfigItem) => {
-    if (item.kind !== "group") {
-      out.push({ ...item, label: labelFor(item) });
-      return;
-    }
-    const own = item.entries
-      .filter((e) => e.kind !== "group")
-      .map((e) => ({ ...e, label: labelFor(e) }));
-    const nested = item.entries.filter((e) => e.kind === "group");
-    for (const sub of nested) {
-      if (sub.kind === "group" && sub.entries.length === 1 && sub.entries[0].kind !== "group") {
-        own.push({ ...sub.entries[0], label: labelFor(sub.entries[0]) });
-      }
-    }
-    if (own.length > 0) {
-      out.push({ ...item, label: sentenceCase(item.label), entries: own, collapsed: true });
-    }
-    for (const sub of nested) {
-      if (sub.kind === "group" && !(sub.entries.length === 1 && sub.entries[0].kind !== "group")) {
-        visit(sub);
-      }
-    }
-  };
-  items.forEach(visit);
-  return out;
-}
+const restReferenceSidebar = [
+  // Same attribute Stainless puts on its own overview entry; src/lib/pagination.ts reads it.
+  // Stainless's generated overview stays at REST_REFERENCE_PATH, unlinked.
+  { label: "Overview", link: `${REST_REFERENCE_PATH}/overview`, attrs: { "data-stldocs-overview": "readme" } },
+  ...getRestTopics().map((topic) => ({
+    label: topic.label,
+    collapsed: true,
+    items: topic.endpoints.map((endpoint) => ({
+      label: endpoint.label,
+      link: `${REST_REFERENCE_PATH}/${topic.slug}#${endpoint.id}`,
+      // Stainless's sidebar draws the HTTP method badge for entries with this attribute.
+      attrs: { "data-stldocs-method": endpoint.verb },
+    })),
+  })),
+];
 
 // Resolve package subpaths so aliasing the main "components" entry doesn't break ThemeSelect/SDKSelect.
 const docsComponentsScriptsPath = require.resolve("@stainless-api/docs/components/scripts");
-
-/**
- * Vite 7 compat:
- *
- * 1) Some plugins declare `transform`/`load`/`resolveId` as `{ filter }` without a
- *    `handler`, which crashes EnvironmentPluginContainer when it calls handler.call().
- *    We patch hooks in `config` + `configResolved` (below).
- *
- * 2) Plugins such as `@vitejs/plugin-react` may delete `transform` in `configResolved`
- *    after Vite has cached which plugins expose `transform`, so `getHookHandler` returns
- *    undefined and handler.call() throws (upstream: vitejs/vite#21162). We ship a pnpm
- *    patch for `vite@7.3.7` (`patches/vite@7.3.7.patch`) that skips when `!handler`.
- */
-const HOOK_NAMES = ["transform", "load", "resolveId"] as const;
-const noopHandlers: Record<(typeof HOOK_NAMES)[number], () => null> = {
-  transform: () => null,
-  load: () => null,
-  resolveId: () => null,
-};
-
-function patchHook(hook: unknown, hookName: (typeof HOOK_NAMES)[number]): unknown {
-  // Vite's getHookHandler(hook) returns hook.handler when hook is an object, else hook.
-  // If a plugin has transform: { filter } with no handler, getHookHandler returns undefined and handler.call() throws.
-  if (hook === undefined || hook === null) {
-    return { handler: noopHandlers[hookName] };
-  }
-  if (
-    typeof hook === "object" &&
-    typeof (hook as { handler?: unknown }).handler !== "function"
-  ) {
-    return { ...(hook as object), handler: noopHandlers[hookName] };
-  }
-  if (typeof hook !== "function") {
-    return { handler: noopHandlers[hookName] };
-  }
-  return hook;
-}
-
-function createPluginProxy(plugin: Record<string, unknown>): Record<string, unknown> {
-  return new Proxy(plugin, {
-    get(target, prop: string) {
-      const value = target[prop];
-      if (HOOK_NAMES.includes(prop as (typeof HOOK_NAMES)[number])) {
-        return patchHook(value, prop as (typeof HOOK_NAMES)[number]);
-      }
-      return value;
-    },
-  });
-}
-
-function patchAllPlugins(plugins: unknown[]): void {
-  if (!Array.isArray(plugins)) return;
-  for (const plugin of plugins as Record<string, unknown>[]) {
-    if (plugin && typeof plugin === "object") {
-      for (const hookName of HOOK_NAMES) {
-        const hook = plugin[hookName];
-        if (
-          hook &&
-          typeof hook === "object" &&
-          typeof (hook as { handler?: unknown }).handler !== "function" &&
-          typeof hook !== "function"
-        ) {
-          (plugin as Record<string, unknown>)[hookName] = {
-            ...(hook as object),
-            handler: noopHandlers[hookName],
-          };
-        }
-      }
-    }
-  }
-}
-
-function vite7CompatPlugin(): {
-  name: string;
-  enforce: "post";
-  config: (config: { plugins?: unknown[] }) => { plugins?: unknown[] };
-  configResolved: (config: { plugins: unknown[] }) => void;
-} {
-  return {
-    name: "vite7-compat-patch-hooks",
-    enforce: "post",
-    config(config: { plugins?: unknown[] }) {
-      patchAllPlugins(config.plugins ?? []);
-      return {};
-    },
-    configResolved(config: { plugins: unknown[] }) {
-      // In-place patch only. Replacing config.plugins with proxy-wrapped plugins can break
-      // Astro virtual modules (e.g. astro:server-app). patchAllPlugins mutates hook objects
-      // so transform/load/resolveId have a callable handler when they were missing one.
-      patchAllPlugins(config.plugins ?? []);
-    },
-  };
-}
+// WORKAROUND: the REST topic page draws endpoints with Stainless's own renderer, which the
+// package does not export. This alias reaches its plugin folder by path, so a Stainless
+// release that moves `react/Routing.tsx` or `globalJs/` fails the build here. Remove it
+// when Stainless exports the renderer or can group endpoints on one page.
+const stainlessPluginPath = join(require.resolve("@stainless-api/docs/plugin"), "..");
 
 /**
  * Post-build safety net: walks every generated .html file and prefixes
@@ -242,8 +103,31 @@ async function collectHtmlFiles(dir: string): Promise<string[]> {
   return results;
 }
 
+// `.env` files are NOT exposed via `import.meta.env` inside astro.config (Vite's env
+// handling doesn't apply to this file's own evaluation) — load the local `.env` into
+// process.env explicitly (Node 22+ built-in; no dependency needed) so PUBLIC_OSANO_* can
+// be read below via `process.env`. On Vercel there's no `.env` file — real env vars are
+// already in process.env — so the missing-file case is expected and ignored.
+try {
+  process.loadEnvFile();
+} catch {
+  // No .env file (e.g. CI / Vercel): rely on process.env as-is.
+}
+
 // Base path from env var (e.g. BASE_PATH="/docs"). Falls back to "/" (no subpath).
 const BASE = process.env.BASE_PATH || "/";
+
+// Osano consent management platform (cookie/privacy banner). Loads only when both env
+// vars are set (Osano admin console → domain for this site → Install → copy the user ID
+// and config ID out of the generated <script src="https://cmp.osano.com/{userId}/
+// {configId}/osano.js"> snippet) — no-ops otherwise: no banner, and every script gated on
+// it (see OsanoConsent.astro) simply never runs, failing safe toward less tracking.
+const osanoUserId = process.env.PUBLIC_OSANO_USER_ID;
+const osanoConfigId = process.env.PUBLIC_OSANO_CONFIG_ID;
+const osanoScriptUrl =
+  osanoUserId && osanoConfigId
+    ? `https://cmp.osano.com/${osanoUserId}/${osanoConfigId}/osano.js`
+    : null;
 
 function repoPath(relativePath: string) {
   return fileURLToPath(new URL(relativePath, import.meta.url));
@@ -262,18 +146,27 @@ export default defineConfig({
   site: 'https://www.tigerdata.com',
   base: BASE,
   trailingSlash: "never",
+  // Starlight forced `where` until 0.43 and now follows this setting; keep the selector
+  // specificity our overrides were written against.
+  scopedStyleStrategy: "where",
   markdown: {
-    gfm: true,
-    remarkPlugins: [remarkResolveConstantsInHeadings],
-    rehypePlugins: [[rehypeBasePath, { base: BASE }], rehypePagefindWeight],
+    // Astro 7 defaults to the Sätteri processor; our three plugins are remark/rehype, so keep the
+    // unified pipeline explicitly (the top-level remarkPlugins/rehypePlugins keys are deprecated).
+    processor: unified({
+      gfm: true,
+      // The MDX pipeline never applied smart punctuation before Astro 7; keep the straight quotes.
+      smartypants: false,
+      remarkPlugins: [remarkResolveConstantsInHeadings],
+      rehypePlugins: [[rehypeBasePath, { base: BASE }], rehypePagefindWeight],
+    }),
   },
     vite: {
-      plugins: [vite7CompatPlugin()] as any,
       resolve: {
         alias: [
           { find: "@components", replacement: new URL("./src/components", import.meta.url).pathname },
           { find: "@constants", replacement: new URL("./src/constants.ts", import.meta.url).pathname },
           // Resolve scripts subpath to the package so ThemeSelect.astro / SDKSelect.astro keep working.
+          { find: "@stainless-plugin", replacement: stainlessPluginPath },
           {
             find: "@stainless-api/docs/components/scripts",
             replacement: docsComponentsScriptsPath,
@@ -334,6 +227,21 @@ export default defineConfig({
           tag: "script",
           content: `window.dataLayer=window.dataLayer||[];window.gtag=window.gtag||function(){window.dataLayer.push(arguments)};window.gtag('consent','default',{analytics_storage:'denied',ad_storage:'denied',ad_user_data:'denied',ad_personalization:'denied',functionality_storage:'denied',personalization_storage:'denied',security_storage:'granted',wait_for_update:500});`,
         },
+        // Osano must load here: right after the consent-mode defaults above (so a
+        // default exists before anything else runs) and before every other script below
+        // (so Osano's own automatic script/cookie/iframe blocking can actually intercept
+        // them — per Osano's install docs, osano.js "must be the very first script in
+        // the document" relative to everything it needs to be able to block). Loaded as
+        // a plain blocking <script src>, deliberately not async/deferred, so execution
+        // order is guaranteed rather than racing with GTM below.
+        ...(osanoScriptUrl
+          ? [
+              {
+                tag: "script",
+                attrs: { src: osanoScriptUrl },
+              },
+            ]
+          : []),
         {
           // GTM
           tag: "script",
@@ -356,12 +264,11 @@ export default defineConfig({
           tag: "script",
           content: `(function(){function exp(){var b=document.getElementById("starlight__sidebar");if(!b)return;var a=b.querySelector('[aria-current="page"]');if(!a)return;var e=a.parentElement;while(e&&e!==b){if(e.tagName==="DETAILS")e.open=true;e=e.parentElement;}}if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",exp);}else{exp();}document.addEventListener("astro:page-load",exp);})();`,
         },
-        // PostHog and the Twitter/X ads pixel are consent-gated (and, for PostHog,
-        // read PUBLIC_POSTHOG_KEY), which requires the real Astro env var pipeline —
-        // import.meta.env doesn't expose .env vars inside this config file (see git
-        // history on this file for PUBLIC_POSTHOG_KEY). They live in
-        // src/components/HeadScripts/{PostHogAnalytics,TwitterPixel}.astro instead,
-        // rendered from Head.astro after OsanoConsent.astro.
+        // PostHog is consent-gated (and reads PUBLIC_POSTHOG_KEY), which requires the
+        // real Astro env var pipeline — import.meta.env doesn't expose .env vars inside
+        // this config file (see git history on this file for PUBLIC_POSTHOG_KEY). It
+        // lives in src/components/HeadScripts/PostHogAnalytics.astro instead, rendered
+        // from Head.astro after OsanoConsent.astro.
       ],
       header: {
         layout: "stacked",
@@ -441,7 +348,7 @@ export default defineConfig({
             {
               label: "News and updates",
               collapsed: true,
-              autogenerate: { directory: "get-started/news" },
+              items: [{ autogenerate: { directory: "get-started/news" } }],
             },
             {
               label: "Contribute to docs",
@@ -907,6 +814,7 @@ export default defineConfig({
                   items: [
                     { label: "Overview", link: "/integrate/bi-vizualization" },
                     { label: "Cube", link: "/integrate/bi-vizualization/cube" },
+                    { label: "Looker", link: "/integrate/bi-vizualization/looker" },
                     { label: "Metabase", link: "/integrate/bi-vizualization/metabase" },
                     { label: "Mode Analytics", link: "/integrate/bi-vizualization/mode" },
                     { label: "Power BI", link: "/integrate/bi-vizualization/power-bi" },
@@ -938,7 +846,7 @@ export default defineConfig({
                           collapsed: true,
                           items: [
                             {
-                              label: "Set up Iceberg connector",
+                              label: "Set up Tiger Lake Iceberg connector",
                               link: "/integrate/connectors/destination/tigerlake",
                               attrs: { "data-no-flatten": "true" },
                             },
@@ -1144,7 +1052,8 @@ export default defineConfig({
                       ],
                     },
                     { label: "Maintenance and upgrades", link: "/deploy/tiger-cloud/tiger-cloud-aws/upgrades" },
-                    { label: "Billing and account management", link: "/deploy/tiger-cloud/tiger-cloud-aws/pricing-and-account-management" },
+                    { label: "Billing and pricing plans", link: "/deploy/tiger-cloud/tiger-cloud-aws/pricing-and-account-management" },
+                    { label: "Account and project management", link: "/deploy/tiger-cloud/tiger-cloud-aws/account-and-project-management" },
                     { label: "Troubleshoot", link: "/deploy/tiger-cloud/troubleshoot" },
                     { label: "Vectorizer and LLM calls migration guide", link: "/deploy/tiger-cloud/vectorizer-deprecation" },
               ],
@@ -1214,7 +1123,8 @@ export default defineConfig({
                       ],
                     },
                     { label: "Maintenance and upgrades", link: "/deploy/tiger-cloud/tiger-cloud-azure/upgrades" },
-                    { label: "Billing and account management", link: "/deploy/tiger-cloud/tiger-cloud-azure/pricing-and-account-management" },
+                    { label: "Billing and pricing plans", link: "/deploy/tiger-cloud/tiger-cloud-azure/pricing-and-account-management" },
+                    { label: "Account and project management", link: "/deploy/tiger-cloud/tiger-cloud-azure/account-and-project-management" },
                     { label: "Troubleshoot", link: "/deploy/tiger-cloud/troubleshoot" },
                     { label: "Vectorizer and LLM calls migration guide", link: "/deploy/tiger-cloud/vectorizer-deprecation" },
               ],
@@ -2002,10 +1912,7 @@ export default defineConfig({
                 {
                   label: "Tiger Cloud REST API",
                   collapsed: true,
-                  items: generateAPIReferenceItems(
-                    { excludeResourceOverviewPages: true },
-                    flattenApiReferenceSidebar,
-                  ),
+                  items: restReferenceSidebar,
                 },
                 {
                   label: "Data tiering",
@@ -2028,17 +1935,24 @@ export default defineConfig({
       serialize: createSitemapSerializer(),
       changefreq: "weekly",
       priority: 0.7,
-      // Filter out dynamic/reference pages that may not have source files
-      filter: (page: string) => {
-        // Exclude reference API pages (auto-generated by Stainless)
-        if (page.includes("/reference/tiger-cloud-rest/")) {
-          return false;
-        }
-        return true;
-      },
-    }), ...(process.env.SENTRY_DSN
+      // The REST reference lists only the pages the site links: the overview and the topic
+      // pages. The pages Stainless generates from the spec are noindexed by the route middleware.
+      filter: (page: string) => !isRestReferencePath(page) || isRestReferencePage(page),
+    }), ...(process.env.PUBLIC_SENTRY_DSN
+      // Browser errors only: the site is static, so there is no server to instrument. The SDK
+      // options live in sentry.client.config.ts; the integration's own option passthrough is
+      // deprecated. Source maps stay off until an auth token is set up (EDU-992).
       ? [sentry({
-          dsn: process.env.SENTRY_DSN,
+          clientInitPath: "sentry.client.config.ts",
+          enabled: { client: true, server: false },
+          sourcemaps: { disable: true },
+          telemetry: false,
+          bundleSizeOptimizations: {
+            excludeTracing: true,
+            excludeReplayIframe: true,
+            excludeReplayShadowDom: true,
+            excludeReplayWorker: true,
+          },
         })]
       : [])],
 

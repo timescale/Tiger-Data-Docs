@@ -6,7 +6,7 @@ If you're an external contributor looking to report a docs issue, suggest a chan
 
 ## Local setup
 
-- **Node.js** >=22.12.0, **pnpm** as the package manager.
+- **Node.js** >=22.23.4, **pnpm** as the package manager.
 - Clone the repo, then:
   ```bash
   pnpm install
@@ -23,6 +23,10 @@ If you're an external contributor looking to report a docs issue, suggest a chan
 - [`README-component.md`](./README-component.md): component usage guide (callouts, buttons, partials, Prerequisites)
 - [`README-changelog.md`](./README-changelog.md): how to add a changelog entry
 - [`src/components/LearnMore.README.md`](./src/components/LearnMore.README.md): the right-rail "Learn more" card
+
+## License and CLA
+
+Content is licensed under [CC BY 4.0](./LICENSE) and code under the [Apache License 2.0](./LICENSE-CODE); a contribution is published under the license of what it changes. A bot asks you to sign the Contributor License Agreement on your first PR.
 
 ## Before you open a PR
 

@@ -1,10 +1,10 @@
 # Tiger Data Docs
 
-Documentation site for Tiger Data, built on Astro 6, Starlight, and the Stainless Docs renderer.
+Documentation site for Tiger Data, built on Astro 7, Starlight, and the Stainless Docs renderer.
 
 ## Prerequisites
 
-- **Node.js** (v22.12.0 or later, as required by `package.json`): [nodejs.org](https://nodejs.org/)
+- **Node.js** (v22.23.4 or later, as required by `package.json`; `.nvmrc` pins 22.23.5): [nodejs.org](https://nodejs.org/)
 - **pnpm** (package manager): install with `npm install -g pnpm` or see [pnpm.io/installation](https://pnpm.io/installation)
 
 ## Development quickstart
@@ -123,13 +123,13 @@ No environment variables are required for a local build. Optional integrations a
 
 ### Optional: Sentry error monitoring
 
-The site uses [`@sentry/astro`](https://docs.sentry.io/platforms/javascript/guides/astro/) for client and server error monitoring. Set `SENTRY_DSN` in your environment (or as a CI/CD secret) to enable it:
+The site uses [`@sentry/astro`](https://docs.sentry.io/platforms/javascript/guides/astro/) to report browser errors (the site is static, so there is nothing to monitor on a server). Set `PUBLIC_SENTRY_DSN` in your environment to enable it:
 
 ```
-SENTRY_DSN=https://<key>@o<org>.ingest.us.sentry.io/<project>
+PUBLIC_SENTRY_DSN=https://<key>@o<org>.ingest.us.sentry.io/<project>
 ```
 
-Omitting the variable disables Sentry silently: no errors, no events captured.
+The SDK options are in `sentry.client.config.ts`: errors only, no tracing, no session replay, and events from headless or automated browsers (crawlers) are dropped in `beforeSend`. Source map upload is off. Omitting the variable disables Sentry silently: no errors, no events captured. The variable is `PUBLIC_` because the DSN is compiled into the browser bundle; a DSN is not a secret.
 
 #### Sentry MCP for AI assistants
 
@@ -160,7 +160,7 @@ Examples:
 - Headings: `## Using {C.PG} with time-series data`
 - In component props (JS expressions): `` title={`Install ${C.PG}`} ``
 
-The database name is intentionally centralized: use `{C.PG}` or `{C.POSTGRESQL}` instead of literal "PostgreSQL" or "Postgres" in prose and headings. This is nudged by the `TigerData.ProductConstants` Vale rule; run `pnpm lint:prose` to check changed files (see the `vale.yml` CI workflow). **Exceptions:** literal "PostgreSQL"/"Postgres" is allowed inside URLs (for example, `https://postgresql.org`) and inside backticks (UI elements, code, file paths, commands).
+The database name is intentionally centralized: use `{C.PG}` or `{C.POSTGRESQL}` instead of literal "PostgreSQL" or "Postgres" in prose and headings. **Exceptions:** literal "PostgreSQL"/"Postgres" is allowed inside URLs (for example, `https://postgresql.org`) and inside backticks (UI elements, code, file paths, commands).
 
 ## Right-rail Learn more card
 
@@ -187,3 +187,7 @@ learnMore:
 
 - [Starlight docs](https://starlight.astro.build/getting-started/)
 - [Astro docs](https://docs.astro.build)
+
+## License
+
+The documentation is licensed under [CC BY 4.0](LICENSE): the pages under `src/content`, the shared snippets under `src/partials`, the images under `src/assets`, the files readers download under `public/files`, and the glossary definitions in `src/lib/glossary-data.ts`. The code that builds and serves it, everything else in this repository, is licensed under the [Apache License 2.0](LICENSE-CODE).

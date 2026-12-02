@@ -14,7 +14,10 @@ name: "Weekly external links"
 #
 # Required repository secrets:
 #   - TIGER_DEN_TOKEN      read-only Tiger Den content token
-#   - ANTHROPIC_API_KEY    Claude API key (matching step)
+#   - CONCENTRATE_API_KEY  Concentrate AI key (matching step; shared with
+#                          claude-code-review.yml) - all LLM access goes through
+#                          Concentrate, not a raw Anthropic key; see
+#                          https://github.com/timescale/engineering-docs/blob/main/tools/llm-gateway.md
 #   - ORG_AUTOMATION_TOKEN token used to open the PR (same as other workflows)
 
 on:
@@ -52,7 +55,8 @@ jobs:
       - name: Refresh external links
         env:
           TIGER_DEN_TOKEN: ${{ secrets.TIGER_DEN_TOKEN }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_BASE_URL: https://api.concentrate.ai
+          ANTHROPIC_AUTH_TOKEN: ${{ secrets.CONCENTRATE_API_KEY }}
           DAYS: ${{ github.event.inputs.days || '7' }}
         run: |
           set -euo pipefail
@@ -65,6 +69,9 @@ jobs:
           python3 "$S/apply_cards.py" --mapping .learnmore-work/mapping.json \
               --catalog .learnmore-work/catalog.json
           python3 "$S/render_report.py" .learnmore-work/mapping.json > .learnmore-work/pr-body.md
+          # The PR body carries the drop reasons only when a PR opens; the job
+          # summary keeps them for runs that apply no card.
+          cat .learnmore-work/pr-body.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Create pull request
         uses: peter-evans/create-pull-request@v7
