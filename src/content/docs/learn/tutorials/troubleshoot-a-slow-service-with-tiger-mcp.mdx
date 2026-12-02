@@ -1,0 +1,590 @@
+---
+title: Troubleshoot a slow Tiger Cloud service with Tiger CLI and Tiger MCP
+description: Find and fix a slow query on a production Tiger Cloud service with an AI agent, Tiger CLI, and Tiger MCP, using ten years of factory sensor data
+---
+
+import { NumberedList, NumberedItem } from "@components/NumberedList";
+
+This tutorial shows you how to find and fix a slow query on a production Tiger Cloud service with an AI agent, Tiger CLI, and Tiger MCP. You will load ten years of factory sensor data, start a dashboard query that runs slowly, and have the agent, Claude Code, find it and test a fix on a fork.
+
+If you want an overview of Tiger CLI and Tiger MCP first, see [Tiger CLI and Tiger MCP](https://www.tigerdata.com/docs/learn/tiger-cli-mcp).
+
+## What you learn
+
+- How to restrict an agent to read-only access on a production service.
+- How to find a slow query with an agent, using service metrics, logs, and `pg_stat_statements`.
+- How to test a `segmentby` change on a fork with the agent.
+- How to apply a reviewed change to production with Tiger CLI and verify it.
+
+## Set up the data
+
+<NumberedList>
+<NumberedItem title="Create a Tiger Cloud service">
+
+Create a Tiger Cloud service by following [our previous guide](https://www.tigerdata.com/docs/get-started/quickstart/create-service). This service plays the role of your production service in this tutorial. Download the configuration file when you create it, and keep it for the next step. The file holds your connection string.
+
+</NumberedItem>
+<NumberedItem title="Connect to your service">
+
+Save your connection string in the `DATABASE_URL` environment variable and connect to your database with these commands:
+
+```bash
+export DATABASE_URL="<connection string>"
+psql "$DATABASE_URL"
+```
+
+Initializing `DATABASE_URL` is required for the loading script in Step 4.
+
+</NumberedItem>
+<NumberedItem title="Create the hypertable">
+
+Create the `sensor_data` hypertable by running this SQL in your `psql` session:
+
+```sql
+CREATE TABLE sensor_data (
+    reading_id  bigint NOT NULL,
+    time        timestamptz NOT NULL,
+    device_id   text NOT NULL,
+    tag         text NOT NULL,
+    value       double precision,
+    unit        text,
+    description text
+) WITH (
+    tsdb.hypertable,
+    tsdb.partition_column = 'time',
+    tsdb.chunk_interval = '7 days',
+    tsdb.segmentby = ''
+);
+```
+
+The empty `tsdb.segmentby` leaves the [columnstore](https://www.tigerdata.com/docs/learn/columnar-storage/understand-hypercore) with no `segmentby` column. That makes the dashboard query you will start in Step 7 slow, and it is the problem you will fix later in this tutorial.
+
+</NumberedItem>
+<NumberedItem title="Load the manufacturing dataset">
+
+Type `\q` to quit `psql`. Stay in the same terminal, so `DATABASE_URL` keeps its value, and download `manufacturing.zip`.
+
+Unzip the dataset and install `psycopg`, the PostgreSQL driver for Python, by running these commands:
+
+```bash
+unzip manufacturing.zip
+pip install "psycopg[binary]"
+```
+
+Save this script as `load_data.py` and run it in the same directory. It may take a minute or two, depending on your internet connection.
+
+```python
+"""
+Load manufacturing.csv into the sensor_data hypertable.
+
+The script numbers each reading in file order, which is time order,
+and shifts every timestamp forward so the newest reading falls in
+the current hour.
+"""
+import csv
+import os
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+import psycopg
+
+CSV_PATH = Path(__file__).resolve().parent / "manufacturing.csv"
+COPY_SQL = """
+    COPY sensor_data
+        (reading_id, time, device_id, tag, value, unit, description)
+    FROM STDIN
+"""
+
+
+def read_rows():
+    with CSV_PATH.open(newline="", encoding="utf-8") as f:
+        yield from csv.DictReader(f)
+
+
+def main():
+    url = os.environ.get("DATABASE_URL")
+    if not url:
+        sys.exit("Set DATABASE_URL to your service connection string.")
+    if not CSV_PATH.exists():
+        sys.exit(f"Can't find {CSV_PATH}. Unzip manufacturing.zip first.")
+
+    print("Finding the newest reading in the file...")
+    newest = max(datetime.fromisoformat(r["time"]) for r in read_rows())
+    this_hour = datetime.now(timezone.utc).replace(
+        minute=0, second=0, microsecond=0
+    )
+    shift = this_hour - newest
+    print(f"Shifting timestamps forward by {shift.days} days.")
+
+    with psycopg.connect(url) as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT count(*) FROM sensor_data")
+            if cur.fetchone()[0] > 0:
+                sys.exit("sensor_data already has rows. Nothing loaded.")
+
+            with cur.copy(COPY_SQL) as copy:
+                for reading_id, r in enumerate(read_rows(), start=1):
+                    copy.write_row((
+                        reading_id,
+                        datetime.fromisoformat(r["time"]) + shift,
+                        r["device_id"],
+                        r["tag"],
+                        r["value"],
+                        r["unit"],
+                        r["description"],
+                    ))
+                    if reading_id % 500_000 == 0:
+                        print(f"Sent {reading_id:,} rows...")
+
+    print(f"Loaded {reading_id:,} rows into sensor_data.")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+The loading script does three things:
+
+- It reads the file once to find the newest reading, then shifts every timestamp forward by the same amount so the newest reading falls in the current hour.
+- It numbers the readings in the order they appear in the file, which is time order, and stores the number in `reading_id`.
+- It streams the rows into `sensor_data` with the PostgreSQL `COPY` command, which is much faster than inserting rows one at a time.
+
+Verify the script loaded about 4.4 million rows into the table.
+
+```
+Finding the newest reading in the file...
+Shifting timestamps forward by 91 days.
+Sent 500,000 rows...
+Sent 1,000,000 rows...
+Sent 1,500,000 rows...
+Sent 2,000,000 rows...
+Sent 2,500,000 rows...
+Sent 3,000,000 rows...
+Sent 3,500,000 rows...
+Sent 4,000,000 rows...
+Loaded 4,380,050 rows into sensor_data.
+```
+
+</NumberedItem>
+<NumberedItem title="Verify the data loaded correctly">
+
+Reconnect to your database with `psql`. Update the planner statistics with `ANALYZE` and count the rows and chunks by running this SQL:
+
+```sql
+ANALYZE sensor_data;
+
+SELECT count(*) AS readings,
+        min(time) AS first_reading,
+        max(time) AS last_reading
+FROM sensor_data;
+
+SELECT count(*) AS chunks FROM show_chunks('sensor_data');
+```
+
+Verify the output shows about 4.4 million readings, a time range of about ten years that ends in the current hour, and about one chunk for each week of data.
+
+```
+ANALYZE
+ readings |     first_reading      |      last_reading      
+----------+------------------------+------------------------
+  4380050 | 2016-11-28 18:00:00+00 | 2026-11-26 18:00:00+00
+(1 row)
+
+ chunks 
+--------
+    523
+(1 row)
+```
+
+</NumberedItem>
+<NumberedItem title="Convert every chunk to the columnstore">
+
+Convert every chunk to the columnstore with [`convert_to_columnstore()`](https://www.tigerdata.com/docs/reference/timescaledb/hypercore/convert_to_columnstore) and count the converted chunks by running this SQL:
+
+```sql
+DO $$
+DECLARE
+    chunk regclass;
+BEGIN
+    FOR chunk IN SELECT c FROM show_chunks('sensor_data') AS c LOOP
+        CALL convert_to_columnstore(chunk);
+    END LOOP;
+END
+$$;
+
+SELECT is_compressed, count(*) AS chunks
+FROM timescaledb_information.chunks
+WHERE hypertable_name = 'sensor_data'
+GROUP BY is_compressed;
+```
+
+Verify the output shows every chunk with `is_compressed` set to `t`.
+
+```
+DO
+ is_compressed | chunks 
+---------------+--------
+ t             |    523
+(1 row)
+```
+
+</NumberedItem>
+<NumberedItem title="Start the slow dashboard query (in a second terminal)">
+
+This step starts the slow query that the agent will find later in this tutorial. The query asks for the ten-year average and highest temperature of `machine1`, and the missing `segmentby` column makes it read every row in the table. Open a second terminal, start a new `psql` session, turn on timing, and repeat the query every second with this SQL:
+
+```sql
+\timing on
+SELECT avg(value) AS avg_temperature,
+       max(value) AS max_temperature
+FROM sensor_data
+WHERE device_id = 'machine1'
+  AND tag = 'temperature'
+\watch 1
+```
+
+The query plays the role of a dashboard panel that refreshes every second. Leave it running for the rest of the tutorial.
+
+Verify each run prints its time, and note the time. You will compare it with the time after the fix.
+
+```
+    11/26/2026 1:13:26 PM (every 1s)
+
+  avg_temperature   |  max_temperature
+--------------------+-------------------
+ 38.247549846810344 | 71.29281018685788
+(1 row)
+
+Time: 208.801 ms
+```
+
+</NumberedItem>
+</NumberedList>
+
+## Set up the agent
+
+<NumberedList>
+<NumberedItem title="Install Tiger CLI and log in">
+
+In the first terminal, quit `psql` and install Tiger CLI by following [Get started with Tiger CLI](https://www.tigerdata.com/docs/get-started/quickstart/tiger-cli). If you already have Tiger CLI, update it to the latest version first, because older versions lack read-only mode. Then log in and list your services with these commands:
+
+```bash
+tiger auth login
+tiger service list
+```
+
+If Tiger CLI asks which services should be protected from writes, press `q` to decide later. You will set this option in a later step.
+
+Verify the output lists your service, and note its service ID for the steps that follow.
+
+```
+┌────────────┬─────────────┬────────┬─────────────┬───────────┬──────────────────┐
+│ SERVICE ID │    NAME     │ STATUS │    TYPE     │  REGION   │     CREATED      │
+├────────────┼─────────────┼────────┼─────────────┼───────────┼──────────────────┤
+│ vqrg57rgbf │ tutorial-db │ READY  │ TIMESCALEDB │ us-east-2 │ 2026-03-13 03:12 │
+└────────────┴─────────────┴────────┴─────────────┴───────────┴──────────────────┘
+```
+
+</NumberedItem>
+<NumberedItem title="Save the service password">
+
+Replace `<service-id>` with your service ID and save the database password for your service with this command:
+
+```bash
+tiger db save-password <service-id>
+```
+
+Enter the password from your configuration file when Tiger CLI asks for it. Tiger CLI and Tiger MCP use the saved password to connect to the database.
+
+</NumberedItem>
+<NumberedItem title="Tag the service PROD in Tiger Console">
+
+In [Tiger Console](https://console.cloud.tigerdata.com/dashboard/services), select your service, click `Operations` > `Environment`, and change the service environment to production. Then show the service's details with this command:
+
+```bash
+tiger service get <service-id>
+```
+
+Verify the `Environment` row shows `PROD`.
+
+</NumberedItem>
+<NumberedItem title="Turn on read-only mode for production">
+
+Set the [`read_only`](https://www.tigerdata.com/docs/reference/tiger-cloud/tiger-cli#configuration-options) option to `prod` with this command:
+
+```bash
+tiger config set read_only prod
+```
+
+With this setting, Tiger CLI and Tiger MCP open read-only database sessions on services tagged `PROD`, and they refuse to stop, resize, or delete those services. Services tagged `DEV` stay writable.
+
+</NumberedItem>
+<NumberedItem title="Install Tiger MCP for Claude Code">
+
+Install [Claude Code](https://code.claude.com/docs/en/setup) if you don't have it. It requires a paid Claude plan or a Claude Console account. Then add Tiger MCP to Claude Code with this command:
+
+```bash
+tiger mcp install claude-code
+```
+
+</NumberedItem>
+<NumberedItem title="Start Claude Code (in a third terminal)">
+
+Open a third terminal in the same directory as the first and start Claude Code with the `claude` command. The agent will write a file to this directory later, and you will run that file from the first terminal. Approve the Tiger MCP tool calls when Claude Code asks for permission.
+
+</NumberedItem>
+<NumberedItem title="Confirm the agent can read and can't write">
+
+Ask the agent to list your services with this prompt:
+
+```text
+List my Tiger Cloud services.
+```
+
+Verify the agent lists your service. Then replace `<service-id>` with your service ID and ask the agent to write to the service with this prompt:
+
+```text
+Run CREATE TABLE agent_write_test (id int) on service <service-id> and show me the exact result.
+```
+
+Verify the agent reports that the server refused the statement with a read-only error. Here's an example reply, trimmed to the error:
+
+```
+The statement failed, and the table doesn't exist. Here is the exact result:
+
+ERROR: cannot execute CREATE TABLE in a read-only transaction (SQLSTATE 25006)
+```
+
+</NumberedItem>
+</NumberedList>
+
+## Find the slow query
+
+<NumberedList>
+<NumberedItem title="Check the CPU usage and the logs">
+
+If you started the dashboard query less than five minutes ago, wait until five minutes have passed, so the service metrics include it. Then ask the agent for the service's CPU usage and logs with this prompt:
+
+```text
+For service <service-id>, show the CPU usage for the past hour against the service's total CPU, and tell me the average for the past three minutes. Then summarize the service logs for the same hour.
+```
+
+Verify the agent reports the CPU usage and summarizes the logs. Here's an example reply, trimmed to the CPU average:
+
+```
+CPU on tutorial-db jumped about 50-fold at 18:07 UTC and has stayed there. Even so, the service is using under 6% of its 8 cores. Average over the last three minutes: 468 millicores, 5.9% of total CPU.
+```
+
+</NumberedItem>
+<NumberedItem title="Find the slowest query and its plan">
+
+Ask the agent for the slowest statements and a plan with this prompt:
+
+```text
+On service <service-id>, list the five SELECT statements with the highest total execution time in pg_stat_statements. The first one has placeholders in place of its values. Find the same statement in pg_stat_activity to get the values, run EXPLAIN (ANALYZE, BUFFERS) on it, and tell me where it spends its time.
+```
+
+Verify the agent names the dashboard query and reports that the query reads every chunk and discards most of the rows it decompresses. Here's an example reply, trimmed to the summary:
+
+```
+The top statement is a monitoring query that runs about every 1.2 seconds. Each run reads all 523 chunks of sensor_data, decompresses about 4.4 million rows and throws away 98% of them. It's also the most likely cause of the sustained CPU from the last question.
+```
+
+</NumberedItem>
+</NumberedList>
+
+## Test the fix on a fork
+
+<NumberedList>
+<NumberedItem title="Fork the service">
+
+A fork is a copy of your production service and its data, where the agent can test a change while production stays as it is. Ask the agent to create one with this prompt:
+
+```text
+Fork service <service-id> at its current state, wait until the fork is ready, and tell me the fork's service ID.
+```
+
+Verify the agent reports a new service ID, and note it. The fork can take several minutes.
+
+Tiger MCP tags the fork `DEV`, so read-only mode lets the agent write to it. Tiger Cloud bills the fork as a separate service, so you will delete it at the end of this tutorial.
+
+</NumberedItem>
+<NumberedItem title="Write the change to a file">
+
+Ask the agent to write the change with this prompt:
+
+```text
+Use the setup-timescaledb-hypertables skill to choose segmentby columns for the sensor_data hypertable on service <service-id>, so that the dashboard query reads only the rows it needs. Write the SQL to segmentby.sql. The file must set the new segmentby columns, then convert every chunk to the rowstore and back to the columnstore. Use no transaction control statements. Don't run the file.
+```
+
+The prompt asks for two things in `segmentby.sql`. The [`segmentby`](https://www.tigerdata.com/docs/build/columnar-storage/setup-hypercore) setting stores the rows for each machine and sensor together, so a query for one of them reads only its own rows. The prompt also asks the file to convert every chunk to the rowstore and back to the columnstore, because TimescaleDB applies a new `segmentby` setting to a chunk only when it converts that chunk.
+
+</NumberedItem>
+<NumberedItem title="Review the file">
+
+Open `segmentby.sql` and confirm each of these points:
+
+- It sets `segmentby` on `sensor_data` to `device_id, tag`, the two columns the dashboard query filters on. An `orderby` of `time DESC`, as in the example, is the order the chunks already use.
+- It converts every chunk to the rowstore and back to the columnstore.
+- It has no `BEGIN` or `COMMIT`. Tiger CLI and Tiger MCP run a file as one transaction, and a `COMMIT` inside a `DO` block fails there.
+- It changes nothing else.
+
+Compare the file with this example:
+
+```sql
+ALTER TABLE sensor_data SET (
+    timescaledb.segmentby = 'device_id, tag',
+    timescaledb.orderby   = 'time DESC'
+);
+
+DO $$
+DECLARE
+    chunk regclass;
+BEGIN
+    FOR chunk IN SELECT c FROM show_chunks('sensor_data') AS c ORDER BY 1 LOOP
+        CALL convert_to_rowstore(chunk, if_columnstore => true);
+        CALL convert_to_columnstore(chunk, if_not_columnstore => true);
+    END LOOP;
+END
+$$;
+```
+
+If the file does something else, edit it or ask the agent to correct it.
+
+</NumberedItem>
+<NumberedItem title="Run the file on the fork">
+
+Replace `<fork-service-id>` with the fork's service ID and ask the agent to run the file with this prompt:
+
+```text
+Run segmentby.sql on the fork <fork-service-id> with a query timeout of 900 seconds.
+```
+
+The agent's query tool stops a statement after 30 seconds unless the prompt sets a longer timeout.
+
+Verify the agent reports that both statements completed.
+
+If the run fails, nothing changes on the fork, and the agent may correct the file and run it again. Review the file again before you continue.
+
+</NumberedItem>
+<NumberedItem title="Compare the fork with production">
+
+Ask the agent to compare the two services with this prompt:
+
+```text
+Run EXPLAIN (ANALYZE, BUFFERS) on the dashboard query on the fork <fork-service-id> and on service <service-id>. Compare the buffers and the execution time.
+```
+
+Verify the agent reports fewer buffers and a shorter execution time on the fork than on production. Here's an example reply, trimmed to the comparison:
+
+```
+Comparison, using runs 2 and 3:
+- Execution time: about 150 ms on production against about 25 ms on the fork, so the fork is about 6× faster.
+- Execution buffers: 38,000 to 40,000 on production against a steady 1,046 on the fork, about 37× fewer. Against run 1's 48,215, it's about 46× fewer.
+```
+
+</NumberedItem>
+</NumberedList>
+
+## Apply the fix to production
+
+<NumberedList>
+<NumberedItem title="Run the file on production (in the first terminal)">
+
+Run `segmentby.sql` on the production service yourself with this command in the first terminal:
+
+```bash
+TIGER_READ_ONLY=off tiger db query <service-id> -f segmentby.sql
+```
+
+`TIGER_READ_ONLY=off` turns read-only mode off for this one command. The saved `read_only` setting stays `prod`, so the agent still can't write to production.
+
+Verify the output shows both statements completed.
+
+```
+ALTER TABLE
+DO
+```
+
+The file runs as one transaction, and the dashboard query in the second terminal pauses until it finishes.
+
+</NumberedItem>
+<NumberedItem title="Check the dashboard query (in the second terminal)">
+
+Verify the dashboard query in the second terminal now runs in less time.
+
+```
+    11/26/2026 2:03:57 PM (every 1s)
+
+  avg_temperature   |  max_temperature
+--------------------+-------------------
+ 38.247549846810315 | 71.29281018685788
+(1 row)
+
+Time: 96.888 ms
+```
+
+</NumberedItem>
+<NumberedItem title="Compare the plan and the CPU usage">
+
+Wait about five minutes, so the CPU metric covers the time after the change. Then ask the agent to compare the results with this prompt:
+
+```text
+Run EXPLAIN (ANALYZE, BUFFERS) on the dashboard query on service <service-id> and compare it with the plan from before the change. Then tell me the average CPU usage for the past three minutes and compare it with the average from before the change.
+```
+
+Verify the agent reports fewer buffers, a shorter execution time, and lower CPU usage. Here's an example reply, trimmed to the summary:
+
+```
+Someone applied segmentby.sql to production at 18:58:43 UTC. I didn't run it. Since then, the dashboard query runs about 6× faster with about 37× fewer buffers, and CPU has dropped by about 80%.
+```
+
+</NumberedItem>
+<NumberedItem title="Clean up">
+
+Stop the dashboard query in the second terminal with Ctrl+C. Then delete the fork with this command in the first terminal:
+
+```bash
+tiger service delete <fork-service-id>
+```
+
+Type the fork's service ID when Tiger CLI asks you to confirm. Verify the output reports the fork as deleted.
+
+```
+Are you sure you want to delete service 'standard-fork-tutorial-db' (q1pt9dvxao)? This operation cannot be undone.
+Type the service ID 'q1pt9dvxao' to confirm: q1pt9dvxao
+Service 'standard-fork-tutorial-db' (q1pt9dvxao) deleted.
+```
+
+Read-only mode stays on for services tagged `PROD` until you run `tiger config set read_only off`. If you created the service only for this tutorial, delete it in [Tiger Console](https://console.cloud.tigerdata.com/dashboard/services).
+
+</NumberedItem>
+</NumberedList>
+
+## Troubleshooting
+
+These problems can come up while you follow the tutorial.
+
+- **The agent shows no Tiger MCP tools after the install.** Claude Code was running when you installed Tiger MCP, and it loads Tiger MCP only when it starts. Quit Claude Code and start it again.
+- **An agent write succeeds on your service.** The service still has the `DEV` tag, and read-only mode protects only services tagged `PROD`. Drop the table the agent created, then tag the service `PROD` as described in [Set up the agent](#set-up-the-agent).
+- **The agent can't fork the service.** The `read_only` option has the value `all`, which removes the fork tool from Tiger MCP. Run `tiger config set read_only prod`, then restart Claude Code.
+- **Your own `tiger db query` fails as read-only.** Read-only mode also applies to your own Tiger CLI commands. Put `TIGER_READ_ONLY=off` at the start of the same line as the command.
+- **The dashboard query stays slow after the change.** Some chunks still have no `segmentby` value, because TimescaleDB applies a new setting to a chunk only when it converts that chunk. Find those chunks in [`timescaledb_information.chunk_columnstore_settings`](https://www.tigerdata.com/docs/reference/timescaledb/hypercore/chunk_columnstore_settings), and convert them to the rowstore and back to the columnstore, as `segmentby.sql` does.
+
+## Recap
+
+In this tutorial, you found a slow query on a production service with an AI agent that could only read it, tested a fix on a fork, and applied the fix yourself.
+
+You made every write to the production service yourself. The agent's only writes went to the fork. The same sequence of a read-only diagnosis, a fork, a reviewed file, and your own write also works for other changes, such as a new index or a retention policy.
+
+For your next step, tag one of your own production services `PROD`, set `read_only` to `prod`, and give the agent the prompts from [Find the slow query](#find-the-slow-query). The prompts only read from the service, so they are safe to run against production.
+
+### Learn more
+
+- [Best practices for AI agents](https://www.tigerdata.com/docs/build/tiger-cli-mcp/agent-best-practices)
+- [Tiger CLI and MCP cookbook](https://www.tigerdata.com/docs/build/tiger-cli-mcp/cookbook)
+- [Tiger CLI reference](https://www.tigerdata.com/docs/reference/tiger-cloud/tiger-cli)
+- [Tiger MCP reference](https://www.tigerdata.com/docs/reference/tiger-cloud/tiger-mcp)
+- [Fork services](https://www.tigerdata.com/docs/deploy/tiger-cloud/tiger-cloud-aws/service-management/fork-services)
+- [Set up hypercore](https://www.tigerdata.com/docs/build/columnar-storage/setup-hypercore)
