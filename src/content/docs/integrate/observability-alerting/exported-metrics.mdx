@@ -114,7 +114,7 @@ These metrics show how many {C.HYPERTABLE}s, {C.CAGG}s, and {C.CHUNK}s your serv
 |`timescaledb_chunk_interval_seconds`|{C.CHUNK_CAP} interval, in seconds, of a {C.HYPERTABLE} partitioned by a timestamp, date, or UUID column.|
 |`timescaledb_chunk_interval_integer`|{C.CHUNK_CAP} interval of a {C.HYPERTABLE} partitioned by an integer column, in the units of that column.|
 |`timescaledb_chunk_count`|Number of {C.CHUNK}s stored on the service. Tiered {C.CHUNK}s are not included. This metric exists only if the object has at least one {C.CHUNK}.|
-|`timescaledb_chunk_count_by_storage`|Number of {C.CHUNK}s with rows in each `storage`. A partially compressed {C.CHUNK} has rows in both, so it is counted in both, and the sum over `storage` can be above `timescaledb_chunk_count`.|
+|`timescaledb_chunk_count_by_storage`|Number of {C.CHUNK}s with rows in each `storage`. A {C.CHUNK} with rows in both the {C.ROWSTORE} and the {C.COLUMNSTORE} is counted in both, and the sum over `storage` can be above `timescaledb_chunk_count`.|
 |`timescaledb_chunk_tiered_count`|Number of {C.CHUNK}s on tiered storage. This metric exists only if the object has tiered {C.CHUNK}s.|
 |`timescaledb_object_size_bytes`|Size in bytes of the object on the service, one series for each `kind` and `storage`. The sum over both is the size of the object. Tiered {C.CHUNK}s are not included. A part that is empty has no series.|
 |`timescaledb_object_chunk_size_max_bytes`|Size in bytes of the biggest {C.CHUNK} of the object, both its {C.ROWSTORE} and {C.COLUMNSTORE} parts. Tiered {C.CHUNK}s are not included.|
@@ -127,14 +127,14 @@ These metrics carry these extra labels:
 |-|-|
 |`name`|The {C.HYPERTABLE} or {C.CAGG}, as `schema.name`. A {C.CAGG} is named by its view.|
 |`is_cagg`|`true` for a {C.CAGG}, `false` for a {C.HYPERTABLE}.|
-|`kind`|On `timescaledb_object_size_bytes`: what the bytes are. `table` is the table data, which is almost nothing in a compressed {C.CHUNK}. `index` is the indexes. `toast` is the TOAST table and its index, where the compressed data of the {C.COLUMNSTORE} is.|
-|`storage`|On `timescaledb_chunk_count_by_storage` and `timescaledb_object_size_bytes`: where the {C.CHUNK}s have rows, `rowstore` (uncompressed) or `columnstore` (compressed).|
+|`kind`|On `timescaledb_object_size_bytes`: what the bytes are. `table` is the table data, which is almost nothing for a {C.CHUNK} in the {C.COLUMNSTORE}. `index` is the indexes. `toast` is the TOAST table and its index, where the {C.COLUMNSTORE} data is stored.|
+|`storage`|On `timescaledb_chunk_count_by_storage` and `timescaledb_object_size_bytes`: where the {C.CHUNK}s have rows, `rowstore` or `columnstore`.|
 
 Limits:
 
 - The {C.HYPERTABLE} and {C.CHUNK} metrics have series only for the first 1000 {C.HYPERTABLE}s and the first 1000 {C.CAGG}s of each service. In `timescaledb_chunk_count`, the other objects are summed into `name` set to `overflow`.
 - The size metrics are approximate. They are a little below the real size, and the difference is small for large {C.CHUNK}s but can be noticeable for small ones.
-- The size metrics are not available for a service with more than 30,000 {C.CHUNK}s. Such a service still has its `timescaledb_chunk_count` series, so a service with {C.CHUNK}s and no size series is not included.
+- The size metrics are not available for a service with more than 30,000 {C.CHUNK}s. If a service has `timescaledb_chunk_count` series but no size series, it is over this limit.
 
 ## {C.LAKE} metrics
 
