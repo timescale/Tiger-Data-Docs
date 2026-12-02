@@ -478,6 +478,14 @@ export default defineConfig({
               ],
             },
             {
+              label: "Storage",
+              collapsed: true,
+              items: [
+                { label: "Understand tiered storage", link: "/learn/data-lifecycle/storage/about-storage-tiers" },
+                { label: "Understand Fluid storage", link: "/learn/storage/fluid-storage" },
+              ],
+            },
+            {
               label: "Continuous aggregates (CAGGs)",
               collapsed: true,
               items: [

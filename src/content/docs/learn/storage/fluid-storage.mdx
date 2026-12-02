@@ -1,0 +1,99 @@
+---
+title: Understand Fluid storage
+description: How the copy-on-write storage behind Fluid services shares data between a service and its branches
+products: [cloud]
+keywords: [Fluid, Fluid storage, branches, copy-on-write]
+---
+
+import * as C from "@constants";
+import { Callout } from "@stainless-api/docs/components";
+import { RelatedContentCards, RelatedContentCard } from "@components/RelatedContentCards";
+import ThemeImage from "@components/ThemeImage.astro";
+import imgHowLight from "../../../../assets/images/learn/fundamentals/fluid-storage-how-it-works.png";
+import imgHowDark from "../../../../assets/images/learn/fundamentals/fluid-storage-how-it-works-dark.png";
+import imgBranchesLight from "../../../../assets/images/learn/fundamentals/fluid-storage-branches.png";
+import imgBranchesDark from "../../../../assets/images/learn/fundamentals/fluid-storage-branches-dark.png";
+
+{C.CLOUD_LONG} {C.SERVICE_SHORT}s run on one of two kinds of storage. Standard storage is the cloud provider's
+block storage. Each {C.SERVICE_SHORT} has a disk of its own, sized in
+advance. The disk's IOPS follow its size, every change is followed by a waiting period, and a fork or a replica is a
+full copy of the disk.
+
+Fluid storage is a copy-on-write storage layer built by {C.COMPANY}. Data lives in a shared pool of NVMe SSDs rather
+than on a disk per {C.SERVICE_SHORT}, and a copy shares that data until it changes. A {C.SERVICE_SHORT} on Fluid
+storage runs faster, with up to 192,000 IOPS, and
+[branches](/deploy/tiger-cloud/tiger-cloud-aws/service-management/branch-services) in minutes. Size and IOPS are
+settings you change whenever you need to.
+
+<Callout variant="note">
+Fluid {C.SERVICE_SHORT}s are in public preview, on AWS `us-east-1` only.
+</Callout>
+
+## How it works
+
+Fluid storage keeps the data of every {C.SERVICE_SHORT} in a shared pool of NVMe SSDs rather than on a disk of its
+own. A volume has a provisioned size, but it takes space in the pool only for the blocks the database has written.
+Each block is stored twice, on two storage nodes in the same availability zone. The database node writes to both
+copies, and a write completes only when both have it. Reads come from one copy. Backups and write-ahead log segments
+are archived to Amazon S3, and point-in-time recovery restores from that archive rather than from storage snapshots.
+
+<ThemeImage light={imgHowLight} dark={imgHowDark} alt="A service writes through a block device into a shared SSD pool that keeps two copies of every block in one availability zone, with backups and write-ahead log archived to Amazon S3" />
+
+## Size and IOPS
+
+Fluid storage allocates space as data is written, so you never size a disk in advance: storage grows with your data.
+IOPS are a setting of their own, independent of size. They start at a baseline for the compute size, and you raise or
+lower them as the work changes. A change takes effect at once, with no waiting period. See
+[Available IOPS](/build/data-management/storage/manage-storage#available-iops).
+
+## Branches
+
+The design of Fluid storage is what makes [branches](/deploy/tiger-cloud/tiger-cloud-aws/service-management/branch-services)
+possible: lightweight copies of a {C.SERVICE_SHORT} that are ready in minutes, whatever the data size, and store only
+what changes.
+
+A branch starts as the {C.SERVICE_SHORT}'s block map, copied in one metadata operation. No data moves. From then on the branch and the {C.SERVICE_SHORT} read the same blocks until
+one of them writes. The first write to a shared block gives the writer its own copy of that block, and the other keeps
+the original.
+
+A new branch starts with an empty write-ahead log and replays the {C.SERVICE_SHORT}'s recent log from the archive
+before it accepts connections.
+
+<ThemeImage light={imgBranchesLight} dark={imgBranchesDark} alt="Three panels: a service with its block map over three blocks; a branch created sharing the same map; the branch writing block 2 and getting its own copy while the service keeps the original" />
+
+## Billing
+
+Fluid storage is billed by the minute, for the data the {C.SERVICE_SHORT} has written rather than for a provisioned
+size.
+
+IOPS above the baseline for the compute size are billed per IOPS, on {C.SCALE} and {C.ENTERPRISE}. Data in the
+low-cost tier is billed on the size it takes in object storage, after compression. See
+[How your bill is calculated](/deploy/tiger-cloud/tiger-cloud-aws/pricing-and-account-management#how-your-bill-is-calculated).
+
+A branch's storage is copy-on-write. When you create a branch, it shares every byte with the {C.SERVICE_SHORT}, so it
+adds nothing to your bill.
+
+From then on, you pay for the data that is no longer shared. That includes data the branch writes and data the
+{C.SERVICE_SHORT} changes or deletes while the branch still needs the old version. Shared data is charged once, on the
+{C.SERVICE_SHORT}. Deleting the branch ends its storage charge.
+
+Deleting data does not reduce the storage a {C.SERVICE_SHORT} is billed for yet. The space stays allocated until the
+database writes new data over it.
+
+<RelatedContentCards>
+  <RelatedContentCard
+    title="Create a Fluid service"
+    description="Pick the Fluid platform when you create a service."
+    href="/get-started/quickstart/create-service"
+  />
+  <RelatedContentCard
+    title="Branch a service"
+    description="Create, use, and delete branches of a Fluid service."
+    href="/deploy/tiger-cloud/tiger-cloud-aws/service-management/branch-services"
+  />
+  <RelatedContentCard
+    title="Change compute and IOPS"
+    description="Resize a service or a branch."
+    href="/deploy/tiger-cloud/tiger-cloud-aws/service-management/change-resources"
+  />
+</RelatedContentCards>
