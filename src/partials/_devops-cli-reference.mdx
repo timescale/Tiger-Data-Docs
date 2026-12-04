@@ -370,7 +370,7 @@ Configuration reset to defaults
 
 Manage {C.SERVICE_SHORT}s from the terminal. `tiger service` has the aliases `services` and `svc`, so `tiger svc list` is the same as `tiger service list`. For the {C.MCP_SHORT}-tool equivalent of each command, see the [{C.MCP_LONG} reference](/reference/tiger-cloud/tiger-mcp); for a task-by-task comparison, see [common tasks](/build/tiger-cli-mcp/common-tasks#manage-your-services).
 
-Every command that takes a {C.SERVICE_SHORT} argument accepts the {C.SERVICE_SHORT}'s name as well as its ID, so `tiger service stop analytics` and `tiger service stop <service-id>` do the same thing. A name that matches more than one {C.SERVICE_SHORT} is refused; pass the ID to disambiguate. The argument is written as `<name-or-id>` below. Omitting it falls back to your default {C.SERVICE_SHORT}, except for [`service delete`](#tiger-service-delete) and [`service rename`](#tiger-service-rename), which always need it. Two inputs still take only the ID: the configured default (the `--service-id` flag, the `TIGER_SERVICE_ID` environment variable, and the `service_id` config key), because a stored name would break every command at once if the {C.SERVICE_SHORT} is renamed; and the confirmation prompt on `service delete`. Before {C.CLI_LONG} 0.26, these arguments accepted only the ID.
+Every command that takes a {C.SERVICE_SHORT} argument accepts the {C.SERVICE_SHORT}'s name as well as its ID, so `tiger service stop analytics` and `tiger service stop <service-id>` do the same thing. A name that matches more than one {C.SERVICE_SHORT} is refused; pass the ID to disambiguate. The argument is written as `<name-or-id>` below. Omitting it falls back to your default {C.SERVICE_SHORT}, except for [`service delete`](#tiger-service-delete) and [`service rename`](#tiger-service-rename), which always need it. Two inputs still take only the ID: the configured default (the `--service-id` flag, the `TIGER_SERVICE_ID` environment variable, and the `service_id` config key), because a stored name would break every command at once if the {C.SERVICE_SHORT} is renamed; and the confirmation prompt on `service delete`. Before {C.CLI_LONG} 0.26, these arguments accepted only the ID. [`tiger branch`](#branches) commands take a branch the same way, and so do the [`tiger db`](#database) commands.
 
 ### `tiger service create`
 
@@ -405,13 +405,15 @@ Then the {C.SERVICE_SHORT}'s details, in the same format as [`service get`](#tig
 | `--memory` | Memory allocation in gigabytes. Set to `shared` for a free service. |
 | `--replicas` | Number of high-availability replicas. |
 | `--environment` | Environment tag: `DEV` or `PROD` (default: `DEV`). |
+| `--platform` | Storage platform: `standard` or `fluid` (default: `standard`). A [Fluid {C.SERVICE_SHORT}](/learn/storage/fluid-storage) runs in `us-east-1` only. |
+| `--iops` | Provisioned IOPS. If omitted, the {C.SERVICE_SHORT} gets the baseline for its {C.PRICING_PLAN} and compute size. See [Available IOPS](/build/data-management/storage/manage-storage#available-iops). |
 | `--no-wait` | Return without waiting for the operation to complete. |
 | `--wait-timeout` | Wait timeout (for example, `30m`, `1h30m`, `90s`). |
 | `--no-set-default` | Do not set this service as the default. |
 | `--with-password` | Include the password in the output. |
 | `--output, -o` | Output format: `json`, `yaml`, `env`, or `table`. |
 
-Allowed compute configurations: `shared`/`shared` (only in `us-east-1`), 0.5&nbsp;CPU/2&nbsp;GB, 1/4, 2/8, 4/16, 8/32, 16/64, 32/128. Specify `--cpu` and `--memory` together, or set one and the other is configured automatically.
+Allowed compute configurations on the `standard` platform: `shared`/`shared` (only in `us-east-1`), 0.5&nbsp;CPU/2&nbsp;GB, 1/4, 2/8, 4/16, 8/32, 16/64, 32/128. On the `fluid` platform: 0.25&nbsp;CPU/2&nbsp;GB, 0.5/4, 1/8, 2/16, 4/32, 8/64, 16/128, 32/256, and the default is 0.25&nbsp;CPU/2&nbsp;GB. Specify `--cpu` and `--memory` together, or set one and the other is configured automatically.
 
 ### `tiger service list`
 
@@ -458,11 +460,13 @@ You see something like:
 │ Service ID        │ <service-id>                                                                             │
 │ Name              │ analytics                                                                                │
 │ Status            │ READY                                                                                    │
+│ Platform          │ STANDARD                                                                                 │
 │ Type              │ TIMESCALEDB                                                                              │
 │ Region            │ us-east-1                                                                                │
 │ Environment       │ DEV                                                                                      │
 │ CPU               │ 0.5 cores                                                                                │
 │ Memory            │ 2 GB                                                                                     │
+│ IOPS              │ 5000                                                                                     │
 │ Storage           │ 1.5 GB used                                                                              │
 │ Created           │ 2026-08-11 09:00:00 UTC                                                                  │
 │ Direct Endpoint   │ <service-id>.<project-id>.tsdb.cloud.timescale.com:<port>                                │
@@ -470,6 +474,8 @@ You see something like:
 │ Console URL       │ https://console.cloud.tigerdata.com/projects/<project-id>/services/<service-id>/overview │
 └───────────────────┴──────────────────────────────────────────────────────────────────────────────────────────┘
 ```
+
+A Fluid {C.SERVICE_SHORT} also shows the number of `Branches` it has.
 
 | Flag | Description |
 | --- | --- |
@@ -504,7 +510,8 @@ Then the fork's details, in the same format as [`service get`](#tiger-service-ge
 | --- | --- |
 | `--last-snapshot` | Fork at the last existing snapshot (faster). |
 | `--to-timestamp` | Fork at a point in time (RFC3339). |
-| `--cpu`, `--memory` | Compute for the fork (inherits from the source if omitted). See [`service create`](#tiger-service-create) for allowed configurations. |
+| `--cpu`, `--memory` | Compute for the fork (inherits from the source if omitted). A fork is always on the source {C.SERVICE_SHORT}'s platform, so see [`service create`](#tiger-service-create) for the configurations allowed on it. |
+| `--iops` | Provisioned IOPS for the fork (inherits from the source if omitted). |
 | `--name` | Fork name (auto-generated from the source {C.SERVICE_SHORT}'s name if omitted). |
 | `--environment` | Environment tag: `DEV` or `PROD` (default: `DEV`). |
 | `--no-wait`, `--wait-timeout` | Wait behavior (default timeout: `30m`). |
@@ -514,7 +521,7 @@ Before {C.CLI_LONG} 0.26, you had to choose exactly one timing option, and forki
 
 ### `tiger service resize`
 
-Change a {C.SERVICE_SHORT}'s CPU and memory. The command returns as soon as the request is accepted; the resize may take
+Change a {C.SERVICE_SHORT}'s CPU and memory, or its provisioned IOPS. The command returns as soon as the request is accepted; the resize may take
 several minutes, and the {C.SERVICE_SHORT} may be briefly unavailable while it runs. Check progress with
 [`service get`](#tiger-service-get).
 
@@ -527,13 +534,14 @@ tiger service resize <name-or-id> --cpu 4 --memory 16
 You see something like:
 
 ```txt
-Resizing service 'analytics' (<service-id>) to 4 CPU/16 GB.
+Resizing service 'analytics' (<service-id>) to 4 CPU/16 GB, 5000 IOPS.
 The resize is in progress and may take several minutes to complete.
 ```
 
 | Flag | Description |
 | --- | --- |
-| `--cpu`, `--memory` | New allocation. CPU is in cores, memory in gigabytes, so 4 CPU / 16 GB is `--cpu 4 --memory 16`. See [`service create`](#tiger-service-create) for allowed configurations. You cannot resize to `shared`. |
+| `--cpu`, `--memory` | New allocation. CPU is in cores, memory in gigabytes, so 4 CPU / 16 GB is `--cpu 4 --memory 16`. See [`service create`](#tiger-service-create) for the configurations allowed on the {C.SERVICE_SHORT}'s platform. You cannot resize to `shared`. |
+| `--iops` | New provisioned IOPS. Given alone, the {C.SERVICE_SHORT} keeps its CPU and memory. On a Fluid {C.SERVICE_SHORT}, changing CPU or memory without `--iops` sets IOPS to the baseline for the new size. See [Available IOPS](/build/data-management/storage/manage-storage#available-iops). |
 
 ### `tiger service start`
 
@@ -622,7 +630,7 @@ Both arguments are required; there is no default-{C.SERVICE_SHORT} fallback, bec
 
 ### `tiger service delete`
 
-Delete a {C.SERVICE_SHORT}. This is irreversible and prompts you to type the {C.SERVICE_SHORT} ID to confirm before proceeding. The command returns as soon as the API accepts the deletion. Alias: `rm`.
+Delete a {C.SERVICE_SHORT}. This is irreversible and prompts you to type the {C.SERVICE_SHORT} ID to confirm before proceeding. Deleting a Fluid {C.SERVICE_SHORT} also deletes its [branches](#branches); the prompt lists them. The command returns as soon as the API accepts the deletion. Alias: `rm`.
 
 **Usage**: `tiger service delete <name-or-id> [flags]`
 
@@ -635,6 +643,8 @@ You see:
 ```txt
 Service 'analytics' (<service-id>) deleted.
 ```
+
+For a Fluid {C.SERVICE_SHORT} with branches, the line ends with `deleted, along with its 1 branch:` and lists them.
 
 | Flag | Description |
 | --- | --- |
@@ -669,6 +679,250 @@ You see something like:
 | `--tail` | Number of log entries to show (default: `100`). One entry can span several lines, for example a `FATAL` followed by its `DETAIL`, so the output can be longer than the number you ask for. |
 | `--since`, `--until` | Fetch logs within a time range (RFC3339, for example `2024-01-15T09:00:00Z`). |
 | `--node` | Specific node to fetch logs from (for services with HA replicas; `0` is valid). |
+| `--output, -o` | Output format: `json`, `yaml`, or `table`. |
+
+## Branches
+
+Manage [branches](/deploy/tiger-cloud/tiger-cloud-aws/service-management/branch-services) of Fluid {C.SERVICE_SHORT}s from the terminal. A branch is a lightweight copy of a Fluid {C.SERVICE_SHORT} that shares its storage as of the moment it was created and runs on its own compute, for development, CI, and agent workflows. `tiger branch` has the alias `branches`. For the {C.MCP_SHORT}-tool equivalent of each command, see the [{C.MCP_LONG} reference](/reference/tiger-cloud/tiger-mcp#branch-tools).
+
+Every command that takes a branch argument accepts the branch's name as well as its ID. A branch name is unique within its parent {C.SERVICE_SHORT}. The commands that take a {C.SERVICE_SHORT} argument ([`branch create`](#tiger-branch-create) and [`branch list`](#tiger-branch-list)) fall back to your default {C.SERVICE_SHORT} when you omit it. The other commands always need the branch argument. Only Fluid {C.SERVICE_SHORT}s can be branched, and a branch cannot be branched again.
+
+### `tiger branch create`
+
+Create a branch of a Fluid {C.SERVICE_SHORT}. `tiger service branch` is the same command. The branch's `tsdbadmin` user gets a new password, saved the same way as a new {C.SERVICE_SHORT}'s.
+
+**Usage**: `tiger branch create [service-name-or-id] [flags]`
+
+```bash
+tiger branch create <name-or-id> --name ci-4821
+```
+
+You see something like:
+
+```txt
+Creating branch 'ci-4821' from service 'analytics' (<service-id>)...
+Branch ID: <branch-id>
+Password saved to system keyring
+Waiting for branch to be ready (timeout: 10m0s)...
+Branch is ready.
+Connect with: tiger db psql <branch-id>
+```
+
+Then the branch's details, in the same format as [`branch get`](#tiger-branch-get).
+
+| Flag | Description |
+| --- | --- |
+| `--name` | Branch name (auto-generated if omitted). |
+| `--cpu`, `--memory` | Compute for the branch, in cores and gigabytes. If omitted, the branch gets the same CPU and memory as the {C.SERVICE_SHORT}. The allowed configurations are those of the `fluid` platform in [`service create`](#tiger-service-create). |
+| `--iops` | Provisioned IOPS for the branch. If omitted, the branch gets the {C.SERVICE_SHORT}'s IOPS, or the baseline for its size when `--cpu` or `--memory` is given. See [Available IOPS](/build/data-management/storage/manage-storage#available-iops). |
+| `--no-wait`, `--wait-timeout` | Wait behavior (default timeout: `10m`). |
+| `--with-password` | Include the password in the output. |
+| `--output, -o` | Output format: `json`, `yaml`, `env`, or `table`. |
+
+### `tiger branch list`
+
+List the branches of a {C.SERVICE_SHORT}. Alias: `ls`.
+
+**Usage**: `tiger branch list [service-name-or-id] [flags]`
+
+```bash
+tiger branch list <name-or-id>
+```
+
+You see something like:
+
+```txt
+┌─────────────┬─────────┬────────┬────────────┬──────────────────┐
+│  BRANCH ID  │  NAME   │ STATUS │ CREATED BY │     CREATED      │
+├─────────────┼─────────┼────────┼────────────┼──────────────────┤
+│ <branch-id> │ ci-4821 │ READY  │ <email>    │ 2026-12-02 15:26 │
+└─────────────┴─────────┴────────┴────────────┴──────────────────┘
+```
+
+| Flag | Description |
+| --- | --- |
+| `--output, -o` | Output format: `json`, `yaml`, or `table`. |
+
+### `tiger branch get`
+
+Show detailed information about a branch. Aliases: `describe`, `show`.
+
+**Usage**: `tiger branch get <name-or-id> [flags]`
+
+```bash
+tiger branch get <name-or-id>
+```
+
+You see something like:
+
+```txt
+┌───────────────────┬───────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│     PROPERTY      │                                                     VALUE                                                     │
+├───────────────────┼───────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ Branch ID         │ <branch-id>                                                                                                   │
+│ Name              │ ci-4821                                                                                                       │
+│ Parent Service    │ analytics (<service-id>)                                                                                      │
+│ Status            │ READY                                                                                                         │
+│ CPU               │ 0.25 cores                                                                                                    │
+│ Memory            │ 2 GB                                                                                                          │
+│ IOPS              │ 3000                                                                                                          │
+│ Storage           │ 248 MB changed on this branch (billed)                                                                        │
+│ Created By        │ <name> (<email>)                                                                                              │
+│ Created           │ 2026-12-02 15:26:18 UTC                                                                                       │
+│ Direct Endpoint   │ <branch-id>.<project-id>.branch.tsdb.cloud.timescale.com:<port>                                               │
+│ Connection String │ postgresql://tsdbadmin@<direct-endpoint>/tsdb?sslmode=require                                                 │
+│ Console URL       │ https://console.cloud.tigerdata.com/projects/<project-id>/services/<service-id>/branches/<branch-id>/overview │
+└───────────────────┴───────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+`Storage` is the data the branch has changed since it was created, which is what the branch is billed for; the data it still shares with the {C.SERVICE_SHORT} is not counted.
+
+| Flag | Description |
+| --- | --- |
+| `--with-password` | Include the password in the output. Only returns a value if the password was captured at creation or saved since with [`db save-password`](#tiger-db-save-password). |
+| `--output, -o` | Output format: `json`, `yaml`, `env`, or `table`. |
+
+### `tiger branch resize`
+
+Change a branch's CPU and memory, or its provisioned IOPS. The command returns as soon as the request is accepted; the resize may take several minutes, and the branch may be briefly unavailable while it runs. Check progress with [`branch get`](#tiger-branch-get).
+
+**Usage**: `tiger branch resize <name-or-id> [flags]`
+
+```bash
+tiger branch resize <name-or-id> --cpu 1 --iops 7000
+```
+
+You see something like:
+
+```txt
+Resizing branch 'ci-4821' (<branch-id>) to 1 CPU/8 GB, 7000 IOPS.
+The resize is in progress and may take several minutes to complete.
+```
+
+| Flag | Description |
+| --- | --- |
+| `--cpu`, `--memory` | New allocation, in cores and gigabytes. The allowed configurations are those of the `fluid` platform in [`service create`](#tiger-service-create). |
+| `--iops` | New provisioned IOPS. Given alone, the branch keeps its CPU and memory. Changing CPU or memory without `--iops` sets IOPS to the baseline for the new size. |
+
+### `tiger branch stop`
+
+Stop a running branch. A stopped branch no longer accepts connections and stops charging for compute; the data changed on it is kept, and its storage is still billed. Alias: `pause`.
+
+**Usage**: `tiger branch stop <name-or-id> [flags]`
+
+```bash
+tiger branch stop <name-or-id>
+```
+
+You see something like:
+
+```txt
+Stop request accepted for branch 'ci-4821' (<branch-id>).
+Waiting for branch to stop (timeout: 10m0s)...
+Branch stopped.
+```
+
+| Flag | Description |
+| --- | --- |
+| `--no-wait`, `--wait-timeout` | Wait behavior (default timeout: `10m`). |
+
+### `tiger branch start`
+
+Start a stopped branch. Alias: `resume`.
+
+**Usage**: `tiger branch start <name-or-id> [flags]`
+
+```bash
+tiger branch start <name-or-id>
+```
+
+You see something like:
+
+```txt
+Start request accepted for branch 'ci-4821' (<branch-id>).
+Waiting for branch to start (timeout: 10m0s)...
+Branch started.
+```
+
+| Flag | Description |
+| --- | --- |
+| `--no-wait`, `--wait-timeout` | Wait behavior (default timeout: `10m`). |
+
+### `tiger branch update-password`
+
+Update the password of a branch's `tsdbadmin` user. The parent {C.SERVICE_SHORT}'s password is not affected.
+
+**Usage**: `tiger branch update-password <name-or-id> [flags]`
+
+```bash
+tiger branch update-password <name-or-id> --auto-generate
+```
+
+You see:
+
+```txt
+Password saved to system keyring
+View it with: tiger branch get <branch-id> --with-password
+Password updated for tsdbadmin
+```
+
+| Flag | Description |
+| --- | --- |
+| `--new-password` | The new password. Can also be set with the `TIGER_NEW_PASSWORD` environment variable. If neither is given, the command prompts for it. |
+| `--auto-generate` | Generate a secure password. |
+
+### `tiger branch rename`
+
+Rename a branch. Only the name changes: the ID, endpoint, and data stay the same, so existing connections and connection strings keep working.
+
+**Usage**: `tiger branch rename <name-or-id> <new-name>`
+
+```bash
+tiger branch rename <name-or-id> feature/rbac
+```
+
+You see:
+
+```txt
+Renamed branch 'ci-4821' (<branch-id>) to 'feature/rbac'.
+```
+
+### `tiger branch delete`
+
+Delete a branch and the changes made on it. This is irreversible and prompts you to type the branch ID to confirm before proceeding. The {C.SERVICE_SHORT} is not affected. Alias: `rm`.
+
+**Usage**: `tiger branch delete <name-or-id> [flags]`
+
+```bash
+tiger branch delete <name-or-id> --confirm
+```
+
+You see:
+
+```txt
+Branch 'ci-4821' (<branch-id>) deleted.
+```
+
+| Flag | Description |
+| --- | --- |
+| `--confirm` | Skip the confirmation prompt. AI agents must confirm with the user first. |
+
+### `tiger branch logs`
+
+View the logs for a branch. Alias: `log`.
+
+**Usage**: `tiger branch logs <name-or-id> [flags]`
+
+```bash
+tiger branch logs <name-or-id> --tail 5
+```
+
+The output has the same form as [`service logs`](#tiger-service-logs).
+
+| Flag | Description |
+| --- | --- |
+| `--tail` | Number of log entries to show (default: `100`). |
+| `--since`, `--until` | Fetch logs within a time range (RFC3339, for example `2024-01-15T09:00:00Z`). |
 | `--output, -o` | Output format: `json`, `yaml`, or `table`. |
 
 ## Metrics
@@ -792,6 +1046,8 @@ tiger service metrics series <name-or-id> --metric pg_stat_activity_count \
 
 Connect to a {C.SERVICE_SHORT}'s database and manage roles from the terminal. See [Work with your data](/build/tiger-cli-mcp/common-tasks#work-with-your-data) for how these commands compare to asking {C.MCP_LONG}, and [best practices](/build/tiger-cli-mcp/agent-best-practices#restrict-agents-to-read-only) for connecting an agent as a read-only role.
 
+Every `tiger db` command also takes a [branch](#branches) of a Fluid {C.SERVICE_SHORT}, by ID or name, in place of the {C.SERVICE_SHORT}. A branch has its own `tsdbadmin` password, saved when the branch is created.
+
 The `--pooled` flag on these commands, and the `pooled` parameter on {C.MCP_SHORT}'s database tools, need a connection pooler on the {C.SERVICE_SHORT}. Without one, the command fails with `connection pooler not available for this service`.
 
 ### `tiger db psql`
@@ -825,7 +1081,7 @@ tsdb=>
 
 ### `tiger db query`
 
-Run a SQL query against a {C.SERVICE_SHORT} and print the results. Unlike [`db psql`](#tiger-db-psql), this runs the query directly and does not require a local `psql` installation. Pass a read replica set ID instead of a {C.SERVICE_SHORT} ID to query that replica. Alias: `sql`.
+Run a SQL query against a {C.SERVICE_SHORT} and print the results. Unlike [`db psql`](#tiger-db-psql), this runs the query directly and does not require a local `psql` installation. Pass a read replica set ID instead of a {C.SERVICE_SHORT} ID to query that replica, or a branch to query the branch. Alias: `sql`.
 
 **Usage**: `tiger db query [service-id] [flags]`
 
@@ -1095,6 +1351,16 @@ You see something like:
 │ prompt │ schema-exploration                     │
 │ prompt │ setup-timescaledb-hypertables          │
 │ prompt │ timescaledb-hyperfunctions             │
+│ tool   │ branch_create                          │
+│ tool   │ branch_delete                          │
+│ tool   │ branch_get                             │
+│ tool   │ branch_list                            │
+│ tool   │ branch_logs                            │
+│ tool   │ branch_rename                          │
+│ tool   │ branch_resize                          │
+│ tool   │ branch_start                           │
+│ tool   │ branch_stop                            │
+│ tool   │ branch_update_password                 │
 │ tool   │ db_extensions_list                     │
 │ tool   │ db_query                               │
 │ tool   │ db_schema                              │

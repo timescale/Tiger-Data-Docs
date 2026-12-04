@@ -6,6 +6,7 @@ products: [cloud]
 
 import * as C from "@constants";
 import ForksVsBranches from "../../../../../../partials/_forks-vs-branches.mdx";
+import { Tabs, TabItem } from "@astrojs/starlight/components";
 import { NumberedList, NumberedItem } from "@components/NumberedList";
 import { Callout } from "@stainless-api/docs/components";
 
@@ -26,8 +27,11 @@ with fewer operations:
 
 ## Create a branch
 
-You create a branch of a Fluid {C.SERVICE_SHORT} in {C.CONSOLE}. Branches do not count toward your
-[{C.PRICING_PLAN}'s {C.SERVICE_SHORT} limit](/deploy/tiger-cloud/tiger-cloud-aws/pricing-and-account-management#features-included-in-each-pricing-plan):
+Branches do not count toward your
+[{C.PRICING_PLAN}'s {C.SERVICE_SHORT} limit](/deploy/tiger-cloud/tiger-cloud-aws/pricing-and-account-management#features-included-in-each-pricing-plan).
+
+<Tabs>
+<TabItem label={C.CONSOLE}>
 
 <NumberedList>
 
@@ -62,17 +66,78 @@ masked until you reveal it. The password is available only in this browser sessi
 
 </NumberedList>
 
+</TabItem>
+<TabItem label={C.CLI_LONG}>
+
+Use [`tiger service list`](/reference/tiger-cloud/tiger-cli#tiger-service-list) to find the ID of the Fluid {C.SERVICE_SHORT} to branch, then:
+
+```bash
+tiger branch create <service-id> --name <branch-name>
+```
+
+You see something like:
+
+```txt
+Creating branch '<branch-name>' from service '<name>' (<service-id>)...
+Branch ID: <branch-id>
+Password saved to system keyring
+Waiting for branch to be ready (timeout: 10m0s)...
+Branch is ready.
+Connect with: tiger db psql <branch-id>
+```
+
+Then the branch's details, including its connection string. The branch gets the same compute and IOPS as the {C.SERVICE_SHORT} unless you set `--cpu`, `--memory`, or `--iops`. Its `tsdbadmin` password is saved the same way as a new {C.SERVICE_SHORT}'s; view it with `tiger branch get <branch-id> --with-password`.
+
+For the full list of flags, see [`tiger branch create`](/reference/tiger-cloud/tiger-cli#tiger-branch-create).
+
+</TabItem>
+</Tabs>
+
 ## Manage branches
 
 You can query a branch, change its compute and IOPS, reset its password, pause and resume it, and delete it. None of
-these affect the {C.SERVICE_SHORT}. Deleting the {C.SERVICE_SHORT} deletes its branches.
+these affect the {C.SERVICE_SHORT}. Deleting the {C.SERVICE_SHORT} deletes its branches. You cannot reset the
+password of a paused branch.
 
-In {C.CONSOLE}, select the branch in the `Branches` tab of its {C.SERVICE_SHORT}, then:
+<Tabs>
+<TabItem label={C.CONSOLE}>
+
+Select the branch in the `Branches` tab of its {C.SERVICE_SHORT}, then:
 
 - To query it, click `Explorer`, then the `+` icon to start querying.
 - To change its compute or IOPS, click `Operations` > `Compute and storage`.
-- To reset its password, to pause, resume, or delete it, click `Operations` > `Branch management`. You cannot reset
-  the password of a paused branch.
+- To reset its password, to pause, resume, or delete it, click `Operations` > `Branch management`.
+
+</TabItem>
+<TabItem label={C.CLI_LONG}>
+
+Use [`tiger branch list`](/reference/tiger-cloud/tiger-cli#tiger-branch-list) to find the branch's ID, then run the relevant command. Every command also takes the branch's name.
+
+```bash
+# Query it
+tiger db psql <branch-id>
+
+# Change its compute
+tiger branch resize <branch-id> --cpu <cpu> --memory <memory>
+
+# Change its IOPS
+tiger branch resize <branch-id> --iops <iops>
+
+# Reset its password
+tiger branch update-password <branch-id> --auto-generate
+
+# Pause and resume it
+tiger branch stop <branch-id>
+tiger branch start <branch-id>
+
+# Delete it
+tiger branch delete <branch-id>
+```
+
+Every `tiger db` command takes a branch in place of a {C.SERVICE_SHORT}. {C.MCP_LONG} has the matching [branch tools](/reference/tiger-cloud/tiger-mcp#branch-tools). For the full list of commands and flags, see [`tiger branch`](/reference/tiger-cloud/tiger-cli#branches).
+
+</TabItem>
+</Tabs>
 
 ## Billing
 
