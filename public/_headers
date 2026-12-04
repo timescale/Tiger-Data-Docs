@@ -1,4 +1,4 @@
-# Cache headers for self-hosted deploys (Stainless recommendation)
+# Cache and security headers for self-hosted deploys (Stainless recommendation)
 # Used by Netlify and Cloudflare Pages. See also vercel.json for Vercel.
 #
 # _astro assets are versioned (content-hashed), so they can be cached long-term.
@@ -9,3 +9,27 @@
 
 /*
   Cache-Control: public, max-age=3600
+  Content-Security-Policy-Report-Only: default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self'; worker-src 'self' blob:; script-src 'self' 'unsafe-inline' https://cmp.osano.com https://*.googletagmanager.com https://www.googletagmanager.com https://*.i.posthog.com https://*.posthog.com https://vercel.live https://static.reo.dev; style-src 'self' 'unsafe-inline' https://cmp.osano.com https://tagmanager.google.com https://www.googletagmanager.com; img-src 'self' data: blob: https://*.googletagmanager.com https://*.google-analytics.com https://*.i.posthog.com https://*.posthog.com https://vercel.com; font-src 'self'; connect-src 'self' https://cmp.osano.com https://consent.api.osano.com https://tattle.api.osano.com https://*.googletagmanager.com https://*.google-analytics.com https://analytics.google.com https://*.analytics.google.com https://region1.google-analytics.com https://region1.analytics.google.com https://*.doubleclick.net https://*.i.posthog.com https://*.posthog.com https://api.reo.dev https://vercel.live https://o417395.ingest.us.sentry.io https://*.algolia.net https://*.algolianet.com; frame-src 'self' https://cmp.osano.com https://vercel.live https://vercel.com; upgrade-insecure-requests
+
+# Host list, by what this repo actually loads (see each HeadScripts/*.astro component and
+# astro.config.ts):
+#   - Osano (cmp.osano.com, consent.api.osano.com, tattle.api.osano.com): Osano's own CSP
+#     guidance for the CMP banner/consent logging.
+#   - GTM (container GTM-PFLX3HP, astro.config.ts) + GA4: Google's documented required CSP
+#     domains for Tag Manager/Analytics (googletagmanager.com, google-analytics.com,
+#     analytics.google.com, doubleclick.net, tagmanager.google.com).
+#   - PostHog (PostHogAnalytics.astro): *.i.posthog.com (ingestion) and *.posthog.com (asset
+#     CDN) - a CSP wildcard only covers one subdomain label, so both are needed.
+#   - Reo.dev (ReoAnalytics.astro): static.reo.dev (script) and api.reo.dev (data collection).
+#   - Vercel preview comments (vercel.live, vercel.com): keeps the PR preview-comments check
+#     working.
+#   - Algolia: PUBLIC_ALGOLIA_APP_ID/INDEX/SEARCH_KEY are actually set in this project's
+#     Production env on Vercel (confirmed via `vercel env list`).
+#   - Sentry: this project's real PUBLIC_SENTRY_DSN (checked via `vercel env pull` against
+#     Production) resolves to https://o417395.ingest.us.sentry.io - pinned exactly, not a
+#     wildcard guess.
+#
+# Ships as Report-Only rather than enforced because GTM's actual downstream tags (whatever's
+# configured inside the GTM-PFLX3HP container itself) aren't visible from this repo. Watch the
+# browser console / a CSP report collector on a few preview deploys for script-src/connect-src
+# violations, then switch this to `Content-Security-Policy` to enforce.
