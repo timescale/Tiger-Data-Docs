@@ -401,6 +401,7 @@ export default defineConfig({
               items: [
                 { label: "Meet Tiger Cloud", link: "/learn/tiger-cloud" },
                 { label: "Key differentiators", link: "/learn/tiger-cloud/cloud-exclusive-features" },
+                { label: "Standard vs Fluid services", link: "/learn/tiger-cloud/standard-vs-fluid" },
                 { label: "Tiger Cloud essentials", link: "/learn/tiger-cloud/tiger-cloud-essentials" },
               ],
             },
