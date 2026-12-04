@@ -292,6 +292,66 @@ Your own zone must already resolve the {C.SERVICE_SHORT} hostname before you rem
 
 </NumberedList>
 
+## Migrate from {C.VPC} peering to PrivateLink without downtime
+
+A {C.SERVICE_SHORT} can be attached to a Peering {C.VPC} and to a private endpoint at the same time, and both paths accept connections at once. This lets you move a {C.SERVICE_SHORT} from [{C.VPC} peering](/deploy/tiger-cloud/tiger-cloud-aws/security/vpc) to PrivateLink without downtime: you attach the {C.SERVICE_SHORT} to a private endpoint, move your clients to it, then detach the Peering {C.VPC}. Your {C.SERVICE_SHORT} stays private during the whole migration and is never reachable from the public internet.
+
+While both are attached, each path has its own hostname:
+
+| Clients in | Hostname | Resolved by |
+| --- | --- | --- |
+| The peered Customer {C.VPC} | `<service-id>.<project-id>.vpc.tsdb.forge.timescale.com` | {C.CLOUD_LONG} |
+| A {C.VPC} that reaches your private endpoint | `<service-id>.<project-id>.tsdb.cloud.timescale.com` | Your private hosted zone |
+
+The `Overview` tab of your {C.SERVICE_SHORT} shows the {C.VPC} connection string while the {C.SERVICE_SHORT} is attached to a Peering {C.VPC}. To find the PrivateLink connection strings, open `Operations` > `Security`.
+
+<NumberedList>
+
+<NumberedItem title="Attach the service to a private endpoint">
+
+Follow [Set up a private endpoint connection](#set-up-a-private-endpoint-connection) to create the VPC endpoint, claim it, and attach your {C.SERVICE_SHORT}. Keep the Peering {C.VPC} attached: clients in the peered Customer {C.VPC} continue to connect with the {C.VPC} hostname.
+
+</NumberedItem>
+
+<NumberedItem title="Publish the hostname only where the endpoint is reachable">
+
+Create the private hosted zone and records as described in [Publish the service hostname in your private DNS](#set-up-a-private-endpoint-connection). Associate the zone only with the {C.VPC}s that reach your private endpoint.
+
+<Callout variant="warning">
+
+Do not associate the private hosted zone with a peered Customer {C.VPC} that cannot reach your private endpoint. In that {C.VPC}, the standard hostname then resolves to the endpoint's IP addresses, which it cannot reach.
+
+</Callout>
+
+</NumberedItem>
+
+<NumberedItem title="Move your clients">
+
+Point each client that moves to PrivateLink at the standard hostname, `<service-id>.<project-id>.tsdb.cloud.timescale.com`, with the port shown for the endpoint in `Operations` > `Security`. Then run the checks in [Test the connection](#set-up-a-private-endpoint-connection) from where that client runs.
+
+Clients that still use the {C.VPC} hostname keep working while you move the others.
+
+</NumberedItem>
+
+<NumberedItem title="Detach the Peering VPC">
+
+When every client connects through PrivateLink and you have verified each one, detach the Peering {C.VPC}: in {C.CONSOLE}, select your {C.SERVICE_SHORT}, go to `Operations` > `Security` > `VPC`, and click the trash icon next to the Peering {C.VPC}.
+
+Detaching the Peering {C.VPC} does not affect connections through your private endpoint, and the {C.SERVICE_SHORT} stays private. From then on, the {C.SERVICE_SHORT}'s primary hostname is the PrivateLink one, and the `Overview` tab shows the PrivateLink connection string.
+
+</NumberedItem>
+
+<NumberedItem title="Update tools that store the hostname">
+
+Because the primary hostname changes when you detach the Peering {C.VPC}, update tools that store it:
+
+- **Terraform**: the `hostname` attribute of your `timescale_service` resource changes to the PrivateLink hostname on the next refresh. Update anything that reads it.
+- **{C.CLI_LONG}**: if you store the {C.SERVICE_SHORT} password in `~/.pgpass` (`password_storage` set to `pgpass`), save it again with `tiger db save-password`, because `~/.pgpass` entries are keyed by host and port. Passwords stored in the system keyring, the default, keep working.
+
+</NumberedItem>
+
+</NumberedList>
+
 ## Manage connections
 
 - To detach a {C.SERVICE_SHORT} from a private endpoint connection, go to `Security` > `Private Endpoints`, expand the arrow in the `Services` column, and click the trash icon next to the {C.SERVICE_SHORT} connection string.
@@ -310,5 +370,6 @@ Your own zone must already resolve the {C.SERVICE_SHORT} hostname before you rem
 Not scripted:
 - Set up a private endpoint connection, from "Create a VPC endpoint in AWS" onward: needs an AWS account, a VPC with subnets in two availability zones and a private hosted zone. The run reaches the Manage endpoints panel, checks the AWS aliases and the claim form are there, and stops before claiming anything.
 - Migrate from a configured IP address: needs a claimed endpoint to migrate.
+- Migrate from VPC peering to PrivateLink without downtime: needs a service attached to a Peering VPC and a claimed endpoint in AWS.
 
 </TestPlan>
