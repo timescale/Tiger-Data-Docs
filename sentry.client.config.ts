@@ -9,19 +9,37 @@ function isAutomatedBrowser(): boolean {
   return navigator.webdriver === true || /HeadlessChrome/.test(navigator.userAgent);
 }
 
-// Errors raised from inside third-party scripts we load (the Osano consent banner, the Reo.dev
-// tracker) are theirs to fix, and we can do nothing with them. Sentry drops an error whose
-// innermost frame is in one of these files.
-const THIRD_PARTY_SCRIPTS = [/\/osano\.js/, /static\.reo\.dev\//];
+// The Reo.dev tracker throws from inside its own script, and we can do nothing with that. Sentry
+// drops an error whose innermost frame is in this file. Osano is not listed: it wraps
+// createElement, appendChild and similar, so an error from our own DOM code can end inside
+// osano.js too.
+const THIRD_PARTY_SCRIPTS = [/static\.reo\.dev\//];
 
 // Promise rejections that come from the reader's own environment, not from this site:
 // Microsoft's link scanners call into the page with "Object Not Found Matching Id", and crypto
 // wallet extensions reject with a "wallet" message when the reader has no account set up.
 const ENVIRONMENT_REJECTIONS = [/Object Not Found Matching Id:\d+, MethodName:\w+, ParamCount:\d+/];
 
-function isWalletExtensionRejection(error: unknown): boolean {
+function isWalletExtensionRejection(event: Sentry.ErrorEvent, error: unknown): boolean {
+  const mechanism = event.exception?.values?.at(-1)?.mechanism?.type ?? "";
   const message = (error as { message?: unknown } | null)?.message;
-  return typeof message === "string" && /\bwallet\b/i.test(message);
+  return (
+    mechanism.endsWith("onunhandledrejection") &&
+    typeof message === "string" &&
+    /\bwallet\b/i.test(message)
+  );
+}
+
+// Another script that also hooks the script src property, such as a browser extension, can send
+// Osano's wrapper into endless recursion. Only that shape is dropped: a stack overflow whose innermost frame is in osano.js.
+function isOsanoRecursion(event: Sentry.ErrorEvent): boolean {
+  const exception = event.exception?.values?.at(-1);
+  const innermost = exception?.stacktrace?.frames?.at(-1)?.filename ?? "";
+  return (
+    exception?.type === "RangeError" &&
+    /Maximum call stack size exceeded/.test(exception.value ?? "") &&
+    /\/osano\.js/.test(innermost)
+  );
 }
 
 Sentry.init({
@@ -33,7 +51,13 @@ Sentry.init({
   denyUrls: THIRD_PARTY_SCRIPTS,
   ignoreErrors: ENVIRONMENT_REJECTIONS,
   beforeSend(event, hint) {
-    if (isAutomatedBrowser() || isWalletExtensionRejection(hint.originalException)) return null;
+    if (
+      isAutomatedBrowser() ||
+      isWalletExtensionRejection(event, hint.originalException) ||
+      isOsanoRecursion(event)
+    ) {
+      return null;
+    }
     return event;
   },
 });
