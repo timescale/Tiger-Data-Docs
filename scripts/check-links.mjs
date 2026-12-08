@@ -307,6 +307,9 @@ if (EXTERNAL && external.errors.length) md.push(`### Broken external links (${ex
 if (redirects.length) md.push(`### Links that redirect (${redirects.length})`, "", "A link that redirects still works but points at an old URL. Update it to the destination.", "", ...redirects.map(line), "");
 if (failedPages.length) md.push(`### Pages that could not be fetched (${failedPages.length})`, "", ...failedPages.map((p) => `- ${p}`), "");
 await writeFile(`${OUT}/report.md`, md.join("\n"));
+// Every URL that failed, so the nightly workflow can tell a new breakage from one it already reported.
+const brokenUrls = [...errors, ...external.errors].map((r) => r.url).concat(failedPages.map((p) => p.replace(/ \(.*\)$/, "")));
+await writeFile(`${OUT}/broken.json`, JSON.stringify([...new Set(brokenUrls)].sort(), null, 2));
 console.log(md.join("\n"));
 
 const failed = errors.length > 0 || external.errors.length > 0 || (FAIL_ON_REDIRECTS && redirects.length > 0) || failedPages.length > 0;

@@ -3,8 +3,12 @@ name: Link check (nightly, external)
 # Checks every link on production, external links included. Internal links are
 # also covered by the per-PR `Link check` workflow; this run exists for links
 # that leave the site, which are too slow and too flaky to gate PRs on.
-# Findings go to the job summary and to a single tracking issue that is
-# updated on every run and closed when the site is clean.
+# Findings go to the job summary and to a tracking issue. A link counts as
+# broken only when it fails two runs in a row, so a one-off timeout or
+# connection reset raises nothing. A run that confirms a broken link not
+# reported before opens a new issue, assigned so that GitHub notifies, and
+# closes the old one. Otherwise the open issue is updated in place. The issue
+# is closed when the site is clean.
 
 on:
   schedule:
@@ -38,6 +42,14 @@ jobs:
         with:
           node-version: 22
 
+      # The previous run's failures, so this run can tell a lasting breakage from a one-off.
+      - name: Restore the previous run's broken links
+        uses: actions/cache/restore@v4
+        with:
+          path: .linkcheck-state
+          key: link-check-broken-${{ github.run_id }}
+          restore-keys: link-check-broken-
+
       - name: Check every link on production
         id: check
         env:
@@ -60,31 +72,66 @@ jobs:
         with:
           script: |
             const fs = require("fs");
-            const title = "Nightly link check: broken links on production";
             const marker = "<!-- link-check-nightly -->";
+            const repo = { owner: context.repo.owner, repo: context.repo.repo };
             let report = "";
             try { report = fs.readFileSync(".linkcheck/report.md", "utf8"); } catch {}
-            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const runUrl = `${context.serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${context.runId}`;
+            const today = new Date().toISOString().slice(0, 10);
             const exit = process.env.EXIT;
             if (exit !== "0" && exit !== "1") {
               core.setFailed("The link check could not run; see the job log. The tracking issue was left as it was.");
               return;
             }
-            const clean = exit === "0";
-            const { data: open } = await github.rest.issues.listForRepo({
-              owner: context.repo.owner, repo: context.repo.repo, state: "open", labels: "link-check", per_page: 10,
-            });
-            const existing = open.find((i) => i.title === title);
-            if (clean) {
+            const { data: open } = await github.rest.issues.listForRepo({ ...repo, state: "open", labels: "link-check", per_page: 10 });
+            const existing = open.find((i) => (i.body ?? "").includes(marker));
+            if (exit === "0") {
               if (existing) {
-                await github.rest.issues.createComment({ owner: context.repo.owner, repo: context.repo.repo, issue_number: existing.number, body: `${marker}\nClean on ${new Date().toISOString().slice(0, 10)}. [Run](${runUrl})` });
-                await github.rest.issues.update({ owner: context.repo.owner, repo: context.repo.repo, issue_number: existing.number, state: "closed" });
+                await github.rest.issues.createComment({ ...repo, issue_number: existing.number, body: `${marker}\nClean on ${today}. [Run](${runUrl})` });
+                await github.rest.issues.update({ ...repo, issue_number: existing.number, state: "closed" });
               }
               return;
             }
-            const body = `${marker}\nUpdated by the nightly link check. Latest [run](${runUrl}).\n\n${report}`;
-            if (existing) {
-              await github.rest.issues.update({ owner: context.repo.owner, repo: context.repo.repo, issue_number: existing.number, body });
-            } else {
-              await github.rest.issues.create({ owner: context.repo.owner, repo: context.repo.repo, title, body, labels: ["link-check", "documentation"], assignees: ["atovpeko"] });
+            // A URL is confirmed broken when the previous run failed on it too. Without the previous
+            // run's list (first run, or the cache expired), nothing is confirmed until the next run.
+            const current = JSON.parse(fs.readFileSync(".linkcheck/broken.json", "utf8"));
+            let prior = null;
+            try { prior = JSON.parse(fs.readFileSync(".linkcheck-state/broken.json", "utf8")); } catch { core.notice("No previous run's broken links; nothing is confirmed this run."); }
+            const failedBefore = new Set(prior ?? []);
+            const confirmed = current.filter((u) => failedBefore.has(u));
+            // The confirmed URLs already reported are kept in a comment in the issue body. A URL that
+            // has since passed drops out, so it is reported again if it breaks again. An issue opened
+            // before this existed has none, so every confirmed URL counts as new once.
+            const listed = (existing?.body ?? "").match(/<!-- broken: (\[.*?\]) -->/s);
+            const reported = new Set(listed ? JSON.parse(listed[1]) : []);
+            const added = confirmed.filter((u) => !reported.has(u));
+            // Without the previous run's list the reported list is kept as it was, so the next run does not report everything again.
+            const state = `<!-- broken: ${JSON.stringify(prior ? confirmed : [...reported])} -->`;
+            if (added.length === 0) {
+              if (existing) {
+                const body = `${marker}\n${state}\nUpdated by the nightly link check. Latest [run](${runUrl}).\n\n${report}`;
+                await github.rest.issues.update({ ...repo, issue_number: existing.number, body });
+              }
+              return;
             }
+            const intro = [`Broken on two runs in a row, not reported before (${added.length}):`, "", ...added.map((u) => `- ${u}`), ""].join("\n");
+            const body = `${marker}\n${state}\nOpened by the nightly link check. [Run](${runUrl}).\n\n${intro}\n${report}`;
+            const title = `Nightly link check: ${added.length} new broken link${added.length === 1 ? "" : "s"} (${today})`;
+            const { data: created } = await github.rest.issues.create({ ...repo, title, body, labels: ["link-check", "documentation"], assignees: ["atovpeko"] });
+            if (existing) {
+              await github.rest.issues.createComment({ ...repo, issue_number: existing.number, body: `Superseded by #${created.number}.` });
+              await github.rest.issues.update({ ...repo, issue_number: existing.number, state: "closed" });
+            }
+
+      - name: Keep this run's broken links for the next run
+        if: always() && (steps.check.outputs.exit == '0' || steps.check.outputs.exit == '1')
+        run: |
+          mkdir -p .linkcheck-state
+          cp .linkcheck/broken.json .linkcheck-state/broken.json
+
+      - name: Save this run's broken links
+        if: always() && (steps.check.outputs.exit == '0' || steps.check.outputs.exit == '1')
+        uses: actions/cache/save@v4
+        with:
+          path: .linkcheck-state
+          key: link-check-broken-${{ github.run_id }}
