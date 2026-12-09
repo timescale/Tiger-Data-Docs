@@ -24,7 +24,7 @@ export const glossaryTerms: GlossaryTerm[] = [
   { term: "Backfill", definition: "the process of filling in historical data that was missing or needs to be recalculated, often used during migrations or after schema changes.", category: "Data & migration" },
   { term: "Backup", definition: "a copy of data stored separately from the original data to protect against data loss, corruption, or system failure.", category: "Operations" },
   { term: "Bloom filter", definition: "a probabilistic data structure that tests set membership with possible false positives but no false negatives. TimescaleDB uses blocked bloom filters to speed up point lookups by eliminating chunks that don’t contain queried values.", category: "TimescaleDB" },
-  { term: "Branch", definition: "a copy of a Fluid service that shares the service's storage and stores only what it changes. Ready in minutes, whatever the data size.", category: "Cloud" },
+  { term: "Branch", definition: "a copy of a Fluid service that shares the service's storage and stores only what it changes. Ready in under a minute, whatever the data size.", category: "Cloud" },
   { term: "Buffer pool", definition: "memory area where frequently accessed data pages are cached to reduce disk I/O operations.", category: "PostgreSQL" },
   { term: "BRIN (Block Range Index)", definition: "a PostgreSQL index type that stores summaries about ranges of table blocks, useful for large tables with naturally ordered data.", category: "PostgreSQL" },
   { term: "Bytea", definition: "a PostgreSQL data type for storing binary data as a sequence of bytes.", category: "PostgreSQL" },
