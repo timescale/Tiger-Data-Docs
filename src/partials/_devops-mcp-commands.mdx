@@ -10,14 +10,14 @@ Parameter names, types, and required or optional fields can change with new {C.M
 ## Service tools
 
 <Callout variant="note">
-Read-only mode restricts the mutating tools: `service_create`, `service_fork`, `service_start`, `service_stop`, `service_resize`, `service_rename`, `service_update_password`, `service_delete`. With `read_only=all` they are not registered at all; with `read_only=prod` they stay available but refuse calls against {C.SERVICE_SHORT}s tagged `PROD` (for `service_create` and `service_fork`, a call that requests `environment: PROD`). See [Restrict {C.MCP_LONG} to read-only](/get-started/quickstart/mcp-cli#restrict-tiger-mcp-to-read-only).
+Read-only mode restricts the mutating tools: `service_create`, `service_fork`, `service_start`, `service_stop`, `service_resize`, `service_rename`, `service_update_password`, `service_delete`, and the mutating [branch tools](#branch-tools). With `read_only=all` they are not registered at all; with `read_only=prod` they stay available but refuse calls against {C.SERVICE_SHORT}s tagged `PROD` (for `service_create` and `service_fork`, a call that requests `environment: PROD`). A branch has no tag and is always treated as `DEV`, so under `prod` a `PROD` {C.SERVICE_SHORT} can still be branched and its branches stay writable. See [Restrict {C.MCP_LONG} to read-only](/get-started/quickstart/mcp-cli#restrict-tiger-mcp-to-read-only).
 </Callout>
 
 ### `service_list`
 
 List the {C.SERVICE_SHORT}s in the current {C.PROJECT_SHORT}. No parameters.
 
-**Returns**: an array of {C.SERVICE_SHORT}s, each with its status, type, region, and resource allocation.
+**Returns**: an array of {C.SERVICE_SHORT}s, each with its status, type, region, platform, and resource allocation.
 
 ### `service_get`
 
@@ -28,7 +28,7 @@ Show detailed information about one {C.SERVICE_SHORT}.
 | `service_id` | string | Yes | The target {C.SERVICE_SHORT}. |
 | `with_password` | boolean | No | Include the password. Only set this if you explicitly ask for the password. Default: `false`. |
 
-**Returns**: connection endpoints, replica configuration, resource allocation, storage used, creation time, and status.
+**Returns**: connection endpoints, replica configuration, platform, resource allocation (including provisioned IOPS), storage used, creation time, and status. For a Fluid {C.SERVICE_SHORT}, also `branch_count`.
 
 ### `service_create`
 
@@ -39,7 +39,9 @@ Create a new {C.SERVICE_SHORT}.
 | `name` | string | No | Service name (auto-generated if omitted). |
 | `addons` | array of strings (`time-series`) | No | Addons to enable; `time-series` enables {C.TIMESCALE_DB}. Use an empty array for {C.PG}-only. Before {C.CLI_LONG} 0.26, there was also a deprecated `ai` addon. |
 | `region` | string | No | Cloud region, for example `us-east-1`. |
-| `cpu_memory` | string (enum) | No | CPU/memory allocation, for example `"4 CPU/16 GB"`. See [allowed configurations](/reference/tiger-cloud/tiger-cli#tiger-service-create). |
+| `platform` | string (enum: `standard`, `fluid`) | No | Storage platform. Default: `standard`. A [Fluid {C.SERVICE_SHORT}](/learn/storage/fluid-storage) runs in `us-east-1` only. |
+| `cpu_memory` | string (enum) | No | CPU/memory allocation, for example `"4 CPU/16 GB"`. The valid combinations depend on `platform`; see [allowed configurations](/reference/tiger-cloud/tiger-cli#tiger-service-create). A Fluid {C.SERVICE_SHORT} defaults to `"0.25 CPU/2 GB"`. |
+| `iops` | integer | No | Provisioned IOPS. If omitted, the {C.SERVICE_SHORT} gets the baseline for the {C.PRICING_PLAN} and its compute size. See [Available IOPS](/build/data-management/storage/manage-storage#available-iops). |
 | `replicas` | integer (0-5) | No | Number of high-availability replicas. Default: `0`. |
 | `environment` | string (enum: `DEV`, `PROD`) | No | Environment tag for the new {C.SERVICE_SHORT}. Default: `DEV`. Under `read_only=prod`, requesting `PROD` is refused. |
 | `wait` | boolean | No | Wait for the {C.SERVICE_SHORT} to be ready before returning. Default: `false`. |
@@ -62,7 +64,8 @@ Fork a {C.SERVICE_SHORT} into an independent copy.
 | `fork_strategy` | string (enum: `NOW`, `LAST_SNAPSHOT`, `PITR`) | Yes | When to fork from. |
 | `target_time` | string (RFC3339) | Only with `PITR` | Point in time to fork from. |
 | `name` | string | No | Fork name (auto-generated if omitted). |
-| `cpu_memory` | string (enum) | No | CPU/memory allocation for the fork. Inherits from the source if omitted. |
+| `cpu_memory` | string (enum) | No | CPU/memory allocation for the fork. Inherits from the source if omitted. The fork is always on the source's platform, which sets the valid combinations. |
+| `iops` | integer | No | Provisioned IOPS for the fork. Inherits from the source if omitted. |
 | `environment` | string (enum: `DEV`, `PROD`) | No | Environment tag for the fork. Default: `DEV`. Under `read_only=prod`, requesting `PROD` is refused; forking a `PROD` source into a `DEV` fork is allowed. |
 | `wait` | boolean | No | Wait for the fork to be ready before returning. Default: `false`. |
 | `set_default` | boolean | No | Set the fork as the default {C.SERVICE_SHORT}. Default: `true`. |
@@ -76,12 +79,13 @@ Fork a {C.SERVICE_SHORT} into an independent copy.
 
 ### `service_resize`
 
-Change a {C.SERVICE_SHORT}'s CPU and memory.
+Change a {C.SERVICE_SHORT}'s CPU and memory, or its provisioned IOPS. At least one of `cpu_memory` or `iops` is required.
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
 | `service_id` | string | Yes | The {C.SERVICE_SHORT} to resize. |
-| `cpu_memory` | string (enum) | Yes | New CPU/memory allocation, for example `"4 CPU/16 GB"`. |
+| `cpu_memory` | string (enum) | No | New CPU/memory allocation, for example `"4 CPU/16 GB"`. The valid combinations depend on the {C.SERVICE_SHORT}'s platform. If omitted, CPU and memory are unchanged. |
+| `iops` | integer | No | New provisioned IOPS. On a Fluid {C.SERVICE_SHORT}, changing `cpu_memory` without `iops` sets IOPS to the baseline for the new size. |
 
 **Returns**: the {C.SERVICE_SHORT}'s new resource allocation. The tool returns as soon as the request is accepted; the resize
 may take several minutes.
@@ -151,7 +155,7 @@ Delete a {C.SERVICE_SHORT} permanently. The {C.CLI_SHORT} equivalent is [`tiger 
 **Returns**: the {C.SERVICE_SHORT} ID, whether it was deleted, and a human-readable outcome. `deleted` is `false` when you decline the confirmation prompt.
 
 <Callout variant="warning" title="Irreversible, with a human in the loop for production">
-Deleting a {C.SERVICE_SHORT} destroys it and all of its data. When the target is tagged `PROD`, the tool prompts you through the MCP client to type the {C.SERVICE_SHORT} ID back before it proceeds, matching the {C.CLI_SHORT}'s confirmation. If your MCP client doesn't support this prompt (MCP elicitation), the deletion is refused and you are pointed to `tiger service delete` instead, so a production {C.SERVICE_SHORT} is never deleted unconfirmed.
+Deleting a {C.SERVICE_SHORT} destroys it and all of its data, and deletes its branches. When the target is tagged `PROD`, the tool prompts you through the MCP client to type the {C.SERVICE_SHORT} ID back before it proceeds, matching the {C.CLI_SHORT}'s confirmation. If your MCP client doesn't support this prompt (MCP elicitation), the deletion is refused and you are pointed to `tiger service delete` instead, so a production {C.SERVICE_SHORT} is never deleted unconfirmed.
 </Callout>
 
 ### `service_logs`
@@ -166,6 +170,134 @@ Fetch {C.SERVICE_SHORT} logs.
 | `node` | integer | No | Specific node to fetch logs from (for {C.SERVICE_SHORT}s with HA replicas; `0` is valid). Defaults to the primary node. |
 
 **Returns**: the matching log lines.
+
+## Branch tools
+
+Manage [branches](/deploy/tiger-cloud/tiger-cloud-aws/service-management/branch-services) of Fluid {C.SERVICE_SHORT}s. The {C.CLI_SHORT} equivalents are the [`tiger branch`](/reference/tiger-cloud/tiger-cli#branches) commands. Branches take IDs only; use `branch_list` to find them. Branching is only available on Fluid {C.SERVICE_SHORT}s, and a branch cannot be branched again.
+
+The `branch_create`, `branch_start`, `branch_stop`, `branch_resize`, `branch_rename`, `branch_update_password`, and `branch_delete` tools are mutating: under `read_only=all` they are not registered. A branch is always treated as `DEV`, so under `read_only=prod` they keep working, and a `PROD` {C.SERVICE_SHORT} can still be branched.
+
+### `branch_create`
+
+Create a branch of a Fluid {C.SERVICE_SHORT}: it shares the {C.SERVICE_SHORT}'s storage as of the moment of creation and runs on its own compute. The branch's `tsdbadmin` user gets a new password, saved to the configured password storage.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `service_id` | string | Yes | The {C.SERVICE_SHORT} to branch. |
+| `name` | string | No | Branch name, unique among the {C.SERVICE_SHORT}'s branches (auto-generated if omitted). |
+| `cpu_memory` | string | No | CPU/memory allocation, for example `"1 CPU/8 GB"`. If omitted, the branch gets the same CPU and memory as the {C.SERVICE_SHORT}. See the `fluid` platform configurations in [`tiger service create`](/reference/tiger-cloud/tiger-cli#tiger-service-create). |
+| `iops` | integer | No | Provisioned IOPS. If omitted, the branch gets the {C.SERVICE_SHORT}'s IOPS, or the baseline for its size when `cpu_memory` is given. |
+| `wait` | boolean | No | Wait for the branch to be ready before returning, up to 10 minutes. Default: `false`. |
+| `with_password` | boolean | No | Include the password in the response. Default: `false`. |
+
+**Returns**: the branch's details (ID, name, parent {C.SERVICE_SHORT}, status, resources, creator, connection endpoint, and the storage changed on it), a message, and where the password was saved.
+
+<Callout variant="warning" title="Creates billable resources">
+`branch_create` provisions billable compute.
+</Callout>
+
+### `branch_list`
+
+List the branches of a {C.SERVICE_SHORT}.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `service_id` | string | Yes | The {C.SERVICE_SHORT} whose branches to list. |
+
+**Returns**: an array of branches, each with its status, resources, creator, and connection details.
+
+### `branch_get`
+
+Show detailed information about one branch.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `branch_id` | string | Yes | The branch. |
+| `with_password` | boolean | No | Include the password. Only set this if you explicitly ask for the password. Default: `false`. |
+
+**Returns**: the branch's parent {C.SERVICE_SHORT}, status, resources, creator, creation time, connection details, and `storage`, the data changed on the branch since it was created, which is what the branch is billed for.
+
+### `branch_resize`
+
+Change a branch's CPU and memory, or its provisioned IOPS. At least one of `cpu_memory` or `iops` is required.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `branch_id` | string | Yes | The branch to resize. |
+| `cpu_memory` | string | No | New CPU/memory allocation. If omitted, CPU and memory are unchanged. |
+| `iops` | integer | No | New provisioned IOPS. Changing `cpu_memory` without `iops` sets IOPS to the baseline for the new size. |
+
+**Returns**: the branch's new resource allocation. The tool returns as soon as the request is accepted; the resize may take several minutes, and the branch may be briefly unavailable.
+
+### `branch_start`
+
+Start a stopped branch. Charging for its compute resumes.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `branch_id` | string | Yes | The branch to start. |
+| `wait` | boolean | No | Wait for the branch to be started before returning, up to 10 minutes. Default: `false`. |
+
+**Returns**: a message and the branch's status.
+
+### `branch_stop`
+
+Stop a running branch. It no longer accepts connections and stops charging for compute; the data changed on it is kept, and its storage is still billed.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `branch_id` | string | Yes | The branch to stop. |
+| `wait` | boolean | No | Wait for the branch to be stopped before returning, up to 10 minutes. Default: `false`. |
+
+**Returns**: a message and the branch's status.
+
+### `branch_rename`
+
+Rename a branch. Only the name changes: the ID, endpoint, and data stay the same, so existing connections keep working.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `branch_id` | string | Yes | The branch to rename. |
+| `name` | string | Yes | The new name, unique among the {C.SERVICE_SHORT}'s branches. |
+
+**Returns**: the branch ID, its new name, and a message.
+
+### `branch_update_password`
+
+Set a new, randomly generated password for a branch's `tsdbadmin` user. The parent {C.SERVICE_SHORT}'s password is not affected. The tool does not accept a password of your choosing; to set one, run [`tiger branch update-password`](/reference/tiger-cloud/tiger-cli#tiger-branch-update-password) instead, which keeps it out of the agent's context.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `branch_id` | string | Yes | The branch. |
+| `with_password` | boolean | No | Include the new password in the response. Default: `false`. |
+
+**Returns**: a message, where the password was saved, and the password if requested. The change takes effect immediately and may end existing connections to the branch.
+
+### `branch_delete`
+
+Delete a branch and the changes made on it. The {C.SERVICE_SHORT} is not affected.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `branch_id` | string | Yes | The branch to delete. |
+
+**Returns**: the branch ID and a message.
+
+<Callout variant="warning" title="Irreversible">
+Deleting a branch destroys the data changed on it.
+</Callout>
+
+### `branch_logs`
+
+View the logs for a branch. The {C.CLI_SHORT} equivalent is [`tiger branch logs`](/reference/tiger-cloud/tiger-cli#tiger-branch-logs).
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `branch_id` | string | Yes | The branch. |
+| `tail` | integer | No | Number of log lines to return. Default: `100`. |
+| `since`, `until` | string (RFC3339) | No | Time range to fetch logs from. |
+
+**Returns**: log lines from oldest to newest, each prefixed with its UTC timestamp when it has one.
 
 ## Metrics tools
 
@@ -217,7 +349,7 @@ Run SQL against a {C.SERVICE_SHORT}. The {C.CLI_SHORT} equivalent is [`tiger db 
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
-| `service_id` | string | Yes | The target {C.SERVICE_SHORT} (or a read replica set ID, to query the replica instead of the primary). |
+| `service_id` | string | Yes | The target {C.SERVICE_SHORT}, a read replica set ID (to query the replica instead of the primary), or a branch ID (to query the branch). |
 | `query` | string | Exactly one of `query` or `file` | The SQL to run. |
 | `file` | string | Exactly one of `query` or `file` | Path to a SQL file to run instead of passing its contents as `query`. The file must be inside the directory the MCP server runs in; a relative path is resolved against it. Available over stdio only. |
 | `parameters` | array of strings | No | Values substituted for `$1`, `$2`, and so on. Not supported with multi-statement queries. |
@@ -237,7 +369,7 @@ Return the schema of a {C.SERVICE_SHORT} database as readable text (tables, view
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
-| `service_id` | string | Yes | The target {C.SERVICE_SHORT} (or a read replica set ID). |
+| `service_id` | string | Yes | The target {C.SERVICE_SHORT}, a read replica set ID, or a branch ID. |
 | `schema` | string | No | Restrict output to a single schema. |
 | `definitions` | boolean | No | Include full object definitions. Default: `false`. |
 | `comments` | boolean | No | Include object comments (`COMMENT ON` text). Default: `false`. |
@@ -253,7 +385,7 @@ List the {C.PG} extensions installed in a {C.SERVICE_SHORT} database, so your ag
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
-| `service_id` | string | Yes | The target {C.SERVICE_SHORT} (or a read replica set ID, to list the extensions on the replica instead of the primary). |
+| `service_id` | string | Yes | The target {C.SERVICE_SHORT}, a read replica set ID (to list the extensions on the replica instead of the primary), or a branch ID. |
 | `role` | string | No | Database role to connect as. Default: `tsdbadmin`. |
 
 **Returns**: the installed extensions, ordered by name, each with its name (as used in `CREATE EXTENSION`), installed version, the schema its objects live in, and its description, when it has one. The connection is opened in immutable read-only mode, so this tool never writes and stays available in read-only mode.

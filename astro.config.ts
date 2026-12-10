@@ -401,6 +401,7 @@ export default defineConfig({
               items: [
                 { label: "Meet Tiger Cloud", link: "/learn/tiger-cloud" },
                 { label: "Key differentiators", link: "/learn/tiger-cloud/cloud-exclusive-features" },
+                { label: "Standard vs Fluid services", link: "/learn/tiger-cloud/standard-vs-fluid" },
                 { label: "Tiger Cloud essentials", link: "/learn/tiger-cloud/tiger-cloud-essentials" },
               ],
             },
@@ -475,6 +476,14 @@ export default defineConfig({
               items: [
                 { label: "Understand hypercore", link: "/learn/columnar-storage/understand-hypercore" },
                 { label: "Compression methods", link: "/learn/columnar-storage/compression-methods" },
+              ],
+            },
+            {
+              label: "Storage",
+              collapsed: true,
+              items: [
+                { label: "Understand tiered storage", link: "/learn/data-lifecycle/storage/about-storage-tiers" },
+                { label: "Understand Fluid storage", link: "/learn/storage/fluid-storage" },
               ],
             },
             {
@@ -1008,6 +1017,7 @@ export default defineConfig({
                         { label: "Manually change compute resources", link: "/deploy/tiger-cloud/tiger-cloud-aws/service-management/change-resources" },
                         { label: "Connection pooling", link: "/deploy/tiger-cloud/tiger-cloud-aws/service-management/connection-pooling" },
                         { label: "Fork services", link: "/deploy/tiger-cloud/tiger-cloud-aws/service-management/fork-services" },
+                        { label: "Branch services", link: "/deploy/tiger-cloud/tiger-cloud-aws/service-management/branch-services" },
                       ],
                     },
                     {
