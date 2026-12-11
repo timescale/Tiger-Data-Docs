@@ -23,26 +23,14 @@ type JsxNode = Node & { attributes?: { name?: string; value?: unknown }[] };
 // A statement with each run of white space as one space: Console gets it on one line.
 const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
 
-// A link on a page: its target and its text.
-export interface Link {
-  url: string;
-  text: string;
-}
-
-// The text of a node and its children.
-const textOf = (node: Node): string =>
-  node.value ?? (node.children ?? []).map(textOf).join("");
-
 // The text in code font on the page and in the partials that it renders: the spans, and the code
-// fences on one line each. Also the links. <TestOnly> and <TestPlan> render nothing, so their
-// text does not count.
+// fences on one line each. <TestOnly> and <TestPlan> render nothing, so their text does not count.
 function collect(
   pageFile: string,
   root: string,
-): { spans: Set<string>; fences: Set<string>; links: Link[] } {
+): { spans: Set<string>; fences: Set<string> } {
   const spans = new Set<string>();
   const fences = new Set<string>();
-  const links: Link[] = [];
   const visit = (file: string, stack: string[]) => {
     let tree: Node;
     try {
@@ -63,8 +51,6 @@ function collect(
           fences.add(oneLine(node.value ?? ""));
           continue;
         }
-        if (node.type === "link")
-          links.push({ url: (node as Node & { url: string }).url, text: textOf(node) });
         if (
           node.type === "mdxJsxFlowElement" ||
           node.type === "mdxJsxTextElement"
@@ -97,18 +83,13 @@ function collect(
     walk(tree.children ?? []);
   };
   visit(pageFile, [pageFile]);
-  return { spans, fences, links };
+  return { spans, fences };
 }
 
 // Each text in code font on the page and in the partials that it renders. A code fence does not
 // count.
 export function codeSpans(pageFile: string, root: string): Set<string> {
   return collect(pageFile, root).spans;
-}
-
-// Each link on the page and in the partials that it renders, in page order.
-export function pageLinks(pageFile: string, root: string): Link[] {
-  return collect(pageFile, root).links;
 }
 
 // The label, when the page shows it in code font. Otherwise an error that names the page and the
