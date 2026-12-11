@@ -246,8 +246,12 @@ END $$;
 ```
 
 <TestOnly>
+{/* The backfill copies all rows of the fixture: 100 sensors, one row each 5 minutes for 31 days.
+    Do not count the legacy table. That count locks all its chunks in one transaction, and a server
+    with the default max_locks_per_transaction cannot hold that many locks. */}
+
 ```sql expect=rows
-SELECT 1 WHERE (SELECT count(*) FROM temperature_readings) = (SELECT count(*) FROM temperature_readings_temp)
+SELECT 1 FROM temperature_readings HAVING count(*) = 100 * (SELECT count(*) FROM generate_series(now() - INTERVAL '31 days', now(), INTERVAL '5 minutes'))
 ```
 </TestOnly>
 
