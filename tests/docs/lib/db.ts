@@ -91,8 +91,8 @@ export function psql(
       PGSSLMODE: "require",
     };
     const names = Object.keys(connection).flatMap((name) => ["-e", name]);
-    // The host name holds the ID of the project. The output goes to public logs and to the JUnit
-    // file, so it gets a placeholder.
+    // The host name of the service changes in each run. The output that goes to the logs and to the
+    // JUnit file shows a placeholder for it.
     const hide = (text: string) => text.split(service.host).join("<host>");
     return run(
       "docker",

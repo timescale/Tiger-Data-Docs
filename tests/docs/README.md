@@ -54,14 +54,16 @@ DOCS_TEST_TARGET=cloud TIGER_PUBLIC_KEY=<PUBLIC_KEY> TIGER_SECRET_KEY=<SECRET_KE
   continuous aggregates, schemas, extensions, the objects in `public`, and database settings.
   Roles stay, as they do in the container, so give each role on a page a name of its own.
   The reset first stops the other sessions of the admin role in `tsdb`: a page that hits the time
-  limit can leave a statement running there, with its locks. `reset.spec.ts` tests the reset. The local target runs it too, in a new database.
+  limit can leave a statement running there, with its locks. `reset.spec.ts` tests the reset. The
+  local target runs it too, in a new database.
 - A schema for each page does not work: pages grant on `public` by name, and two pages create the
   same extension.
 - The admin role is not a superuser. A hidden fixture must work without one: for example, it
   cannot create an event trigger.
 - A run takes about four minutes, one of them to create the service.
-- The output of psql shows `<host>` for the host name of the service, because the host name holds
-  the ID of the project.
+- The output of psql shows `<host>` for the host name of the service, which changes in each run.
+- `DOCTEST_PROJECT_ID` is not a secret. In CI it is a configuration variable of the environment,
+  and the public log of the job shows it.
 - The target runs each opted-in page whose `products` include `cloud`, and skips the others.
 
 Each weekday, the nightly workflow also runs the cloud target, with the keys of the GitHub
