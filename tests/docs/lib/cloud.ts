@@ -18,6 +18,14 @@ export interface Service {
   endpoint?: { host?: string; port?: number };
 }
 
+export interface ReplicaSet {
+  id: string;
+  name: string;
+  status: string;
+  nodes?: number;
+  cpu_millis?: number;
+}
+
 export interface Credentials {
   publicKey: string;
   secretKey: string;
@@ -94,11 +102,45 @@ export function cloudClient(
     await call<void>("DELETE", `/${encodeURIComponent(id)}`);
   }
 
+  const listReplicaSets = (id: string) =>
+    call<ReplicaSet[]>("GET", `/${encodeURIComponent(id)}/replicaSets`);
+
+  // Delete the read replica sets of a test service, and wait until they are gone. The API refuses
+  // to delete a service that still has one: "Service cannot be deleted separately".
+  async function deleteReplicaSets(
+    id: string,
+    { timeout = 600_000, interval = 10_000 } = {},
+  ): Promise<void> {
+    const { name } = await getService(id);
+    if (!isTestService(name))
+      throw new Error(
+        `refused to delete the replica sets of service ${id}: its name "${name}" does not start with "${PREFIX}"`,
+      );
+    const sets = await listReplicaSets(id);
+    for (const set of sets)
+      await call<void>(
+        "DELETE",
+        `/${encodeURIComponent(id)}/replicaSets/${encodeURIComponent(set.id)}`,
+      );
+    const deadline = Date.now() + timeout;
+    while (sets.length && (await listReplicaSets(id)).length) {
+      if (Date.now() + interval > deadline)
+        throw new Error(
+          `the replica sets of service ${id} are still there after ${timeout / 1000} seconds`,
+        );
+      await new Promise((resolve) => setTimeout(resolve, interval));
+    }
+  }
+
   return {
     getService,
     deleteService,
+    deleteReplicaSets,
 
     listServices: () => call<Service[]>("GET"),
+
+    // The read replica sets of a service. The service itself lists none in read_replica_sets.
+    listReplicaSets,
 
     createService(name: string): Promise<Service> {
       if (!isTestService(name))
@@ -144,7 +186,10 @@ export function cloudClient(
           s.status !== "DELETED" &&
           now - Date.parse(s.created) > maxAge,
       );
-      for (const service of stale) await deleteService(service.service_id);
+      for (const service of stale) {
+        await deleteReplicaSets(service.service_id);
+        await deleteService(service.service_id);
+      }
       return stale.map((s) => s.name);
     },
   };
