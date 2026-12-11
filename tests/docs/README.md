@@ -206,6 +206,7 @@ command to run, such as output, needs `notest` with a reason, as a `sql` fence d
 | `redhat`      | Red Hat UBI 9 with systemd, `sudo` and the user `reader`, as amd64         | no              |
 | `rocky`       | Rocky Linux 9 with systemd, `sudo` and the user `reader`, as amd64         | no              |
 | `fedora`      | Fedora 44 with systemd, `sudo` and the user `reader`, as amd64             | no              |
+| `arch`        | Arch Linux with systemd, `sudo` and the user `reader`, as amd64            | no              |
 | `docker`      | This computer, with its Docker, in a new empty folder                      | no              |
 | `kind`        | This computer, with a new local Kubernetes cluster in `KUBECONFIG`         | no              |
 
@@ -220,10 +221,10 @@ DOCS_TEST_MACHINES=ubuntu,debian pnpm test:docs --project shell
 The `timescaledb` machine runs the server beside the main process of the container, so a page
 can stop, start and restart it with `pg_ctl`. An install machine has the operating system, an
 init system, `sudo` and a time zone, and nothing else: the guide must install each package that it
-uses. The RPM packages of TimescaleDB and the Fedora packages of PostgreSQL exist for x86_64 only,
-so the `redhat`, `rocky` and `fedora` machines run as amd64: under Rosetta on Apple silicon, and
-under QEMU on an arm64 Linux computer, which needs the QEMU binary formats of Docker
-(`docker run --privileged --rm tonistiigi/binfmt --install amd64`).
+uses. The RPM packages of TimescaleDB, the Fedora packages of PostgreSQL and the image of Arch
+Linux exist for x86_64 only, so the `redhat`, `rocky`, `fedora` and `arch` machines run as amd64:
+on an x64 runner in the nightly workflow, and under Rosetta on Apple silicon. The `arch` machine
+does not boot under Rosetta, because its systemd exits at start there.
 
 The `docker` machine uses the Docker of this computer, so its pages take a lock and run one at a
 time. A page there must stop when the container name that it uses is taken, and remove only the

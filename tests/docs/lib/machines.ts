@@ -52,9 +52,9 @@ export const MACHINES: Record<string, Spec> = {
     timeoutMs: 20 * MINUTE,
     dockerfile: "debian.Dockerfile",
   },
-  // The RPM packages of TimescaleDB, and the Fedora packages of PostgreSQL, exist for x86_64
-  // only. These machines run as amd64: under Rosetta on Apple silicon, and under QEMU on an arm64
-  // Linux host.
+  // The RPM packages of TimescaleDB, the Fedora packages of PostgreSQL and the image of Arch Linux
+  // exist for x86_64 only. These machines run as amd64: natively on an x64 computer, as the
+  // nightly workflow runs them, and under Rosetta on Apple silicon.
   redhat: {
     kind: "systemd",
     description: "Red Hat UBI 9 (amd64) with systemd, sudo and the user reader",
@@ -74,6 +74,13 @@ export const MACHINES: Record<string, Spec> = {
     description: "Fedora 44 (amd64) with systemd, sudo and the user reader",
     timeoutMs: 30 * MINUTE,
     dockerfile: "fedora.Dockerfile",
+    platform: "linux/amd64",
+  },
+  arch: {
+    kind: "systemd",
+    description: "Arch Linux (amd64) with systemd, sudo and the user reader",
+    timeoutMs: 30 * MINUTE,
+    dockerfile: "arch.Dockerfile",
     platform: "linux/amd64",
   },
   docker: {
