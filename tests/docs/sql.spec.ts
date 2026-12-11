@@ -4,9 +4,15 @@
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { test } from "@playwright/test";
-import { createDatabase, databaseName, dropDatabase, psql } from "./lib/db.ts";
+import {
+  createDatabase,
+  databaseName,
+  dropDatabase,
+  psql,
+  target,
+} from "./lib/db.ts";
 import { extractSteps, type Step } from "./lib/extract.ts";
-import { findTestPages } from "./lib/resolve.ts";
+import { cloudSkipReason, findTestPages } from "./lib/resolve.ts";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 
@@ -65,8 +71,14 @@ async function runStep(database: string, step: Step): Promise<void> {
   }
 }
 
+const cloud = target() === "cloud";
+
 for (const page of findTestPages(ROOT)) {
   test(page.rel, async () => {
+    const skip = cloud ? cloudSkipReason(page) : undefined;
+    // The reason goes to the console and to the JUnit file, as the "skip" annotation.
+    if (skip) console.log(`skipped ${page.rel} on Tiger Cloud: ${skip}`);
+    test.skip(!!skip, skip);
     const { steps, problems } = extractSteps(page.file, {
       root: ROOT,
       vars: page.vars,
