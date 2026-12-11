@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels the run of the previous push. Runs on
+# main wait in a queue and are not cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  hk:
+    uses: ./.github/workflows/hk.yml
+
+  # Add the next job here. Then add its id to `needs` of the `required` job.
+
+  # The one check that branch protection can require. It fails when a job in
+  # `needs` failed or was cancelled. A skipped job does not make it fail.
+  required:
+    needs: [hk]
+    if: always()
+    runs-on: runs-on/fleet=linux-2cpu/env=ue1
+    timeout-minutes: 5
+    steps:
+      - uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2.7.1
+      - name: Check the results of the needed jobs
+        env:
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          echo "Results: $RESULTS"
+          if [ "$FAILED" = true ]; then
+            echo "::error::A needed job failed or was cancelled."
+            exit 1
+          fi

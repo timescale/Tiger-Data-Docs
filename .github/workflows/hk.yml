@@ -1,0 +1,34 @@
+name: hk
+
+# Runs each step of hk.pkl on every file, as `mise run lint` does. The local
+# git hooks run the same steps. ci.yml calls this workflow.
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  hk:
+    name: hk check
+    runs-on: runs-on/fleet=linux-2cpu/env=ue1
+    timeout-minutes: 10
+    steps:
+      - uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2.7.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # hk and the tools of its steps, from mise.toml.
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          tools: hk
+      - name: Validate hk.pkl
+        run: hk validate
+      # Run all steps, also after a failure. --quiet shows only the output of
+      # the steps that fail. The next step lists each step.
+      - name: Run hk
+        run: hk check --all --no-fail-fast --quiet --junit-xml "$RUNNER_TEMP/hk.junit.xml"
+      - name: Add the step results to the job summary
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/hk_junit_summary.py "$RUNNER_TEMP/hk.junit.xml" >> "$GITHUB_STEP_SUMMARY"
