@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { IMAGE, type Result } from "./db.ts";
+import { parseProcStat, procStatScript, type TerminalOwner } from "./session.ts";
 
 const MACHINE_DIR = fileURLToPath(new URL("../machines/", import.meta.url));
 
@@ -120,6 +121,9 @@ export interface Machine {
   description: string;
   // The command that starts the shell of the reader, on a terminal.
   shell: { argv: string[]; cwd?: string; env?: NodeJS.ProcessEnv };
+  // Reads which process group owns the terminal of the shell. Undefined on this computer, where
+  // the session reads it with ps.
+  terminalOwner?: (pid: number) => Promise<TerminalOwner | undefined>;
   // Run a bash script outside the session: for a fence with `outside` or `user`, and for cleanup.
   // Without `user`, it runs as the user of the session.
   run(script: string, user?: string): Promise<Result>;
@@ -186,6 +190,9 @@ function containerMachine(
         "-i",
       ],
     },
+    // The shell runs in the container, so its terminal is there too. Every image has /proc.
+    terminalOwner: async (pid) =>
+      parseProcStat((await run("docker", ["exec", name, "sh", "-c", procStatScript(pid)])).stdout),
     run: (script, as = user) =>
       run("docker", ["exec", "-i", "-u", as, "-w", home, name, "bash", "-e", "-c", script]),
     psql: (args, input) =>
