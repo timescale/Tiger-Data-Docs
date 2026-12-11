@@ -150,6 +150,9 @@ SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_name = 'readi
 | `expect=no-rows`            | the last statement returns no rows                     |
 | `expect=error error="text"` | the fence fails, and the error message contains `text` |
 
+The error message is the text after `ERROR:` in the output of psql. The `DETAIL`, `HINT` and
+`CONTEXT` lines, the notices, and the `LINE` echo of the statement are not part of it.
+
 `expect` can also go on a visible fence, for example on an example that the page says fails. An
 unknown `expect` value or an unknown meta key fails the test before any SQL runs. The meta that
 Expressive Code reads (`title`, `mark`, `ins`, `del`, `wrap`, and so on) is allowed and ignored.

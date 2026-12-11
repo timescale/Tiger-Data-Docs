@@ -218,8 +218,11 @@ test("a page with no sql fence is a problem", () => {
 });
 
 test("an MDX syntax error is a problem with its line", () => {
-  const { problems } = extract({ [PAGE]: page("<Broken\n") });
+  // The broken tag is on line 11. Text follows it, so the end of the file is on a different line.
+  const { problems } = extract({
+    [PAGE]: page("<Broken attr=>\n\nMore text."),
+  });
   expect(problems).toHaveLength(1);
-  expect(problems[0]).toMatchObject({ file: PAGE });
+  expect(problems[0]).toMatchObject({ file: PAGE, line: 11 });
   expect(problems[0].message).toMatch(/^cannot parse the MDX/);
 });
