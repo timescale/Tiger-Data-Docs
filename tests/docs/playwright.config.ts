@@ -48,5 +48,7 @@ export default defineConfig({
       testMatch: "sql.spec.ts",
       dependencies: ["database"],
     },
+    // Tests of the reset that runs before each page on Tiger Cloud.
+    { name: "reset", testMatch: "reset.spec.ts", dependencies: ["database"] },
   ],
 });
