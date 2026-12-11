@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "@playwright/test";
 import { createDatabase, databaseName, dropDatabase, psql } from "./lib/db.ts";
 import { extractSteps, type Step } from "./lib/extract.ts";
+import { errorMessage } from "./lib/psql-error.ts";
 import { findTestPages } from "./lib/resolve.ts";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
@@ -57,9 +58,11 @@ async function runStep(database: string, step: Step): Promise<void> {
       throw new Error(
         `${where}: the statement succeeded, but an error with "${step.error}" was expected`,
       );
-    if (!result.stderr.includes(step.error!)) {
+    // Read only the error message. The rest of stderr can contain the text by accident.
+    // The failure shows all of stderr, because DETAIL and HINT help to find the cause.
+    if (!errorMessage(result.stderr)?.includes(step.error!)) {
       throw new Error(
-        `${where}: the error does not contain "${step.error}"${output(result.stderr)}`,
+        `${where}: the error message does not contain "${step.error}"${output(result.stderr)}`,
       );
     }
   }
