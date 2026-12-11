@@ -100,7 +100,17 @@ test("the monitoring pages, and a change to a job config", async ({
   await page.getByRole("button", { name: RESET_FILTERS, exact: true }).click();
   await chooseRadio(page, TIMELINE);
   await expect(page.getByText(LAST_24_HOURS, { exact: true })).toBeVisible();
-  await page.getByText(SHOW_JOBS_WITH_NO_RUNS, { exact: true }).click();
+  // A switch. Console keeps its state for the user, so turn it on only when it is off: a click
+  // on a switch that an earlier run left on turns it off, and then the list hides the new
+  // retention job, which has no runs yet.
+  const showNoRuns = page.getByRole("checkbox", {
+    name: SHOW_JOBS_WITH_NO_RUNS,
+    exact: true,
+  });
+  await expect(showNoRuns).toBeAttached();
+  if (!(await showNoRuns.isChecked()))
+    await page.getByText(SHOW_JOBS_WITH_NO_RUNS, { exact: true }).click();
+  await expect(showNoRuns).toBeChecked();
   await chooseRadio(page, TABLE);
   // Click the job ID of the retention job in the list.
   const job = page
@@ -110,6 +120,12 @@ test("the monitoring pages, and a change to a job config", async ({
     .getByRole("cell")
     .first()
     .getByRole("link");
+  // A job that the test created a moment ago can take a while to show. `Refresh` loads the list
+  // again.
+  await expect(async () => {
+    await page.getByRole("button", { name: REFRESH, exact: true }).click();
+    await expect(job).toBeVisible({ timeout: 10_000 });
+  }).toPass({ timeout: 120_000 });
   await job.click();
   await expectPath(page, /\/monitoring\/jobs\/\d+$/);
   await expect(page.getByText("Job run history")).toBeVisible();
