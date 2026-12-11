@@ -1,0 +1,107 @@
+// Find the pages that opt in to the tests, and resolve the partials that a page imports.
+//
+// The import resolution follows doc-tester's lib/resolve-page.mjs: a page imports a partial with a
+// relative path or with the `@partials/` alias from tsconfig.json. An import that does not resolve
+// to a file is reported. It is never skipped.
+
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { parse as parseYaml } from "yaml";
+
+export interface Problem {
+  file: string; // relative to the repository root
+  line: number;
+  message: string;
+}
+
+export interface TestPage {
+  file: string; // absolute path
+  rel: string; // relative to the repository root, with forward slashes
+  vars: Record<string, string>;
+  problems: Problem[];
+}
+
+const CONTENT = join("src", "content", "docs");
+const PLACEHOLDER_NAME = /^[A-Z][A-Z0-9_]*$/;
+
+export function relPath(root: string, file: string): string {
+  return relative(root, file).split(sep).join("/");
+}
+
+// The YAML between the two `---` lines at the top of the file, or undefined.
+export function readFrontmatter(text: string): unknown {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(text);
+  return match ? parseYaml(match[1]) : undefined;
+}
+
+function walk(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) return walk(path);
+    return /\.mdx?$/.test(entry.name) ? [path] : [];
+  });
+}
+
+// Every page with a `test:` key in its frontmatter, sorted by path.
+export function findTestPages(root: string): TestPage[] {
+  const pages: TestPage[] = [];
+  for (const file of walk(join(root, CONTENT)).sort()) {
+    const text = readFileSync(file, "utf8");
+    // A fast check first: most pages have no `test:` line, and YAML parsing costs more.
+    if (!/^test:/m.test(text)) continue;
+    const frontmatter = readFrontmatter(text) as
+      Record<string, unknown> | undefined;
+    if (!frontmatter || !("test" in frontmatter)) continue;
+    const rel = relPath(root, file);
+    const { vars, problems } = readTestBlock(frontmatter.test, rel);
+    pages.push({ file, rel, vars, problems });
+  }
+  return pages;
+}
+
+// The same rules as the `test` schema in src/content.config.ts. The build applies that schema.
+// The test runs outside the build, so it applies the rules again here.
+export function readTestBlock(
+  block: unknown,
+  rel: string,
+): { vars: Record<string, string>; problems: Problem[] } {
+  const problems: Problem[] = [];
+  const vars: Record<string, string> = {};
+  const problem = (message: string) =>
+    problems.push({ file: rel, line: 1, message });
+  if (block === null || typeof block !== "object" || Array.isArray(block)) {
+    problem("frontmatter `test` must be an object, for example `test: {}`");
+    return { vars, problems };
+  }
+  for (const [key, value] of Object.entries(block)) {
+    if (key !== "vars") {
+      problem(`frontmatter \`test\` has an unknown key "${key}"`);
+      continue;
+    }
+    if (value === null || typeof value !== "object" || Array.isArray(value)) {
+      problem("frontmatter `test.vars` must be a map of names to strings");
+      continue;
+    }
+    for (const [name, v] of Object.entries(value)) {
+      if (!PLACEHOLDER_NAME.test(name))
+        problem(`test.vars name "${name}" is not upper snake case`);
+      else if (typeof v !== "string")
+        problem(`test.vars.${name} must be a string; put quotes around it`);
+      else vars[name] = v;
+    }
+  }
+  return { vars, problems };
+}
+
+// The file that an MDX import names, or null when the import is not an MDX file. The caller
+// reports a path that does not exist.
+export function resolveImport(
+  source: string,
+  fromFile: string,
+  root: string,
+): string | null {
+  if (!/\.mdx?$/.test(source)) return null;
+  if (source.startsWith("@partials/"))
+    return join(root, "src", "partials", source.slice("@partials/".length));
+  return resolve(dirname(fromFile), source);
+}
