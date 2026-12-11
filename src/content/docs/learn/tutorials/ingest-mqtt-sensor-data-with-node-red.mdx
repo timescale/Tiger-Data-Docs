@@ -1,0 +1,515 @@
+---
+title: Ingest MQTT sensor data into TimescaleDB in batches with Node-RED
+description: Write MQTT sensor messages to a hypertable in batches with a Node-RED flow, using simulated readings from five factory machines
+---
+
+import { NumberedList, NumberedItem } from "@components/NumberedList";
+
+This tutorial shows you how to create a Node-RED flow that reads sensor messages from an MQTT broker, batches them, and writes them to a [hypertable](https://www.tigerdata.com/docs/learn/hypertables/understand-hypertables). It uses simulated readings from four sensors on each of five factory machines, which a Python script publishes through a Mosquitto broker in Docker.
+
+If you want an overview of connecting Node-RED to your service first, see the guide [Integrate Node-RED with Tiger Cloud](https://www.tigerdata.com/docs/integrate/data-ingestion-streaming/node-red).
+
+## What you learn
+
+- How to write MQTT messages to a hypertable with the Node-RED PostgreSQL node.
+- How to batch messages by count or time window into one multi-row `INSERT`.
+- How to measure insert rate and publish-to-query lag against a target.
+- How to retry inserts that fail.
+- How to chart live readings from a continuous aggregate.
+
+## Set up the stack
+
+<NumberedList>
+<NumberedItem title="Create a Tiger Cloud service">
+
+Create a Tiger Cloud service by following [our previous guide](https://www.tigerdata.com/docs/get-started/quickstart/create-service). Download the configuration file when you create it, and keep it for the next steps. The file holds your connection details.
+
+> **Note:** You can also follow this tutorial with a self-hosted TimescaleDB database instead.
+
+</NumberedItem>
+<NumberedItem title="Connect to your service">
+
+Connect to your database with `psql`, using the connection string from your configuration file:
+
+```bash
+psql "<connection string>"
+```
+
+</NumberedItem>
+<NumberedItem title="Create the hypertable">
+
+Create the `sensor_data` hypertable by running this SQL in your `psql` session:
+
+```sql
+CREATE TABLE sensor_data (
+    time      timestamptz NOT NULL,
+    device_id text NOT NULL,
+    tag       text NOT NULL,
+    value     double precision
+) WITH (
+    tsdb.hypertable,
+    tsdb.partition_column = 'time',
+    tsdb.segmentby = 'device_id',
+    tsdb.orderby = 'time DESC'
+);
+```
+
+</NumberedItem>
+<NumberedItem title="Create the sensor publisher">
+
+Create a directory for this tutorial's files and save this script in it as `publisher.py`:
+
+```python
+"""
+Publish simulated sensor readings from five factory machines to MQTT.
+
+Each message holds one reading. The script spreads MESSAGE_RATE messages
+per second across every sensor on every machine and prints the rate it
+reached every ten seconds.
+"""
+import json
+import os
+import random
+import time
+from datetime import datetime, timezone
+
+import paho.mqtt.client as mqtt
+
+RATE = int(os.environ["MESSAGE_RATE"])
+MACHINES = [f"machine{n}" for n in range(1, 6)]
+SENSORS = {
+    "temperature": 70.0,
+    "vibration": 8.0,
+    "pressure": 5.0,
+    "power_consumption": 40.0,
+}
+
+
+def main():
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
+    client.connect("mosquitto", 1883)
+    client.loop_start()
+
+    interval = len(MACHINES) * len(SENSORS) / RATE
+    next_round = time.monotonic()
+    sent, since = 0, time.monotonic()
+
+    while True:
+        now = datetime.now(timezone.utc).isoformat()
+        for machine in MACHINES:
+            for tag, typical in SENSORS.items():
+                reading = {
+                    "time": now,
+                    "value": round(random.gauss(typical, typical * 0.05), 2),
+                }
+                client.publish(f"factory/{machine}/{tag}", json.dumps(reading))
+                sent += 1
+
+        elapsed = time.monotonic() - since
+        if elapsed >= 10:
+            print(f"Published {sent / elapsed:.0f} messages per second",
+                  flush=True)
+            sent, since = 0, time.monotonic()
+
+        next_round += interval
+        time.sleep(max(0.0, next_round - time.monotonic()))
+
+
+if __name__ == "__main__":
+    main()
+```
+
+This script simulates the sensors on your machines in this tutorial.
+
+</NumberedItem>
+<NumberedItem title="Start Mosquitto, Node-RED, and the publisher (in a second terminal)">
+
+Save this file as `compose.yaml` in the same directory:
+
+```yaml
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2
+    command: mosquitto -c /mosquitto-no-auth.conf
+
+  node-red:
+    image: nodered/node-red
+    ports:
+      - "1880:1880"
+    volumes:
+      - node-red-data:/data
+    depends_on:
+      - mosquitto
+
+  publisher:
+    image: python:3.13-slim
+    environment:
+      MESSAGE_RATE: 2000
+    volumes:
+      - ./publisher.py:/publisher.py
+    command: sh -c "pip install --quiet paho-mqtt && python /publisher.py"
+    depends_on:
+      - mosquitto
+
+volumes:
+  node-red-data:
+```
+
+`MESSAGE_RATE` is the number of messages the sensors publish each second, and this tutorial uses 2,000.
+
+Open a second terminal in that directory and start the three containers by running this command:
+
+```bash
+docker compose up -d
+```
+
+Read 20 messages from the broker by running this command in the second terminal:
+
+```bash
+docker compose exec -T mosquitto mosquitto_sub -t "factory/#" -v -C 20
+```
+
+Verify the output shows a reading from each of the four sensors on all five machines. Here's an example output, trimmed to the first four lines:
+
+```
+factory/machine1/temperature {"time": "2026-11-27T04:45:29.497708+00:00", "value": 68.99}
+factory/machine1/vibration {"time": "2026-11-27T04:45:29.497708+00:00", "value": 8.57}
+factory/machine1/pressure {"time": "2026-11-27T04:45:29.497708+00:00", "value": 5.04}
+factory/machine1/power_consumption {"time": "2026-11-27T04:45:29.497708+00:00", "value": 41.16}
+```
+
+</NumberedItem>
+</NumberedList>
+
+## Insert one row per message
+
+<NumberedList>
+<NumberedItem title="Install the PostgreSQL node">
+
+Open the Node-RED editor in your browser at `http://localhost:1880`. In the editor's main menu, select `Manage palette`. On the `Install` tab, search for `node-red-contrib-postgresql` and install it. Then click `Close` to close the `User Settings` pane.
+
+</NumberedItem>
+<NumberedItem title="Import the flow">
+
+Staying in the Node-RED editor, open the main menu, select `Import`, paste this JSON, and click `Import`:
+
+```json
+[
+{"id":"sensor_ingest","type":"tab","label":"Sensor ingest","disabled":false,"info":""},
+{"id":"mosquitto_broker","type":"mqtt-broker","name":"Mosquitto","broker":"mosquitto","port":"1883","tls":"","clientid":"","autoConnect":true,"usetls":false,"verifyservercert":false,"compatmode":false,"protocolVersion":4,"keepalive":60,"cleansession":true,"autoUnsubscribe":true,"birthTopic":"","birthQos":"0","birthRetain":"false","birthPayload":"","birthMsg":{},"closeTopic":"","closeQos":"0","closeRetain":"false","closePayload":"","closeMsg":{},"willTopic":"","willQos":"0","willRetain":"false","willPayload":"","willMsg":{},"userProps":"","sessionExpiry":0},
+{"id":"tiger_cloud","type":"postgreSQLConfig","name":"Tiger Cloud","host":"127.0.0.1","hostFieldType":"str","port":5432,"portFieldType":"num","database":"postgres","databaseFieldType":"str","ssl":false,"sslFieldType":"bool","applicationName":"","applicationNameType":"str","max":10,"maxFieldType":"num","idle":1000,"idleFieldType":"num","connectionTimeout":10000,"connectionTimeoutFieldType":"num","userFieldType":"cred","userEnv":"","passwordFieldType":"cred","passwordEnv":""},
+{"id":"sensor_readings","type":"mqtt in","z":"sensor_ingest","name":"Sensor readings","topic":"factory/+/+","qos":"0","datatype":"json","broker":"mosquitto_broker","nl":false,"rap":true,"rh":0,"inputs":0,"x":140,"y":120,"wires":[["build_row"]]},
+{"id":"build_row","type":"function","z":"sensor_ingest","name":"Build row","func":"const [, device, tag] = msg.topic.split(\"/\");\nmsg.params = [msg.payload.time, device, tag, msg.payload.value];\nreturn msg;","outputs":1,"timeout":0,"noerr":0,"initialize":"","finalize":"","libs":[],"x":340,"y":120,"wires":[["insert"]]},
+{"id":"insert","type":"postgresql","z":"sensor_ingest","name":"Insert","query":"INSERT INTO sensor_data (time, device_id, tag, value)\nVALUES ($1, $2, $3, $4);","postgreSQLConfig":"tiger_cloud","split":false,"rowsPerMsg":1,"outputs":1,"x":520,"y":120,"wires":[[]]}
+]
+```
+
+Verify that a tab named `Sensor ingest` appears with three connected nodes, `Sensor readings`, `Build row`, and `Insert`.
+
+`Sensor readings` subscribes to every topic under `factory` and parses each message as JSON. `Build row` takes the machine and the sensor from the topic and puts the four values of the row in `msg.params`. `Insert` runs its `INSERT` once for each message, with `msg.params` as the statement's parameters. At this message rate, one `INSERT` for each message is the problem you will measure and fix later in this tutorial.
+
+</NumberedItem>
+<NumberedItem title="Set the PostgreSQL connection">
+
+On the `Sensor ingest` tab, double-click the `Insert` node and click the pencil button next to `Server`. The settings that open have a `Connection` tab and a `Security` tab. Fill in the fields on each tab with the values in the table below, taking the host, the port, and the password from the connection details in your configuration file. Change the `SSL` field's type to `JSON` before you enter its value from the table.
+
+| Tab | Field | Value |
+|---|---|---|
+| `Connection` | `Host` | Your service's host |
+| `Connection` | `Port` | Your service's port |
+| `Connection` | `Database` | `tsdb` |
+| `Connection` | `SSL` | `{"rejectUnauthorized": false}` |
+| `Security` | `User` | `tsdbadmin` |
+| `Security` | `Password` | Your service's password |
+
+Click `Update`, `Done`, and then `Deploy`.
+
+This `SSL` value encrypts the connection without verifying the server's certificate, which matches the `sslmode=require` setting in your connection string.
+
+</NumberedItem>
+<NumberedItem title="Verify the rows">
+
+Show the newest readings by running this SQL in your `psql` session:
+
+```sql
+SELECT time, device_id, tag, value
+FROM sensor_data
+ORDER BY time DESC
+LIMIT 5;
+```
+
+Verify the output shows the machine and the sensor from each message's topic, and the time the publisher set. Here's an example output:
+
+```
+             time              | device_id |        tag        | value
+-------------------------------+-----------+-------------------+-------
+ 2026-11-27 04:46:38.307792+00 | machine1  | power_consumption | 38.75
+ 2026-11-27 04:46:38.307792+00 | machine1  | temperature       | 74.76
+ 2026-11-27 04:46:38.307792+00 | machine3  | pressure          |   5.2
+ 2026-11-27 04:46:38.307792+00 | machine2  | temperature       | 72.34
+ 2026-11-27 04:46:38.307792+00 | machine3  | vibration         |  7.42
+(5 rows)
+```
+
+</NumberedItem>
+</NumberedList>
+
+## Measure the flow against the target
+
+This tutorial's target is a flow that inserts rows at the message rate of 2,000 per second and keeps the lag under five seconds. The lag is the time between a sensor publishing a reading and a query returning it. Measuring the flow that inserts one row per message gives you a baseline, which you will improve on in the next section.
+
+To get the baseline, count the rows that arrive in ten seconds and measure the age of the newest row by running this SQL in your `psql` session:
+
+```sql
+SELECT count(*) AS before FROM sensor_data \gset
+SELECT pg_sleep(10);
+SELECT (count(*) - :before) / 10 AS rows_per_second,
+       round(extract(epoch FROM now() - max(time)), 1) AS lag_seconds
+FROM sensor_data;
+```
+
+Verify that `rows_per_second` is below the message rate and `lag_seconds` is above the five-second target. Here's an example output:
+
+```
+ rows_per_second | lag_seconds
+-----------------+-------------
+            1660 |        10.0
+(1 row)
+```
+
+You should see a flow that inserts more slowly than the sensors publish and loses the readings it can't insert in time. `rows_per_second` is below the message rate because the flow sends one `INSERT` for each message and waits for the reply, on at most ten connections, so the round trip to your service limits its rate. `lag_seconds` stays near ten because a message that waits more than ten seconds for a connection fails with `timeout exceeded when trying to connect`, and the flow loses that reading.
+
+> **Note:** If your output shows `rows_per_second` equal to the message rate, the flow is still under its limit, because the round trip from your computer to your service is short. It's important to pass the flow limit now, so you see how this flow fails before it handles production data. Raise `MESSAGE_RATE` in `compose.yaml`, run `docker compose up -d` again in the second terminal, and repeat this section until `rows_per_second` falls below the message rate.
+
+## Batch the inserts
+
+<NumberedList>
+<NumberedItem title="Add the batching function">
+
+In the Node-RED editor, delete the `Build row` node. Drag a `function` node from the palette onto the flow, and double-click it to open the `Properties` pane. Name the new node `Batch rows`, and replace the code in the `On Message` tab with the following code:
+
+```js
+const MAX_ROWS = 1000;  // Flush at this many rows,
+const MAX_WAIT = 1000;  // or this many milliseconds after the first row.
+
+const [, device, tag] = msg.topic.split("/");
+const rows = context.get("rows") || [];
+rows.push([msg.payload.time, device, tag, msg.payload.value]);
+context.set("rows", rows);
+
+if (rows.length >= MAX_ROWS) {
+    flush();
+} else if (rows.length === 1) {
+    context.set("timer", setTimeout(flush, MAX_WAIT));
+}
+
+function flush() {
+    clearTimeout(context.get("timer"));
+    const batch = context.get("rows") || [];
+    context.set("rows", []);
+    if (batch.length > 0) {
+        // One array per column, in the order of the INSERT's parameters.
+        const columns = [0, 1, 2, 3].map((c) => batch.map((row) => row[c]));
+        node.send({ params: columns });
+    }
+}
+```
+
+Click `Done`. Wire `Sensor readings` to `Batch rows`, and `Batch rows` to `Insert`.
+
+</NumberedItem>
+<NumberedItem title="Insert each batch with one statement">
+
+Staying in the Node-RED editor, double-click the `Insert` node, replace its query with this SQL, and then click `Done` and `Deploy`:
+
+```sql
+INSERT INTO sensor_data (time, device_id, tag, value)
+SELECT * FROM unnest(
+    $1::timestamptz[], $2::text[], $3::text[], $4::float8[]
+);
+```
+
+Each parameter is an array that holds one column of the batch, and [`unnest()`](https://www.postgresql.org/docs/current/functions-array.html) turns the four arrays into rows.
+
+</NumberedItem>
+<NumberedItem title="Measure the flow again">
+
+Wait 15 seconds, so the messages that the one-row flow left in its queue finish or time out. Then run the measurement SQL from [Measure the flow against the target](#measure-the-flow-against-the-target) again in your `psql` session.
+
+Verify that `rows_per_second` matches the message rate and `lag_seconds` is under the five-second target. Here's an example output:
+
+```
+ rows_per_second | lag_seconds
+-----------------+-------------
+            2000 |         0.2
+(1 row)
+```
+
+</NumberedItem>
+</NumberedList>
+
+## Retry failed inserts
+
+<NumberedList>
+<NumberedItem title="Add the catch and delay nodes">
+
+In the Node-RED editor, drag a `catch` node and a `delay` node from the palette onto the flow. Double-click the `catch` node, set `Catch errors from` to `selected nodes`, check `Insert` in the node list right below, and click `Done`. Wire the `catch` node to the `delay` node, and the `delay` node to `Insert`. Then click `Deploy`.
+
+When an `INSERT` fails, the `catch` node receives the batch, and the `delay` node sends it back to `Insert` after five seconds, the node's default delay. Node-RED drops a batch after it fails 10 times, so the flow retries each batch for about 45 seconds. Raise the delay to cover a longer outage.
+
+</NumberedItem>
+<NumberedItem title="Rename the table for 30 seconds">
+
+Make every `INSERT` fail for 30 seconds by renaming `sensor_data` and renaming it back with this SQL in your `psql` session:
+
+```sql
+ALTER TABLE sensor_data RENAME TO sensor_data_renamed;
+SELECT pg_sleep(30);
+ALTER TABLE sensor_data_renamed RENAME TO sensor_data;
+```
+
+Verify that the status under the `Insert` node in the Node-RED editor shows `Error!` while the SQL runs.
+
+This rename simulates a service outage in this tutorial.
+
+</NumberedItem>
+<NumberedItem title="Check for a gap">
+
+Wait ten seconds, so the flow inserts the batches it held. Then count the readings for every ten seconds of the last minute by running this SQL in your `psql` session:
+
+```sql
+SELECT time_bucket('10 seconds', time) AS bucket,
+       count(*) AS readings
+FROM sensor_data
+WHERE time > now() - INTERVAL '1 minute'
+GROUP BY bucket
+ORDER BY bucket;
+```
+
+Verify that every row between the first and the last shows about 20,000 readings, which is the message rate with no readings lost. Here's an example output:
+
+```
+         bucket         | readings
+------------------------+----------
+ 2026-11-27 04:48:30+00 |     3100
+ 2026-11-27 04:48:40+00 |    20000
+ 2026-11-27 04:48:50+00 |    20000
+ 2026-11-27 04:49:00+00 |    20000
+ 2026-11-27 04:49:10+00 |    20000
+ 2026-11-27 04:49:20+00 |    20000
+ 2026-11-27 04:49:30+00 |    16092
+(7 rows)
+```
+
+The first and last rows each cover part of ten seconds.
+
+</NumberedItem>
+</NumberedList>
+
+## Add a continuous aggregate and a dashboard
+
+<NumberedList>
+<NumberedItem title="Create the continuous aggregate">
+
+Create a [continuous aggregate](https://www.tigerdata.com/docs/learn/continuous-aggregates) that averages each sensor's readings for every minute, and a policy that refreshes it every minute, by running this SQL in your `psql` session:
+
+```sql
+CREATE MATERIALIZED VIEW sensor_data_minute
+WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS
+SELECT time_bucket('1 minute', time) AS bucket,
+       device_id,
+       tag,
+       avg(value) AS avg_value
+FROM sensor_data
+GROUP BY bucket, device_id, tag;
+
+SELECT add_continuous_aggregate_policy('sensor_data_minute',
+    start_offset => INTERVAL '1 hour',
+    end_offset => INTERVAL '1 minute',
+    schedule_interval => INTERVAL '1 minute');
+```
+
+`timescaledb.materialized_only = false` turns on [real-time aggregation](https://www.tigerdata.com/docs/learn/continuous-aggregates/real-time-aggregates), so a query on `sensor_data_minute` also returns the minutes that the policy has yet to refresh.
+
+</NumberedItem>
+<NumberedItem title="Install the dashboard nodes">
+
+In the Node-RED editor's main menu, select `Manage palette`. On the `Install` tab, search for `@flowfuse/node-red-dashboard` and install it. Then click `Close` to close the `User Settings` pane.
+
+</NumberedItem>
+<NumberedItem title="Import the dashboard flow">
+
+Staying in the Node-RED editor, open the main menu, select `Import`, paste this JSON, click `Import`, and then click `Deploy`:
+
+```json
+[
+{"id":"dashboard_tab","type":"tab","label":"Dashboard","disabled":false,"info":""},
+{"id":"dashboard_base","type":"ui-base","name":"Dashboard","path":"/dashboard","appIcon":"","includeClientData":true,"acceptsClientConfig":["ui-notification","ui-control"],"showPathInSidebar":false,"headerContent":"page","navigationStyle":"default","titleBarStyle":"default","showReconnectNotification":true,"notificationDisplayTime":1,"showDisconnectNotification":true,"allowInstall":false},
+{"id":"dashboard_theme","type":"ui-theme","name":"Default theme","colors":{"surface":"#fcfcfd","primary":"#0d74ce","bgPage":"#f9f9fb","groupBg":"#ffffff","groupOutline":"#d9d9e0"},"sizes":{"density":"default","pagePadding":"12px","groupGap":"12px","groupBorderRadius":"4px","widgetGap":"12px"}},
+{"id":"factory_page","type":"ui-page","name":"Factory","ui":"dashboard_base","path":"/factory","icon":"home","layout":"grid","theme":"dashboard_theme","breakpoints":[{"name":"Default","px":0,"cols":3},{"name":"Tablet","px":576,"cols":6},{"name":"Small Desktop","px":768,"cols":9},{"name":"Desktop","px":1024,"cols":12}],"tabs":[],"order":1,"className":"","visible":"true","disabled":"false"},
+{"id":"machines_group","type":"ui-group","name":"Machines","page":"factory_page","width":"12","height":"1","order":1,"showTitle":true,"className":"","visible":true,"disabled":false,"groupType":"default","keepLoaded":false,"tab":""},
+{"id":"every_10_seconds","type":"inject","z":"dashboard_tab","name":"Every 10 seconds","props":[],"repeat":"10","crontab":"","once":true,"onceDelay":"1","topic":"","payload":"","payloadType":"date","x":160,"y":120,"wires":[["query_aggregate"]]},
+{"id":"query_aggregate","type":"postgresql","z":"dashboard_tab","name":"Query aggregate","query":"SELECT bucket, device_id, avg_value\nFROM sensor_data_minute\nWHERE tag = 'temperature'\n  AND bucket > now() - INTERVAL '30 minutes'\nORDER BY bucket, device_id;","postgreSQLConfig":"tiger_cloud","split":false,"rowsPerMsg":1,"outputs":1,"x":380,"y":120,"wires":[["temperature_chart"]]},
+{"id":"temperature_chart","type":"ui-chart","z":"dashboard_tab","group":"machines_group","name":"Temperature chart","label":"Average temperature by machine","order":1,"chartType":"line","category":"device_id","categoryType":"property","xAxisLabel":"","xAxisProperty":"bucket","xAxisPropertyType":"property","xAxisType":"time","xAxisFormat":"","xAxisFormatType":"auto","xmin":"","xmax":"","yAxisLabel":"","yAxisProperty":"avg_value","yAxisPropertyType":"property","ymin":"","ymax":"","bins":10,"action":"replace","stackSeries":false,"pointShape":"circle","pointRadius":4,"showLegend":true,"removeOlder":1,"removeOlderUnit":"3600","removeOlderPoints":"","colors":["#0095FF","#FF0000","#FF7F0E","#2CA02C","#A347E1","#D62728","#FF9896","#9467BD","#C5B0D5"],"textColor":["#666666"],"textColorDefault":true,"gridColor":["#e5e5e5"],"gridColorDefault":true,"width":"12","height":"8","className":"","interpolation":"linear","x":610,"y":120,"wires":[[]]}
+]
+```
+
+Verify that a tab named `Dashboard` appears with three connected nodes, `Every 10 seconds`, `Query aggregate`, and `Temperature chart`.
+
+Every ten seconds, the flow queries `sensor_data_minute` for the last 30 minutes of average temperature and replaces the chart's data with the result.
+
+</NumberedItem>
+<NumberedItem title="Open the dashboard">
+
+Open `http://localhost:1880/dashboard` in your browser. Verify the chart shows one line for each machine and adds a point to each line every minute.
+
+</NumberedItem>
+</NumberedList>
+
+When you finish, stop the containers so the publisher stops writing to your service by running this command in the second terminal:
+
+```bash
+docker compose down
+```
+
+## Troubleshooting
+
+These problems can come up while you follow the tutorial:
+
+- **The `Sensor readings` node never shows `connected`.** Node-RED can't reach the broker, because the `mosquitto` container has stopped or the node's server has a host other than `mosquitto`. Run `docker compose ps` in the second terminal, and start the containers again with the command in [Set up the stack](#set-up-the-stack) if `mosquitto` is missing from the list. Then double-click the node in the Node-RED editor, click the pencil button next to `Server`, and check that the server is `mosquitto` and the port is `1883`.
+- **The chart misses the newest readings.** Your continuous aggregate lacks the `timescaledb.materialized_only = false` option from [Add a continuous aggregate and a dashboard](#add-a-continuous-aggregate-and-a-dashboard), so it returns only the minutes that its policy has refreshed. Turn on real-time aggregation by running `ALTER MATERIALIZED VIEW sensor_data_minute SET (timescaledb.materialized_only = false);` in your `psql` session.
+- **The flows are gone after the Node-RED container restarts.** Node-RED started with an empty `/data` directory, where it stores its flows and installed nodes. Check that `compose.yaml` maps the `node-red-data` volume to `/data`, as in [Set up the stack](#set-up-the-stack), and stop the containers with `docker compose down`. Adding `-v` to that command deletes the volume. Install the nodes and import the flows again.
+
+## Recap
+
+In this tutorial, you wrote MQTT sensor messages to a hypertable with a Node-RED flow, measured the flow against a target, and changed it to insert in batches. Use the techniques and takeaways in this table when you set up your own flow.
+
+| Section | Technique | Takeaways |
+|---|---|---|
+| Insert one row per message | A parameterized `INSERT` that takes its values from `msg.params` | Expect a rate limit, set by the round trip to your service |
+| Measure the flow against the target | Rows inserted per second and the age of the newest row | Measure at your own message rate, because a flow over its limit loses readings |
+| Batch the inserts | A buffer that flushes at a row count or a time window, and one `INSERT` that uses `unnest()` | Batch to raise the limit, so one round trip carries up to 1,000 rows |
+| Retry failed inserts | `catch` and `delay` nodes that send a failed batch back to the PostgreSQL node | Retry failed batches, and raise the delay for outages longer than about 45 seconds |
+| Add a continuous aggregate and a dashboard | A continuous aggregate with real-time aggregation | Query the aggregate for charts, with real-time aggregation on to include the current minute |
+
+Here is a comparison of the one-row flow and the batched flow at 2,000 messages per second. These measurements were collected with Node-RED 5.0.10 and `node-red-contrib-postgresql` 0.16.2 running in Docker, and a test Tiger Cloud service with 8 CPUs and 32 GiB of memory, running PostgreSQL 18.7 and TimescaleDB 2.32.1. A round trip from the computer to the service took about 5 ms.
+
+| Flow | Messages published per second | Rows inserted per second | Lag in seconds | Meets the target |
+|---|---|---|---|---|
+| One row per message | 2,000 | 1,660 | About 10 | No |
+| Batched | 2,000 | 2,000 | Under 1 | Yes |
+
+In the test setup, the one-row flow inserted 1,660 of the 2,000 readings published each second and lost the rest, while the batched flow inserted all of them in two statements per second. For your own setup, these results mean two things. First, the limit of a one-row flow depends on your round trip to the service. On the test setup, the limit was about 1,650 rows per second with a round trip of 5 ms. In production, a longer round trip, such as from a gateway on a factory network to a cloud service, would lower the limit. Second, a batched flow can take a higher message rate. On the test setup, it also inserted every reading at 4,000 and 8,000 messages per second. In production, you can expect a batched flow to keep inserting every reading as your message rate grows.
+
+For your next step, connect the flow to your own broker and topics, set a message rate and a lag for your data, and run the measurement again. The batch size and the time window that meet a target depend on the message rate and on the round trip between Node-RED and your service, so measure them where the flow will run.
+
+### Learn more
+
+- [Integrate Node-RED with Tiger Cloud](https://www.tigerdata.com/docs/integrate/data-ingestion-streaming/node-red)
+- [`CREATE TABLE ... WITH`](https://www.tigerdata.com/docs/reference/timescaledb/hypertables/create_table)
+- [Understand continuous aggregates](https://www.tigerdata.com/docs/learn/continuous-aggregates)
+- [Real-time aggregates](https://www.tigerdata.com/docs/learn/continuous-aggregates/real-time-aggregates)
+- [`add_continuous_aggregate_policy()`](https://www.tigerdata.com/docs/reference/timescaledb/continuous-aggregates/add_continuous_aggregate_policy)
+- [`node-red-contrib-postgresql`](https://flows.nodered.org/node/node-red-contrib-postgresql), the PostgreSQL node for Node-RED
+- [Handling errors](https://nodered.org/docs/user-guide/handling-errors) in the Node-RED documentation
+- [The chart node](https://dashboard.flowfuse.com/nodes/widgets/ui-chart.html) in the Node-RED Dashboard 2.0 documentation
