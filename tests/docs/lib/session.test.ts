@@ -5,7 +5,13 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { Session } from "./session.ts";
+import {
+  commandOwnsTerminal,
+  hostTerminalOwner,
+  parseProcStat,
+  Session,
+  type TerminalOwner,
+} from "./session.ts";
 import type { Answer } from "./steps.ts";
 
 // A psql that shows the default prompts. It prints an error for a line with "nope", waits for a
@@ -35,13 +41,14 @@ test.afterAll(() => {
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
 });
 
-async function start() {
+async function start(terminalOwner?: (pid: number) => Promise<TerminalOwner | undefined>) {
   const dir = mkdtempSync(join(tmpdir(), "docs-tests-session-"));
   dirs.push(dir);
   writeFileSync(join(dir, "psql"), FAKE_PSQL);
   chmodSync(join(dir, "psql"), 0o755);
   return Session.start(["bash", "--noprofile", "--norc", "--noediting", "-i"], {
     idleMs: 3000,
+    terminalOwner,
     cwd: dir,
     env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, TERM: "dumb" },
   });
@@ -178,4 +185,66 @@ test("passes a fence with an expected error only when a command fails with that 
   } finally {
     await session.close();
   }
+});
+
+// The race of the stop: bash prints the ready text, and a Ctrl-C that comes before the command owns
+// the terminal goes to bash. The test cannot make that moment long, so it checks the rule that
+// prevents the race: no Ctrl-C while the shell owns the terminal.
+test("presses Ctrl-C only after the command owns the terminal", async () => {
+  let asked = 0;
+  // The first answers are the two moments before the command owns the terminal: the shell owns
+  // it, then the fork of the shell owns it before the exec. Then the real owner.
+  const owner = async (pid: number) => {
+    asked++;
+    if (asked <= 2) return { pgrp: pid, shell: "bash", foreground: pid, job: "bash" };
+    if (asked <= 4) return { pgrp: pid, shell: "bash", foreground: pid + 1, job: "bash" };
+    return hostTerminalOwner(pid);
+  };
+  const session = await start(owner);
+  try {
+    await session.shell('echo "server is ready"; sleep 600', [], "server is ready");
+    await session.shell("echo after", []);
+    expect(asked).toBeGreaterThan(4);
+  } finally {
+    await session.close();
+  }
+});
+
+test("does not press Ctrl-C when the command ended by itself", async () => {
+  const session = await start();
+  try {
+    await session.shell('echo "server is ready"; sleep 0.2', [], "server is ready");
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    // A Ctrl-C at the prompt prints a second status line, and the line after the fence would
+    // read it as its own.
+    await session.shell("echo after", []);
+    await session.shell("test after = after", []);
+  } finally {
+    await session.close();
+  }
+});
+
+test("reads the owner of the terminal from /proc/<pid>/stat", () => {
+  const shell = "1234 (bash) S 1 1234 1234 34816 1300 4194560 1 0";
+  expect(parseProcStat(`${shell}\n1300 (sleep) S 1234 1300 1234 34816 1300 0\n`)).toEqual({
+    pgrp: 1234,
+    shell: "bash",
+    foreground: 1300,
+    job: "sleep",
+  });
+  expect(parseProcStat("1234 (my prog) S 1 7 7 0 -1 0")).toEqual({
+    pgrp: 7,
+    shell: "my prog",
+    foreground: -1,
+    job: undefined,
+  });
+  expect(parseProcStat("")).toBeUndefined();
+});
+
+test("a command owns the terminal only after its exec", () => {
+  const base = { pgrp: 10, shell: "bash" };
+  expect(commandOwnsTerminal({ ...base, foreground: 10, job: "bash" })).toBe(false);
+  expect(commandOwnsTerminal({ ...base, foreground: 11, job: "bash" })).toBe(false);
+  expect(commandOwnsTerminal({ ...base, foreground: 11, job: undefined })).toBe(false);
+  expect(commandOwnsTerminal({ ...base, foreground: 11, job: "sleep" })).toBe(true);
 });

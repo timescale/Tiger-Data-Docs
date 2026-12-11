@@ -19,17 +19,18 @@ import { CONSOLE_URL, projectId } from "./auth.ts";
 import { refusal } from "./guard.ts";
 import { readService, type ServiceKey, type TestService } from "./service.ts";
 
-// The IDs that an allowed mutation may name: the run's own service, and its read replica sets. The
-// API lists the replica sets of the service, which proves that they belong to it.
-async function ownIds(service: TestService): Promise<string[]> {
+// The read replica sets of the run's service, which an allowed mutation may name too. The API lists
+// the replica sets of the service, which proves that they belong to it.
+async function replicaSetIds(service: TestService): Promise<string[]> {
   const sets = await cloudClient(readCredentials()).listReplicaSets(service.id);
-  return [service.id, ...sets.map((set) => set.id)];
+  return sets.map((set) => set.id);
 }
 
 export const test = base.extend<{
   serviceKey: ServiceKey;
   service: TestService;
   allowedMutations: string[];
+  replicaSetOnlyMutations: string[];
 }>({
   // Which service of the run a project uses (see service.ts). The config sets it per project.
   serviceKey: ["main", { option: true }],
@@ -41,8 +42,21 @@ export const test = base.extend<{
   // spec sets them with test.use({ allowedMutations: [...] }). The default is none.
   allowedMutations: [[], { option: true }],
 
-  page: async ({ page, allowedMutations, service }, use, testInfo) => {
-    const allowance = { mutations: allowedMutations, serviceIds: [service.id] };
+  // Of the allowed mutations, the ones that may act on a read replica set of the run's service
+  // only, never on the service itself, such as DeleteService.
+  replicaSetOnlyMutations: [[], { option: true }],
+
+  page: async (
+    { page, allowedMutations, replicaSetOnlyMutations, service },
+    use,
+    testInfo,
+  ) => {
+    const allowance = {
+      mutations: allowedMutations,
+      replicaSetOnly: replicaSetOnlyMutations,
+      serviceId: service.id,
+      replicaSetIds: [] as string[],
+    };
     const refused: string[] = [];
     // Refuse each Console call that writes, unless the allowance of the spec covers it.
     await page.route(`${CONSOLE_URL}/api/**`, async (route) => {
@@ -54,8 +68,8 @@ export const test = base.extend<{
       // once more: a spec can create a replica set and then change it.
       if (why && why.endsWith("is not the run's own")) {
         // When the API fails, the IDs stay as they were, and the call stays refused.
-        allowance.serviceIds = await ownIds(service).catch(
-          () => allowance.serviceIds,
+        allowance.replicaSetIds = await replicaSetIds(service).catch(
+          () => allowance.replicaSetIds,
         );
         why = check();
       }

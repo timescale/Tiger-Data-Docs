@@ -5,6 +5,14 @@ const API = "https://console.cloud.tigerdata.com/api";
 const call = (operation: object) => JSON.stringify(operation);
 const query = (operationName: string, variables = {}) =>
   call({ operationName, variables, query: `query ${operationName} { x }` });
+// An allowance for the run's service ours000001.
+const allow = (mutations: string[], more = {}) => ({
+  mutations,
+  replicaSetOnly: [],
+  serviceId: "ours000001",
+  replicaSetIds: [],
+  ...more,
+});
 const mutation = (operationName: string, variables = {}) =>
   call({
     operationName,
@@ -45,10 +53,7 @@ test("refuses every other mutation", () => {
 });
 
 test("lets through a mutation that the spec names, only for the run's own service", () => {
-  const allowance = {
-    mutations: ["PauseService"],
-    serviceIds: ["ours000001"],
-  };
+  const allowance = allow(["PauseService"]);
   const pause = (variables: object) =>
     refusal(
       "POST",
@@ -79,10 +84,7 @@ test("lets through a mutation that the spec names, only for the run's own servic
 });
 
 test("lets through a mutation that creates a service only with a test name", () => {
-  const allowance = {
-    mutations: ["CreateServiceFork"],
-    serviceIds: ["ours000001"],
-  };
+  const allowance = allow(["CreateServiceFork"]);
   const fork = (name: string) =>
     refusal(
       "POST",
@@ -99,8 +101,38 @@ test("lets through a mutation that creates a service only with a test name", () 
   );
 });
 
+test("lets through a replica-set-only mutation for a replica set of the run's service, never for the service", () => {
+  const allowance = allow(["DeleteService"], {
+    replicaSetOnly: ["DeleteService"],
+    replicaSetIds: ["replica0001"],
+  });
+  const remove = (serviceId: string) =>
+    refusal(
+      "POST",
+      `${API}/query`,
+      mutation("DeleteService", { serviceId, projectId: "p" }),
+      allowance,
+    );
+  expect(remove("replica0001")).toBeUndefined();
+  expect(remove("ours000001")).toBe(
+    "mutation DeleteService for the run's service itself, which the spec allows for a read replica set only",
+  );
+  expect(remove("other00001")).toBe(
+    "mutation DeleteService for a service that is not the run's own",
+  );
+  // A mutation that is not replica-set-only may still act on the service.
+  expect(
+    refusal(
+      "POST",
+      `${API}/query`,
+      mutation("ResizeInstance", { serviceId: "ours000001" }),
+      allow(["ResizeInstance"], { replicaSetOnly: ["DeleteService"] }),
+    ),
+  ).toBeUndefined();
+});
+
 test("lets a drawer run its statement on the run's own service only", () => {
-  const allowance = { mutations: [], serviceIds: ["ours000001"] };
+  const allowance = allow([]);
   const run = (serviceId: string) =>
     refusal(
       "POST",
