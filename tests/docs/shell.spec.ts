@@ -189,7 +189,10 @@ async function runVariant(page: TestPage, variant: Variant): Promise<void> {
     throw new Error(problems.map((p) => `${p.file}:${p.line}: ${p.message}`).join("\n"));
   }
   if (!enabledMachines().has(name)) {
-    const reason = `the ${name} machine runs only when DOCS_TEST_MACHINES names it`;
+    const reason =
+      spec.kind === "host"
+        ? `the ${name} machine changes this computer, so it runs only when DOCS_TEST_MACHINES gives its name (all does not include it)`
+        : `the ${name} machine runs only when DOCS_TEST_MACHINES names it`;
     test.skip(true, reason);
   }
   const noBoot = cannotBoot(name);

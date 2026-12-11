@@ -3,14 +3,16 @@
 // A machine is a container that the test starts with Docker on the computer that runs the tests,
 // and removes at the end of the test. Each test gets a machine of its own, so a page can change the
 // configuration of the server, restart it, or write to any path. The test never starts a virtual
-// machine or a cloud instance. Two machines are not containers: `docker` is this computer with its
+// machine or a cloud instance. Some machines are not containers: `docker` is this computer with its
 // Docker, for the pages that run `docker` commands, and `kind` is this computer with a new local
-// Kubernetes cluster.
+// Kubernetes cluster. The host machines (`macos-homebrew`, `macos-macports`) are this computer
+// itself: the commands of the page install packages on it and start services on it.
 //
 // A page names its machine in `test.machine`, or one machine for each variant in `test.variants`.
 // Only the `timescaledb` machine runs by default. The others are slower, or use the Docker of this
 // computer, so they run only when DOCS_TEST_MACHINES names them (a list separated by commas, or
-// `all`). The nightly workflow does that.
+// `all`). The nightly workflow does that. `all` does not include the host machines: they change
+// this computer, so they run only when DOCS_TEST_MACHINES gives their names.
 
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -22,7 +24,7 @@ import { IMAGE, type Result } from "./db.ts";
 
 const MACHINE_DIR = fileURLToPath(new URL("../machines/", import.meta.url));
 
-type Kind = "timescaledb" | "systemd" | "docker" | "kind";
+type Kind = "timescaledb" | "systemd" | "docker" | "kind" | "host";
 
 interface Spec {
   kind: Kind;
@@ -31,6 +33,7 @@ interface Spec {
   dockerfile?: string; // for a systemd machine, in tests/docs/machines/
   platform?: string; // for an image that has no build for the CPU of this computer
   bootsOn?: string; // the only CPU of Docker on which the machine boots, when it has one
+  os?: NodeJS.Platform; // for a host machine: the operating system that this computer must run
 }
 
 const MINUTE = 60_000;
@@ -96,18 +99,39 @@ export const MACHINES: Record<string, Spec> = {
     description: "this computer, with a new kind cluster",
     timeoutMs: 20 * MINUTE,
   },
+  // This Mac itself, with no container. The page installs Homebrew or MacPorts packages on it and
+  // starts services on it. The nightly workflow runs these machines on a new macOS runner for
+  // each job. Homebrew and MacPorts both install PostgreSQL, so each one has a machine and a job
+  // of its own.
+  "macos-homebrew": {
+    kind: "host",
+    description: "this Mac, with Homebrew",
+    timeoutMs: 40 * MINUTE,
+    os: "darwin",
+  },
+  "macos-macports": {
+    kind: "host",
+    description: "this Mac, with MacPorts",
+    timeoutMs: 40 * MINUTE,
+    os: "darwin",
+  },
 };
 
-// The machines that this run starts. The others are skipped, with the reason.
+// The machines that this run starts. The others are skipped, with the reason. `all` names each
+// machine except the host machines. A host machine changes this computer, so it runs only when
+// the list gives its name.
 export function enabledMachines(env = process.env): Set<string> {
   const value = (env.DOCS_TEST_MACHINES || "timescaledb").trim();
-  if (value === "all") return new Set(Object.keys(MACHINES));
+  if (value === "all")
+    return new Set(Object.keys(MACHINES).filter((name) => MACHINES[name].kind !== "host"));
   return new Set(value.split(",").map((name) => name.trim()));
 }
 
 // Why this computer cannot boot the machine, or undefined when it can.
-export function cannotBoot(machineName: string): string | undefined {
+export function cannotBoot(machineName: string, platform = process.platform): string | undefined {
   const spec = MACHINES[machineName];
+  if (spec?.os && spec.os !== platform)
+    return `the ${machineName} machine is this computer, and it must run ${spec.os}, not ${platform}`;
   if (!spec?.bootsOn) return undefined;
   const arch = spawnSync("docker", ["version", "--format", "{{.Server.Arch}}"], {
     encoding: "utf8",
@@ -340,10 +364,11 @@ async function startSystemd(machineName: string, spec: Spec, name: string): Prom
   }
 }
 
-// The pages on the docker machine use the same container name and port, so one test at a time
-// holds this lock, also across the workers and the runs on this computer. A lock whose process
-// is gone is stale, and the next test takes it.
-const DOCKER_LOCK = join(tmpdir(), "docs-tests-docker.lock");
+// The pages on the docker machine use the same container name and port, and the pages on a host
+// machine use the same packages and services, so one test at a time holds this lock, also across
+// the workers and the runs on this computer. A lock whose process is gone is stale, and the next
+// test takes it.
+const COMPUTER_LOCK = join(tmpdir(), "docs-tests-computer.lock");
 
 function processAlive(pid: number): boolean {
   try {
@@ -354,22 +379,22 @@ function processAlive(pid: number): boolean {
   }
 }
 
-async function lockDocker(): Promise<() => void> {
+async function lockComputer(): Promise<() => void> {
   for (;;) {
     try {
-      mkdirSync(DOCKER_LOCK);
-      writeFileSync(join(DOCKER_LOCK, "pid"), String(process.pid));
-      return () => rmSync(DOCKER_LOCK, { recursive: true, force: true });
+      mkdirSync(COMPUTER_LOCK);
+      writeFileSync(join(COMPUTER_LOCK, "pid"), String(process.pid));
+      return () => rmSync(COMPUTER_LOCK, { recursive: true, force: true });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       let pid = NaN;
       try {
-        pid = Number(readFileSync(join(DOCKER_LOCK, "pid"), "utf8"));
+        pid = Number(readFileSync(join(COMPUTER_LOCK, "pid"), "utf8"));
       } catch {
         // The other test made the folder and did not write its pid yet.
       }
       if (!Number.isNaN(pid) && !processAlive(pid))
-        rmSync(DOCKER_LOCK, { recursive: true, force: true });
+        rmSync(COMPUTER_LOCK, { recursive: true, force: true });
       else await sleep(1000);
     }
   }
@@ -446,8 +471,9 @@ export async function startMachine(machineName: string): Promise<Machine> {
       return startTimescaledb(name);
     case "systemd":
       return startSystemd(machineName, spec, name);
-    case "docker": {
-      const unlock = await lockDocker();
+    case "docker":
+    case "host": {
+      const unlock = await lockComputer();
       return hostMachine(spec.description, {}, async () => unlock());
     }
     case "kind":
