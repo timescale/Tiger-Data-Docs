@@ -9,6 +9,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { defineConfig, type ReporterDescription } from "@playwright/test";
 import { CONSOLE_URL, ENV_FILE, STATE_FILE } from "./auth.ts";
+import type { ServiceKey } from "./service.ts";
 
 // A local run reads the credentials from a git-ignored file. CI sets them in the environment,
 // and a value in the environment wins over the file.
@@ -30,18 +31,25 @@ if (trace && process.env.CI)
     "DOCS_TEST_CONSOLE_TRACE is for local runs only: a trace holds the session cookies",
   );
 
+// The specs that run on the "replicas" service.
+const REPLICA_SPECS = [
+  "ha-high-availability.spec.ts",
+  "ha-read-scaling.spec.ts",
+];
+
 const reporter: ReporterDescription[] = [
   ["list"],
   ["junit", { outputFile: "../test-results/console-junit.xml" }],
 ];
 if (process.env.GITHUB_ACTIONS) reporter.push(["github"]);
 
-export default defineConfig({
+export default defineConfig<{ serviceKey: ServiceKey }>({
   testDir: ".",
   outputDir: "../test-results/console",
-  // One test at a time: the specs share one login and one service, and Console keeps the text of
-  // the SQL editor for each user and service.
-  workers: 1,
+  // One worker for each service of the run (see service.ts and the projects below). The specs of
+  // one service run one at a time: Console keeps the text of the SQL editor for each user and
+  // service, and a spec that pauses or restarts the service must not overlap another.
+  workers: 2,
   forbidOnly: !!process.env.CI,
   retries: 0,
   timeout: 120_000,
@@ -65,13 +73,40 @@ export default defineConfig({
       name: "service",
       testMatch: "service.setup.ts",
       teardown: "service teardown",
+      use: { serviceKey: "main" },
     },
-    { name: "service teardown", testMatch: "service.teardown.ts" },
+    {
+      name: "service teardown",
+      testMatch: "service.teardown.ts",
+      use: { serviceKey: "main" },
+    },
+    {
+      name: "replica service",
+      testMatch: "service.setup.ts",
+      teardown: "replica service teardown",
+      use: { serviceKey: "replicas" },
+    },
+    {
+      name: "replica service teardown",
+      testMatch: "service.teardown.ts",
+      use: { serviceKey: "replicas" },
+    },
     {
       name: "console",
       testMatch: "*.spec.ts",
+      testIgnore: REPLICA_SPECS,
       dependencies: ["login", "service"],
-      use: { storageState: STATE_FILE },
+      workers: 1,
+      use: { storageState: STATE_FILE, serviceKey: "main" },
+    },
+    // The specs that add an HA replica or a read replica set take the longest. They run on their
+    // own service, beside the other specs.
+    {
+      name: "console replicas",
+      testMatch: REPLICA_SPECS,
+      dependencies: ["login", "replica service"],
+      workers: 1,
+      use: { storageState: STATE_FILE, serviceKey: "replicas" },
     },
   ],
 });
