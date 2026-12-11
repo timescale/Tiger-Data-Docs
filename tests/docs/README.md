@@ -14,9 +14,16 @@ pnpm test:docs --project unit        # only the tests of the harness, no Docker 
 ```
 
 The run starts a `timescale/timescaledb-ha` container, gives each page a new database with the
-`timescaledb` and `timescaledb_toolkit` extensions, and removes the container at the end. To use a
-server of your own, set `DOCS_TEST_PGURL` to a `postgres://` URL. The tests then use the `psql` on
-your machine and create one database for each page on that server.
+`timescaledb` and `timescaledb_toolkit` extensions, and removes the container at the end. The image
+is `IMAGE` in `lib/db.ts`. To use a different image, set `DOCS_TEST_IMAGE`:
+
+```bash
+DOCS_TEST_IMAGE=timescale/timescaledb-ha:pg18 pnpm test:docs
+```
+
+To use a server of your own, set `DOCS_TEST_PGURL` to a `postgres://` URL. The tests then use the
+`psql` on your machine and create one database for each page on that server, and they ignore
+`DOCS_TEST_IMAGE`.
 
 Results go to `tests/docs/test-results/`. `junit.xml` is the JUnit report.
 
