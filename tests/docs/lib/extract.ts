@@ -25,7 +25,7 @@ export interface Step {
   reason?: string; // for kind "skip"
 }
 
-interface Node {
+export interface Node {
   type: string;
   name?: string | null;
   lang?: string | null;
@@ -64,14 +64,14 @@ const EXPECT_VALUES = new Set(["rows", "no-rows", "error"]);
 const PLACEHOLDER = /<([A-Za-z][A-Za-z0-9_-]*)>/g;
 const UPPER_SNAKE = /^[A-Z][A-Z0-9_]*$/;
 
-function parse(file: string): Node {
+export function parse(file: string): Node {
   const processor = unified().use(remarkParse).use(remarkFrontmatter, ["yaml"]);
   if (file.endsWith(".mdx")) processor.use(remarkMdx);
   return processor.parse(readFileSync(file, "utf8")) as Node;
 }
 
 // Map each default import of an MDX file to the file it names.
-function mdxImports(
+export function mdxImports(
   tree: Node,
   file: string,
   root: string,
