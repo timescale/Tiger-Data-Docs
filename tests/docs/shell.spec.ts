@@ -118,6 +118,52 @@ async function runOnCloud(page: TestPage): Promise<void> {
   await releaseDatabase(database);
 }
 
+// The machine of the running test, with its session and the cleanup fences that the test got to.
+interface Run {
+  machine: Machine;
+  session?: Session;
+  cleanups: MachineStep[];
+  finished?: Promise<unknown>;
+}
+let current: Run | undefined;
+
+// Close the session, run the cleanup fences, and stop the machine, once. Returns the first failure
+// of a cleanup fence.
+function finish(run: Run): Promise<unknown> {
+  run.finished ??= (async () => {
+    let failure: unknown;
+    await run.session?.close();
+    for (const step of run.cleanups) {
+      const where = `${step.file}:${step.line} (cleanup)`;
+      try {
+        await test.step(
+          where,
+          async () => {
+            const result = await run.machine.run(step.text, step.user);
+            if (result.code !== 0)
+              throw new Error(
+                `the cleanup exited with status ${result.code}${output(result.stdout + result.stderr)}`,
+              );
+          },
+          { location: location(step) },
+        );
+      } catch (error) {
+        failure ??= error;
+      }
+    }
+    await run.machine.stop();
+    if (current === run) current = undefined;
+    return failure;
+  })();
+  return run.finished;
+}
+
+// A test that hits its time limit stops where it is, so its own cleanup does not run. This hook
+// runs after it, also after a timeout, and does the cleanup.
+test.afterEach(async () => {
+  if (current) await finish(current);
+});
+
 async function runVariant(page: TestPage, variant: Variant): Promise<void> {
   if (target() === "cloud") return runOnCloud(page);
   if (variant.skip) {
@@ -155,11 +201,11 @@ async function runVariant(page: TestPage, variant: Variant): Promise<void> {
   test.info().annotations.push({ type: "machine", description: `${name}: ${spec.description}` });
 
   const machine = await startMachine(name);
-  const cleanups: MachineStep[] = [];
+  const run: Run = { machine, cleanups: [] };
+  current = run;
   let failure: unknown;
-  let session: Session | undefined;
   try {
-    session = await Session.start(machine.shell.argv, {
+    run.session = await Session.start(machine.shell.argv, {
       idleMs: IDLE_MS,
       cwd: machine.shell.cwd,
       env: machine.shell.env,
@@ -173,34 +219,18 @@ async function runVariant(page: TestPage, variant: Variant): Promise<void> {
       // A cleanup fence runs at the end, also after a failure. It runs only when the test got
       // to it, so it never removes what an earlier step did not create.
       if (step.cleanup) {
-        cleanups.unshift(step);
+        run.cleanups.unshift(step);
         continue;
       }
-      await test.step(where, () => runStep(machine, session!, step), {
+      await test.step(where, () => runStep(machine, run.session!, step), {
         location: location(step),
       });
     }
   } catch (error) {
     failure = error;
-  } finally {
-    await session?.close();
-    for (const step of cleanups) {
-      const where = `${step.file}:${step.line} (cleanup)`;
-      try {
-        await test.step(where, async () => {
-          const result = await machine.run(step.text, step.user);
-          if (result.code !== 0)
-            throw new Error(
-              `the cleanup exited with status ${result.code}${output(result.stdout + result.stderr)}`,
-            );
-        }, { location: location(step) });
-      } catch (error) {
-        failure ??= error;
-      }
-    }
-    await machine.stop();
   }
-  if (failure) throw failure;
+  const cleanupFailure = await finish(run);
+  if (failure ?? cleanupFailure) throw failure ?? cleanupFailure;
 }
 
 for (const page of findTestPages(ROOT)) {
