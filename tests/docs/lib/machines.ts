@@ -56,6 +56,15 @@ export const MACHINES: Record<string, Spec> = {
     timeoutMs: 20 * MINUTE,
     dockerfile: "debian.Dockerfile",
   },
+  // The guide to build from source expects PostgreSQL, its development files, CMake, a C compiler
+  // and git. This machine has them, and nothing that the guide builds.
+  source: {
+    kind: "systemd",
+    description:
+      "Debian 13 with systemd, sudo, the user reader, PostgreSQL 17 with its development files, CMake, a C compiler and git",
+    timeoutMs: 30 * MINUTE,
+    dockerfile: "source.Dockerfile",
+  },
   // The RPM packages of TimescaleDB, the Fedora packages of PostgreSQL and the image of Arch Linux
   // exist for x86_64 only. These machines run as amd64: natively on an x64 computer, as the
   // nightly workflow runs them, and under Rosetta on Apple silicon.
