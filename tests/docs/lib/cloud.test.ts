@@ -45,9 +45,12 @@ test("deleteService refuses a service whose name does not start with docs-ci-", 
     "GET /svc1": { status: 200, body: service({ name: "production-db" }) },
   });
   const client = cloudClient(credentials, fetchImpl);
-  await expect(client.deleteService("svc1")).rejects.toThrow(
-    'refused to delete service svc1: its name "production-db" does not start with "docs-ci-"',
+  const error = await client.deleteService("svc1").catch((e: Error) => e);
+  expect(String(error)).toContain(
+    'refused to delete service svc1: its name does not start with "docs-ci-"',
   );
+  // The name of another service stays out of the public logs.
+  expect(String(error)).not.toContain("production-db");
   expect(calls).toEqual(["GET /svc1"]);
 });
 
@@ -147,12 +150,64 @@ test("deleteStale deletes only the old test services", async () => {
     "GET /old": { status: 200, body: service({ service_id: "old" }) },
     "DELETE /old": { status: 202 },
   });
-  const deleted = await cloudClient(credentials, fetchImpl).deleteStale(
+  const result = await cloudClient(credentials, fetchImpl).deleteStale(
     3 * 3600_000,
     now,
   );
-  expect(deleted).toEqual(["docs-ci-abc"]);
+  expect(result).toEqual({ deleted: ["docs-ci-abc"], failed: [] });
   expect(calls).toEqual(["GET /", "GET /old", "DELETE /old"]);
+});
+
+test("deleteStale tries each stale service and reports each one that it could not delete", async () => {
+  const old = "2026-01-01T00:00:00Z";
+  const { calls, fetchImpl } = stubFetch({
+    "GET /": {
+      status: 200,
+      body: [
+        service({ service_id: "s1", name: "docs-ci-one", created: old }),
+        service({ service_id: "s2", name: "docs-ci-two", created: old }),
+        service({ service_id: "s3", name: "docs-ci-three", created: old }),
+      ],
+    },
+    // The API refuses to delete the first service.
+    "GET /s1": { status: 200, body: service({ name: "docs-ci-one" }) },
+    "DELETE /s1": {
+      status: 409,
+      body: { code: "CONFLICT", message: "service is busy" },
+    },
+    // The name changed after the list, so the name guard refuses the second service.
+    "GET /s2": { status: 200, body: service({ name: "team-db" }) },
+    "GET /s3": { status: 200, body: service({ name: "docs-ci-three" }) },
+    "DELETE /s3": { status: 202 },
+  });
+  const result = await cloudClient(credentials, fetchImpl).deleteStale(
+    3 * 3600_000,
+    Date.parse("2026-01-01T12:00:00Z"),
+  );
+  expect(result.deleted).toEqual(["docs-ci-three"]);
+  expect(result.failed).toEqual([
+    {
+      name: "docs-ci-one",
+      error: expect.stringContaining(
+        "DELETE services/s1 failed with HTTP 409: CONFLICT: service is busy",
+      ),
+    },
+    {
+      name: "docs-ci-two",
+      error: expect.stringContaining(
+        'refused to delete service s2: its name does not start with "docs-ci-"',
+      ),
+    },
+  ]);
+  expect(JSON.stringify(result)).not.toContain("team-db");
+  expect(calls).toEqual([
+    "GET /",
+    "GET /s1",
+    "DELETE /s1",
+    "GET /s2",
+    "GET /s3",
+    "DELETE /s3",
+  ]);
 });
 
 test("readCredentials names each missing variable", () => {

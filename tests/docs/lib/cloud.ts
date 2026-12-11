@@ -86,10 +86,11 @@ export function cloudClient(
 
   async function deleteService(id: string): Promise<void> {
     // Read the name from the API, not from the caller, so a wrong ID cannot delete another service.
+    // The error does not give the name: the name of another service stays out of the public logs.
     const { name } = await getService(id);
     if (!isTestService(name))
       throw new Error(
-        `refused to delete service ${id}: its name "${name}" does not start with "${PREFIX}"`,
+        `refused to delete service ${id}: its name does not start with "${PREFIX}"`,
       );
     await call<void>("DELETE", `/${encodeURIComponent(id)}`);
   }
@@ -135,8 +136,16 @@ export function cloudClient(
     },
 
     // Delete the test services that are older than maxAge. A cancelled run leaves its service
-    // behind. Returns the names of the deleted services.
-    async deleteStale(maxAge: number, now = Date.now()): Promise<string[]> {
+    // behind. A deletion that fails does not stop the others. Returns the names of the deleted
+    // services, and the name and the error of each service that is not deleted. A refusal by the
+    // name guard is such an error too.
+    async deleteStale(
+      maxAge: number,
+      now = Date.now(),
+    ): Promise<{
+      deleted: string[];
+      failed: { name: string; error: string }[];
+    }> {
       const stale = (await call<Service[]>("GET")).filter(
         (s) =>
           isTestService(s.name) &&
@@ -144,8 +153,17 @@ export function cloudClient(
           s.status !== "DELETED" &&
           now - Date.parse(s.created) > maxAge,
       );
-      for (const service of stale) await deleteService(service.service_id);
-      return stale.map((s) => s.name);
+      const deleted: string[] = [];
+      const failed: { name: string; error: string }[] = [];
+      for (const service of stale) {
+        try {
+          await deleteService(service.service_id);
+          deleted.push(service.name);
+        } catch (error) {
+          failed.push({ name: service.name, error: String(error) });
+        }
+      }
+      return { deleted, failed };
     },
   };
 }

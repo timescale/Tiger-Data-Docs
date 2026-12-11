@@ -64,7 +64,8 @@ DOCS_TEST_TARGET=cloud TIGER_PUBLIC_KEY=<PUBLIC_KEY> TIGER_SECRET_KEY=<SECRET_KE
 Each weekday, the nightly workflow also runs the cloud target, with the keys of the GitHub
 environment `doc-tests-cloud`. A cancelled run cannot delete its service, so the workflow then runs
 `cloud-cleanup.ts`, which deletes the `docs-ci-` services that are older than three hours and lists
-the `docs-ci-` services that are left. To run only the cloud tests by hand, start the workflow with
+the `docs-ci-` services that are left. When it cannot delete a service, it tries the others, lists
+the service with the error, and fails. To run only the cloud tests by hand, start the workflow with
 `target` set to `cloud`:
 
 ```bash
