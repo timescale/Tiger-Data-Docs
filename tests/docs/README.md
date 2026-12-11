@@ -157,3 +157,96 @@ The site build removes each `<TestOnly>` with the remark plugin
   carry over from one fence to the next.
 - With `DOCS_TEST_PGURL`, a failed page keeps its database until the next run, so you can look at
   it. The container is removed at the end of every run.
+
+## Console tests
+
+A procedure in Tiger Cloud Console is prose ("Click `Settings`"), not a code fence, so its test is a
+Playwright spec in `tests/docs/console/`: one spec for each page or partial. `pnpm test:docs` does not
+run these specs and starts no browser.
+
+### Run the Console tests
+
+You need the Console account of the doc tests, which logs in with a password (an account with SSO
+cannot), and an API key of its project. Put the values in `tests/docs/.auth/console.env`, which git
+ignores. The docs team fills the file from its password manager, for example with
+`op inject -i <TEMPLATE> -o tests/docs/.auth/console.env --file-mode 0600`.
+
+```bash
+CONSOLE_EMAIL=<EMAIL>
+CONSOLE_PASSWORD=<PASSWORD>
+TIGER_PUBLIC_KEY=<PUBLIC_KEY>
+TIGER_SECRET_KEY=<SECRET_KEY>
+DOCTEST_PROJECT_ID=<PROJECT_ID>
+```
+
+A variable in the environment wins over the file. Then:
+
+```bash
+pnpm exec playwright install chromium   # once, the browser of the pinned Playwright
+pnpm test:console                       # all specs
+pnpm test:console -g privatelink        # only the specs with "privatelink" in the name
+pnpm test:console --headed              # show the browser
+pnpm test:console --list                # load the specs and check their labels, with no browser
+```
+
+- The first run logs in with the password and saves the session to `tests/docs/.auth/state.json`.
+  A later run uses the saved session while Console accepts it, and logs in again when it does not.
+- Each run creates a service through the API: the smallest size, in `us-east-1`, named `docs-ci-`
+  and eight random characters. It takes about one minute. The teardown deletes it. A spec selects the
+  service by its exact name, and the run refuses a service whose name does not start with `docs-ci-`:
+  the project holds services that other people use.
+- To keep one service while you write a spec, create a `docs-ci-` service and set
+  `DOCS_TEST_CONSOLE_SERVICE` to its name. The run uses it and does not delete it. Delete it when you
+  finish.
+- `DOCS_TEST_CONSOLE_TRACE=on` records a trace of each test in `tests/docs/test-results/console/`.
+  Open one with `pnpm exec playwright show-trace <TRACE_ZIP>`. A trace holds the session cookies, the
+  request headers and the text of each page: do not share it or commit it. CI refuses the variable.
+
+### Write a Console spec
+
+Bind the spec to its page. `doc.label()` returns the label, for a locator. It fails the spec when
+Playwright loads it, before a browser starts, if the page and the partials that it renders do not
+show that exact text in code font. So when the page renames a control, the spec fails until it uses
+the new name, and when Console renames the control, the locator fails. Call `doc.label()` at the top
+of the spec: in a test body, it fails.
+
+```ts
+import { bindPage } from "../lib/labels.ts";
+import { expect, expectPath, openProject, test } from "./console.ts";
+
+const doc = bindPage("src/content/docs/integrate/find-connection-details.mdx");
+const SETTINGS = doc.label("Settings");
+const CREATE_CREDENTIALS = doc.label("Create credentials");
+
+test("the project settings have the control that creates client credentials", async ({ page }) => {
+  await openProject(page);
+  await page.getByRole("tab", { name: SETTINGS, exact: true }).click();
+  await expectPath(page, /^\/projects\/<project>\/settings$/);
+  await expect(page.getByRole("button", { name: CREATE_CREDENTIALS, exact: true })).toBeEnabled();
+});
+```
+
+- Use `test` and the helpers of `console.ts`: `openProject`, `selectService` (the run's service, by
+  its exact name), `openSqlEditor` (it checks that the editor runs on the run's service) and
+  `expectPath`.
+- Find controls by role and accessible name, and use web-first assertions. Do not use fixed waits
+  such as `waitForTimeout`.
+- The repository and the logs of CI are public, and Console shows emails, connection strings and
+  keys. Assert with `toBeVisible`, `toBeEnabled` or `toBeChecked` on a locator that names the expected
+  text: these print the locator, not the page. Do not use `toHaveText` or `toContainText` on text
+  that Console shows. Check a query by its row count, with a query that returns a row only when the
+  check passes.
+- The specs change no state of the project. The page fixture refuses each Console API call that
+  writes, before it leaves the browser, and fails the test with the name of the call. Two kinds of
+  call are allowed (`guard.ts`): the layout preference of the user, and the statements of the SQL
+  editor.
+- When the spec covers everything that the old `<TestPlan>` of the page checked, delete the plan and
+  its import in the same commit.
+
+Each weekday, the nightly workflow runs the Console tests in the job `console`, with the secrets of
+the GitHub environment `doc-tests-cloud`. The job uploads no trace, screenshot or video. To run only
+the Console tests by hand:
+
+```bash
+gh workflow run doc-tests-nightly.yml -f target=console
+```
