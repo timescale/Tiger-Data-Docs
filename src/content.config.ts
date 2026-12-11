@@ -145,6 +145,19 @@ const layoutSchema = z.object({
   widePage: z.boolean().optional(),
 });
 
+/**
+ * Opts the page in to the SQL tests in `tests/docs/`: the test runs every `sql` fence of the page.
+ * `vars` gives the values for the `<NAME>` placeholders in the fences. The object is strict, so
+ * an unknown key fails the build. See `tests/docs/README.md`.
+ */
+const testSchema = z.object({
+  test: z
+    .strictObject({
+      vars: z.record(z.string().regex(/^[A-Z][A-Z0-9_]*$/), z.string()).optional(),
+    })
+    .optional(),
+});
+
 export const collections = {
   docs: defineCollection({
     loader: docsLoader(),
@@ -156,7 +169,8 @@ export const collections = {
         .merge(productsSchema)
         .merge(learnMoreSchema)
         .merge(noindexSchema)
-        .merge(layoutSchema),
+        .merge(layoutSchema)
+        .merge(testSchema),
     }),
   }),
 };
