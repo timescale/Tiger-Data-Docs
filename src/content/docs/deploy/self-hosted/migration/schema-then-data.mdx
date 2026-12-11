@@ -3,13 +3,37 @@ title: Migrate schema and data separately
 description: Migrate your data and schema to self-hosted TimescaleDB separately for easier failure recovery
 products: [self_hosted]
 keywords: [data migration]
+test:
+  machine: timescaledb
+  vars:
+    SOURCE_DB_USERNAME: postgres
+    SOURCE_DB_PASSWORD: password
+    SOURCE_DB_HOST: localhost
+    SOURCE_DB_PORT: "5432"
+    SOURCE_DB_NAME: postgres
+    DATABASE_NAME: postgres
+    USERNAME: postgres
+    PASSWORD: password
+    HOST: localhost
+    PORT: "5432"
+    DATABASE: target_db
+    TABLE_NAME: fill_measurements
+    COLUMN_NAME: time
+    CHUNK_INTERVAL: 7 days
+    TABLE_NAME_DATE_RANGE: fill_measurements_2021_11_01
+    FILE_NAME: fill_measurements
+    NUM_WORKERS: "2"
+    VIEW_NAME: avg_fill_levels
+    VIEW_DEFINITION: >-
+      SELECT round(avg(fill_level), 2) AS avg_fill_level, time_bucket('01:00:00'::interval, time) AS bucket,
+      sensor_id FROM fill_measurements GROUP BY (time_bucket('01:00:00'::interval, time)), sensor_id;
 ---
 
 import * as C from "@constants";
 import { Callout } from "@stainless-api/docs/components";
 import { NumberedList, NumberedItem } from "@components/NumberedList";
 import { Prerequisites } from "@components/Prerequisites";
-import TestPlan from "@components/TestPlan.astro";
+import TestOnly from "@components/TestOnly.astro";
 
 Migrate larger databases by migrating your schema first, then migrating the
 data. This method copies each table or chunk separately, which allows you to
@@ -72,6 +96,37 @@ not be transferred to {C.TIMESCALE_DB}. To avoid this problem, see the section o
 
 </Prerequisites>
 
+<TestOnly>
+The source and the target are databases on one server. The source is the `postgres` database: a
+hypertable with an index, a continuous aggregate and a retention policy. The target is a new empty
+database.
+
+```sql
+ALTER ROLE postgres PASSWORD '<PASSWORD>';
+CREATE TABLE fill_measurements (time timestamptz NOT NULL, sensor_id int NOT NULL, fill_level numeric NOT NULL)
+  WITH (tsdb.hypertable, tsdb.partition_column = 'time');
+CREATE INDEX fill_measurements_sensor_idx ON fill_measurements (sensor_id, time DESC);
+INSERT INTO fill_measurements
+  SELECT t, (i % 5)::int, round((random() * 100)::numeric, 1)
+  FROM generate_series(TIMESTAMPTZ '2021-10-30 00:00+00', TIMESTAMPTZ '2021-11-04 00:00+00', INTERVAL '15 minutes')
+    WITH ORDINALITY AS g(t, i);
+CREATE MATERIALIZED VIEW avg_fill_levels WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS
+  SELECT round(avg(fill_level), 2) AS avg_fill_level, time_bucket('1 hour', time) AS bucket, sensor_id
+  FROM fill_measurements GROUP BY 2, 3;
+SELECT add_retention_policy('fill_measurements', INTERVAL '10 years');
+CREATE DATABASE <DATABASE>;
+```
+
+The connection strings ask for SSL, so the server gets a certificate of its own.
+
+```bash
+openssl req -new -x509 -days 1 -nodes -subj "/CN=localhost" \
+  -keyout "$PGDATA/server.key" -out "$PGDATA/server.crt" 2> /dev/null
+chmod 600 "$PGDATA/server.key"
+psql -X -q -c "ALTER SYSTEM SET ssl = on" -c "SELECT pg_reload_conf()"
+```
+</TestOnly>
+
 ## Migrate schema pre-data
 
 Migrate your pre-data from your source database to {C.SELF_LONG}. This
@@ -83,7 +138,7 @@ owners, and settings. This doesn't include {C.TIMESCALE_DB}-specific schemas.
 Exclude {C.TIMESCALE_DB}-specific schemas.
 If you are prompted for a password, use your source database credentials:
 
-```bash
+```bash answer="Password: => <SOURCE_DB_PASSWORD>"
 pg_dump -U <SOURCE_DB_USERNAME> -W \
 -h <SOURCE_DB_HOST> -p <SOURCE_DB_PORT> -Fc -v \
 --section=pre-data --exclude-schema="_timescaledb*" \
@@ -93,7 +148,7 @@ pg_dump -U <SOURCE_DB_USERNAME> -W \
 <NumberedItem title={`Restore the dumped data from the dump_pre_data.bak file into your ${C.SELF_LONG} instance`}>
 To avoid permissions errors, include the `--no-owner` flag:
 
-```bash
+```bash answer="Password: => <PASSWORD>" expect=error error="_materialized_hypertable_"
 pg_restore -U <USERNAME> -W \
 -h <HOST> -p <PORT> --no-owner -Fc \
 -v -d <DATABASE> dump_pre_data.bak
@@ -120,6 +175,12 @@ SELECT create_hypertable(
    by_range('<COLUMN_NAME>', INTERVAL '<CHUNK_INTERVAL>')
 );
 ```
+
+<TestOnly>
+```bash user=postgres
+test "$(psql -X -d <DATABASE> -tAc "SELECT count(*) FROM timescaledb_information.hypertables WHERE hypertable_name = 'fill_measurements'")" = 1
+```
+</TestOnly>
 </NumberedItem>
 </NumberedList>
 
@@ -143,6 +204,12 @@ psql "postgres://<SOURCE_DB_USERNAME>:<SOURCE_DB_PASSWORD>@<SOURCE_DB_HOST>:<SOU
 \COPY (SELECT * FROM <TABLE_NAME>) TO <TABLE_NAME>.csv CSV
 ```
 
+<TestOnly>
+```bash user=postgres
+test "$(wc -l < fill_measurements.csv)" -eq "$(psql -X -tAc "SELECT count(*) FROM fill_measurements")"
+```
+</TestOnly>
+
 Repeat for each table and hypertable you want to migrate.
 </NumberedItem>
 </NumberedList>
@@ -154,6 +221,14 @@ Split each table by time range, and copy each range individually. For example:
 ```sql
 \COPY (SELECT * FROM <TABLE_NAME> WHERE time > '2021-11-01' AND time < '2021-11-02') TO <TABLE_NAME_DATE_RANGE>.csv CSV
 ```
+
+<TestOnly>
+One day of rows every 15 minutes, without the two ends:
+
+```bash user=postgres
+test "$(wc -l < fill_measurements_2021_11_01.csv)" -eq 95
+```
+</TestOnly>
 </Callout>
 
 ## Restore data into {C.TIMESCALE_DB}
@@ -177,6 +252,21 @@ recompress your data as you copy it in.
 
 <NumberedList>
 <NumberedItem title="Install timescaledb-parallel-copy">
+<TestOnly>
+The page assumes a Go toolchain, with the folder of the installed programs on `PATH`, as the Go
+install instructions set it up. `go install` gets the newer toolchain that the module needs.
+
+```bash user=root
+apt-get update -qq
+apt-get install -y -qq golang-1.23-go > /dev/null
+ln -s /usr/lib/go-1.23/bin/go /usr/local/bin/go
+```
+
+```bash
+export PATH="$PATH:$HOME/go/bin"
+```
+</TestOnly>
+
 ```bash
 go install github.com/timescale/timescaledb-parallel-copy/cmd/timescaledb-parallel-copy@latest
 ```
@@ -198,6 +288,15 @@ sslmode=require" \
 --reporting-period 30s
 ```
 
+<TestOnly>
+The target has all the rows. They go again for the `COPY` method below.
+
+```bash user=postgres
+test "$(psql -X -d <DATABASE> -tAc "SELECT count(*) FROM fill_measurements")" = "$(psql -X -tAc "SELECT count(*) FROM fill_measurements")"
+psql -X -q -d <DATABASE> -c "TRUNCATE fill_measurements"
+```
+</TestOnly>
+
 Repeat for each table and hypertable you want to migrate.
 </NumberedItem>
 </NumberedList>
@@ -215,6 +314,12 @@ psql "postgres://<USERNAME>:<PASSWORD>@<HOST>:<PORT>/<DATABASE>?sslmode=require"
 \copy <TABLE_NAME> FROM '<TABLE_NAME>.csv' WITH (FORMAT CSV);
 ```
 
+<TestOnly>
+```bash user=postgres
+test "$(psql -X -d <DATABASE> -tAc "SELECT count(*) FROM fill_measurements")" = "$(psql -X -tAc "SELECT count(*) FROM fill_measurements")"
+```
+</TestOnly>
+
 Repeat for each table and hypertable you want to migrate.
 </NumberedItem>
 </NumberedList>
@@ -228,7 +333,7 @@ When you have migrated your table and hypertable data, migrate your {C.PG} schem
 Exclude Timescale-specific schemas. If you are prompted for a password, use your
 source database credentials:
 
-```bash
+```bash answer="Password: => <SOURCE_DB_PASSWORD>"
 pg_dump -U <SOURCE_DB_USERNAME> -W \
 -h <SOURCE_DB_HOST> -p <SOURCE_DB_PORT> -Fc -v \
 --section=post-data --exclude-schema="_timescaledb*" \
@@ -238,11 +343,19 @@ pg_dump -U <SOURCE_DB_USERNAME> -W \
 <NumberedItem title={`Restore the dumped schema post-data from the dump_post_data.dump file into your ${C.SELF_LONG} instance`}>
 Using your connection details. To avoid permissions errors, include the `--no-owner` flag:
 
-```bash
+```bash answer="Password: => <PASSWORD>" expect=error error="already exists"
 pg_restore -U <USERNAME> -W \
 -h <HOST> -p <PORT> --no-owner -Fc \
 -v -d <DATABASE> dump_post_data.dump
 ```
+
+<TestOnly>
+The index of the source is on the target.
+
+```bash user=postgres
+test "$(psql -X -d <DATABASE> -tAc "SELECT count(*) FROM pg_indexes WHERE tablename = 'fill_measurements' AND indexname = 'fill_measurements_sensor_idx'")" = 1
+```
+</TestOnly>
 </NumberedItem>
 </NumberedList>
 
@@ -284,10 +397,16 @@ psql "postgres://<SOURCE_DB_USERNAME>:<SOURCE_DB_PASSWORD>@<SOURCE_DB_HOST>:<SOU
 SELECT view_name, view_definition FROM timescaledb_information.continuous_aggregates;
 ```
 
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM timescaledb_information.continuous_aggregates WHERE view_name = 'avg_fill_levels'
+```
+</TestOnly>
+
 This query returns the names and definitions for all your continuous
 aggregates. For example:
 
-```sql
+```sql notest="psql output"
 view_name       |                                            view_definition
 ----------------+--------------------------------------------------------------------------------------------------------
 avg_fill_levels |  SELECT round(avg(fill_measurements.fill_level), 2) AS avg_fill_level,                                +
@@ -309,6 +428,12 @@ CREATE MATERIALIZED VIEW <VIEW_NAME>
 WITH (timescaledb.continuous) AS
 <VIEW_DEFINITION>
 ```
+
+<TestOnly>
+```bash user=postgres
+test "$(psql -X -d <DATABASE> -tAc "SELECT count(*) FROM timescaledb_information.continuous_aggregates WHERE view_name = 'avg_fill_levels'")" = 1
+```
+</TestOnly>
 </NumberedItem>
 </NumberedList>
 
@@ -332,6 +457,13 @@ SELECT application_name, schedule_interval, retry_period,
     config, hypertable_name
     FROM timescaledb_information.jobs WHERE owner = '<SOURCE_DB_USERNAME>'::regrole;
 ```
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM timescaledb_information.jobs
+WHERE owner = 'postgres'::regrole AND proc_name = 'policy_retention' AND hypertable_name = 'fill_measurements'
+```
+</TestOnly>
 </NumberedItem>
 <NumberedItem title={`Connect to your ${C.SELF_LONG} instance`}>
 ```bash
@@ -343,6 +475,15 @@ For more information about recreating policies, see
 the sections on [continuous-aggregate refresh policies](/build/continuous-aggregates/refresh-policies),
 [retention policies](/learn/data-lifecycle/data-retention/about-data-retention), and
 [reorder policies](/reference/timescaledb/hypertables/add_reorder_policy).
+
+<TestOnly>
+The retention policy of the source, on the target:
+
+```bash user=postgres
+psql -X -q -d <DATABASE> -c "SELECT add_retention_policy('fill_measurements', INTERVAL '10 years')"
+test "$(psql -X -d <DATABASE> -tAc "SELECT count(*) FROM timescaledb_information.jobs WHERE proc_name = 'policy_retention' AND hypertable_name = 'fill_measurements'")" = 1
+```
+</TestOnly>
 </NumberedItem>
 </NumberedList>
 
@@ -366,52 +507,3 @@ WARNING:  skipping "<TABLE OR INDEX>" --- only superuser can analyze it
 
 The skipped tables and indexes correspond to system catalogs that can't be
 accessed. Skipping them does not affect statistics on your data.
-
-<TestPlan>
-target: self-hosted
-
-1. fork the service
-2. run SQL: `CREATE EXTENSION IF NOT EXISTS timescaledb;`
-3. run SQL: `CREATE TABLE fill_measurements (time timestamptz NOT NULL, sensor_id int NOT NULL, fill_level numeric NOT NULL) WITH (tsdb.hypertable, tsdb.partition_column = 'time');`
-4. run SQL: `CREATE INDEX fill_measurements_sensor_idx ON fill_measurements (sensor_id, time DESC);`
-5. run SQL: `INSERT INTO fill_measurements SELECT t, (i % 5)::int, round((random() * 100)::numeric, 1) FROM generate_series(TIMESTAMPTZ '2021-10-30 00:00+00', TIMESTAMPTZ '2021-11-04 00:00+00', INTERVAL '15 minutes') WITH ORDINALITY AS g(t, i);`
-6. run SQL: `CREATE MATERIALIZED VIEW avg_fill_levels WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS SELECT round(avg(fill_level), 2) AS avg_fill_level, time_bucket('1 hour', time) AS bucket, sensor_id FROM fill_measurements GROUP BY 2, 3;`
-7. run SQL: `SELECT add_retention_policy('fill_measurements', INTERVAL '10 years');`
-8. run SQL: `CREATE DATABASE target_db;`
-9. run command: `sudo -u postgres pg_dump -U postgres -W -h /var/run/postgresql -p 5432 -Fc -v --section=pre-data --exclude-schema="_timescaledb*" -f dump_pre_data.bak postgres`
-10. run command: `sudo -u postgres pg_restore -U postgres -W -h /var/run/postgresql -p 5432 --no-owner -Fc -v -d target_db dump_pre_data.bak 2> restore_pre_data.log || true`
-11. run command: `test -z "$(grep 'pg_restore: error' restore_pre_data.log | grep -v -e 'already exists' -e '_materialized_hypertable_')"`
-12. run command: `test "$(grep -c 'pg_restore: error.*_materialized_hypertable_' restore_pre_data.log)" = 1`
-13. run command: `sudo -u postgres psql -d target_db -c "SELECT create_hypertable('fill_measurements', by_range('time', INTERVAL '7 days'));"`
-14. run command: `test "$(sudo -u postgres psql -d target_db -tAc "SELECT count(*) FROM timescaledb_information.hypertables WHERE hypertable_name = 'fill_measurements'")" = 1`
-15. run command: `sudo -u postgres psql -d postgres -c "\COPY (SELECT * FROM fill_measurements) TO fill_measurements.csv CSV"`
-16. run command: `test "$(wc -l < fill_measurements.csv | tr -d ' ')" = "$(sudo -u postgres psql -d postgres -tAc "SELECT count(*) FROM fill_measurements")"`
-17. run command: `sudo -u postgres psql -d postgres -c "\COPY (SELECT * FROM fill_measurements WHERE time > '2021-11-01' AND time < '2021-11-02') TO fill_measurements_2021_11_01.csv CSV"`
-18. run command: `test "$(wc -l < fill_measurements_2021_11_01.csv | tr -d ' ')" = 95`
-19. run command: `apt-get install -y golang-go`
-20. run command: `HOME=/root go install github.com/timescale/timescaledb-parallel-copy/cmd/timescaledb-parallel-copy@latest`
-21. run command: `test -x /root/go/bin/timescaledb-parallel-copy && /root/go/bin/timescaledb-parallel-copy -version`
-22. run command: `timescaledb-parallel-copy --connection "host=<HOST> user=postgres password=<PASSWORD> port=<PORT> dbname=target_db sslmode=require" --table fill_measurements --file fill_measurements.csv --workers 2 --reporting-period 30s`
-23. run command: `test "$(sudo -u postgres psql -d target_db -tAc "SELECT count(*) FROM fill_measurements")" = "$(sudo -u postgres psql -d postgres -tAc "SELECT count(*) FROM fill_measurements")"`
-24. run command: `sudo -u postgres psql -d target_db -c "TRUNCATE fill_measurements;"`
-25. run command: `sudo -u postgres psql -d target_db -c "\copy fill_measurements FROM 'fill_measurements.csv' WITH (FORMAT CSV);"`
-26. run command: `test "$(sudo -u postgres psql -d target_db -tAc "SELECT count(*) FROM fill_measurements")" = "$(sudo -u postgres psql -d postgres -tAc "SELECT count(*) FROM fill_measurements")"`
-27. run command: `sudo -u postgres pg_dump -U postgres -W -h /var/run/postgresql -p 5432 -Fc -v --section=post-data --exclude-schema="_timescaledb*" -f dump_post_data.dump postgres`
-28. run command: `sudo -u postgres pg_restore -U postgres -W -h /var/run/postgresql -p 5432 --no-owner -Fc -v -d target_db dump_post_data.dump 2> restore_post_data.log || true`
-29. run command: `test -z "$(grep 'pg_restore: error' restore_post_data.log | grep -v 'already exists')"`
-30. run command: `test "$(sudo -u postgres psql -d target_db -tAc "SELECT count(*) FROM pg_indexes WHERE tablename = 'fill_measurements' AND indexname = 'fill_measurements_sensor_idx'")" = 1`
-31. run SQL: `SELECT view_name, view_definition FROM timescaledb_information.continuous_aggregates;`
-32. expect rows: `SELECT 1 FROM timescaledb_information.continuous_aggregates WHERE view_name = 'avg_fill_levels'`
-33. run command: `sudo -u postgres psql -d target_db -c "CREATE MATERIALIZED VIEW avg_fill_levels WITH (timescaledb.continuous) AS SELECT round(avg(fill_level), 2) AS avg_fill_level, time_bucket('01:00:00'::interval, time) AS bucket, sensor_id FROM fill_measurements GROUP BY (time_bucket('01:00:00'::interval, time)), sensor_id;"`
-34. run command: `test "$(sudo -u postgres psql -d target_db -tAc "SELECT count(*) FROM timescaledb_information.continuous_aggregates WHERE view_name = 'avg_fill_levels'")" = 1`
-35. run SQL: `SELECT application_name, schedule_interval, retry_period, config, hypertable_name FROM timescaledb_information.jobs WHERE owner = 'postgres'::regrole;`
-36. expect rows: `SELECT 1 FROM timescaledb_information.jobs WHERE owner = 'postgres'::regrole AND proc_name = 'policy_retention' AND hypertable_name = 'fill_measurements'`
-37. run command: `sudo -u postgres psql -d target_db -c "SELECT add_retention_policy('fill_measurements', INTERVAL '10 years');"`
-38. run command: `test "$(sudo -u postgres psql -d target_db -tAc "SELECT count(*) FROM timescaledb_information.jobs WHERE proc_name = 'policy_retention' AND hypertable_name = 'fill_measurements'")" = 1`
-39. run command: `sudo -u postgres psql -d target_db -c "ANALYZE;"`
-
-Step 19 is a fixture: the page assumes a Go toolchain, and `HOME=` in step 20 is the shell a reader has
-and a remote command does not (Go derives its paths from it). Step 21 proves the page's install put a
-working binary under `~/go/bin`; step 22 runs the one already on the box's PATH.
-
-</TestPlan>
