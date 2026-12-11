@@ -24,6 +24,7 @@ const SERVICE_MANAGEMENT = doc.label("Service management");
 const PAUSE_SERVICE = doc.label("Pause service");
 const RESUME_SERVICE = doc.label("Resume service");
 const DELETE_SERVICE = doc.label("Delete service");
+const DELETE_DIALOG = doc.label("Delete service?");
 const DELETE = doc.label("DELETE");
 
 // Each change is to the run's own service only (guard.ts). Nothing here may delete a service.
@@ -140,9 +141,8 @@ test.afterEach(async ({ page, service }) => {
   await expectServing(page, service);
 });
 
-// The page calls the dialog `Are you sure?`. Console calls it "Delete service?", so the test finds
-// it by the service that it names. The test stops before the last click: it types `DELETE`, checks
-// that the delete button is enabled, and cancels.
+// The test stops before the last click: it types `DELETE`, checks that the delete button is
+// enabled, and cancels. The dialog names the service that it deletes. It must be the run's own.
 test("the delete dialog asks for DELETE, and the test cancels it", async ({
   page,
   service,
@@ -154,7 +154,9 @@ test("the delete dialog asks for DELETE, and the test cancels it", async ({
     .getByRole("link", { name: SERVICE_MANAGEMENT, exact: true })
     .click();
   await page.getByRole("button", { name: DELETE_SERVICE, exact: true }).click();
-  const dialog = page.getByRole("dialog").filter({ hasText: service.name });
+  const dialog = page
+    .getByRole("dialog", { name: DELETE_DIALOG, exact: true })
+    .filter({ hasText: service.name });
   const confirm = dialog.getByRole("button", {
     name: DELETE_SERVICE,
     exact: true,
