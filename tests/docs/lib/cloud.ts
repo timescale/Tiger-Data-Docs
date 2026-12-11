@@ -40,9 +40,22 @@ export function isTestService(name: string): boolean {
   return name.startsWith(PREFIX) && name.length > PREFIX.length;
 }
 
+// An error that a later attempt of the same request can fix: no answer, HTTP 429, or HTTP 5xx.
+class TransientError extends Error {}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// How long the client repeats a request after a transient error, and how long it waits between
+// two attempts. The tests give shorter times.
+export interface Retry {
+  timeout: number;
+  interval: number;
+}
+
 export function cloudClient(
   credentials: Credentials,
   fetchImpl: typeof fetch = fetch,
+  retry: Retry = { timeout: 120_000, interval: 10_000 },
 ) {
   const auth = `Basic ${Buffer.from(`${credentials.publicKey}:${credentials.secretKey}`).toString("base64")}`;
   const base = `${API}/projects/${encodeURIComponent(credentials.projectId)}/services`;
@@ -55,17 +68,24 @@ export function cloudClient(
     body?: unknown,
   ): Promise<T> {
     const where = `${method} services${path}`;
-    const response = await fetchImpl(base + path, {
-      method,
-      headers: {
-        authorization: auth,
-        accept: "application/json",
-        ...(body === undefined ? {} : { "content-type": "application/json" }),
-      },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(60_000),
-    });
-    const text = await response.text();
+    let response: Response;
+    let text: string;
+    try {
+      response = await fetchImpl(base + path, {
+        method,
+        headers: {
+          authorization: auth,
+          accept: "application/json",
+          ...(body === undefined ? {} : { "content-type": "application/json" }),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(60_000),
+      });
+      text = await response.text();
+    } catch (error) {
+      // A network error, or no answer in 60 seconds.
+      throw new TransientError(`${where} failed: ${String(error)}`);
+    }
     if (!response.ok) {
       let detail = text.slice(0, 300);
       try {
@@ -74,11 +94,30 @@ export function cloudClient(
       } catch {
         // The body is not JSON. Report the start of it.
       }
-      throw new Error(
-        `${where} failed with HTTP ${response.status}: ${detail}`,
-      );
+      const message = `${where} failed with HTTP ${response.status}: ${detail}`;
+      throw response.status === 429 || response.status >= 500
+        ? new TransientError(message)
+        : new Error(message);
     }
     return (text ? JSON.parse(text) : undefined) as T;
+  }
+
+  // Send a request again after a transient error, until retry.timeout has passed. Any other error
+  // stops at once. Use it only for a request that can safely run twice: never for the create.
+  async function retrying<T>(request: () => Promise<T>): Promise<T> {
+    const deadline = Date.now() + retry.timeout;
+    for (;;) {
+      try {
+        return await request();
+      } catch (error) {
+        if (
+          !(error instanceof TransientError) ||
+          Date.now() + retry.interval > deadline
+        )
+          throw error;
+        await sleep(retry.interval);
+      }
+    }
   }
 
   const getService = (id: string) =>
@@ -87,12 +126,12 @@ export function cloudClient(
   async function deleteService(id: string): Promise<void> {
     // Read the name from the API, not from the caller, so a wrong ID cannot delete another service.
     // The error does not give the name: the name of another service stays out of the public logs.
-    const { name } = await getService(id);
+    const { name } = await retrying(() => getService(id));
     if (!isTestService(name))
       throw new Error(
         `refused to delete service ${id}: its name does not start with "${PREFIX}"`,
       );
-    await call<void>("DELETE", `/${encodeURIComponent(id)}`);
+    await retrying(() => call<void>("DELETE", `/${encodeURIComponent(id)}`));
   }
 
   return {
@@ -101,6 +140,7 @@ export function cloudClient(
 
     listServices: () => call<Service[]>("GET"),
 
+    // The create is sent once: a second create after a lost answer can make a second service.
     createService(name: string): Promise<Service> {
       if (!isTestService(name))
         throw new Error(
@@ -113,25 +153,36 @@ export function cloudClient(
       });
     },
 
+    // Setting the same password twice does no harm, so the request can run again.
     updatePassword: (id: string, password: string) =>
-      call<void>("POST", `/${encodeURIComponent(id)}/updatePassword`, {
-        password,
-      }),
+      retrying(() =>
+        call<void>("POST", `/${encodeURIComponent(id)}/updatePassword`, {
+          password,
+        }),
+      ),
 
-    // Poll the service until it is READY. A new service takes some minutes.
+    // Poll the service until it is READY. A new service takes some minutes. A transient error
+    // does not stop the poll before the timeout.
     async waitForReady(
       id: string,
       { timeout = 900_000, interval = 10_000 } = {},
     ): Promise<Service> {
       const deadline = Date.now() + timeout;
       for (;;) {
-        const service = await getService(id);
-        if (service.status === "READY") return service;
+        let last: string;
+        try {
+          const service = await getService(id);
+          if (service.status === "READY") return service;
+          last = `its status is ${service.status}`;
+        } catch (error) {
+          if (!(error instanceof TransientError)) throw error;
+          last = `the last request failed: ${error.message}`;
+        }
         if (Date.now() + interval > deadline)
           throw new Error(
-            `service ${id} is not READY after ${timeout / 1000} seconds; its status is ${service.status}`,
+            `service ${id} is not READY after ${timeout / 1000} seconds; ${last}`,
           );
-        await new Promise((resolve) => setTimeout(resolve, interval));
+        await sleep(interval);
       }
     },
 

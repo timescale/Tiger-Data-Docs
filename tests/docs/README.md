@@ -45,6 +45,9 @@ DOCS_TEST_TARGET=cloud TIGER_PUBLIC_KEY=<PUBLIC_KEY> TIGER_SECRET_KEY=<SECRET_KE
   `DOCS_TEST_CLOUD_PASSWORD`, or a random one. The teardown deletes the service.
 - The project can hold other services. `lib/cloud.ts` deletes a service only when its name starts
   with `docs-ci-`, and the run deletes only the service that it created.
+- After a network error, HTTP 429 or HTTP 5xx, the setup and the teardown send the API request
+  again, for up to two minutes, or until the service is ready. They send the create only once,
+  because a second create can make a second service.
 - The admin role of a service cannot create a database ("tsdb_admin: database ... is not an
   allowed database name"), so the pages take turns in `tsdb`, one at a time. The setup records what
   `tsdb` holds. Before each page, a reset removes everything that is not in that record: jobs,

@@ -7,10 +7,11 @@ const credentials = {
   projectId: "test-project",
 };
 
-type Reply = { status: number; body?: unknown };
+type Reply = { status: number; body?: unknown } | "network error";
 
-// A fetch that answers from a table of "METHOD /path" keys and records each request.
-function stubFetch(replies: Record<string, Reply>) {
+// A fetch that answers from a table of "METHOD /path" keys and records each request. A list of
+// replies answers the requests in turn, and its last reply answers all later requests.
+function stubFetch(replies: Record<string, Reply | Reply[]>) {
   const calls: string[] = [];
   const fetchImpl = (async (url: string | URL, init?: RequestInit) => {
     const path = new URL(String(url)).pathname.replace(
@@ -18,9 +19,14 @@ function stubFetch(replies: Record<string, Reply>) {
       "",
     );
     const key = `${init?.method} ${path || "/"}`;
+    const turn = calls.filter((call) => call === key).length;
     calls.push(key);
-    const reply = replies[key];
+    const entry = replies[key];
+    const reply = Array.isArray(entry)
+      ? entry[Math.min(turn, entry.length - 1)]
+      : entry;
     if (!reply) throw new Error(`unexpected request ${key}`);
+    if (reply === "network error") throw new TypeError("fetch failed");
     const text =
       reply.body === undefined
         ? ""
@@ -125,6 +131,120 @@ test("waitForReady stops at the timeout and gives the last status", async () => 
   ).rejects.toThrow(
     "service svc1 is not READY after 0.03 seconds; its status is QUEUED",
   );
+});
+
+// Short retry times, so the tests do not wait.
+const retry = { timeout: 1_000, interval: 1 };
+
+test("waitForReady polls on after a network error, HTTP 503 and HTTP 429", async () => {
+  const { calls, fetchImpl } = stubFetch({
+    "GET /svc1": [
+      "network error",
+      { status: 503, body: "Service Unavailable" },
+      { status: 429, body: { message: "slow down" } },
+      { status: 200, body: service({ status: "QUEUED" }) },
+      { status: 200, body: service({}) },
+    ],
+  });
+  const ready = await cloudClient(credentials, fetchImpl).waitForReady("svc1", {
+    interval: 1,
+  });
+  expect(ready.status).toBe("READY");
+  expect(calls).toEqual(Array(5).fill("GET /svc1"));
+});
+
+test("waitForReady stops at once on a client error that is not HTTP 429", async () => {
+  const { calls, fetchImpl } = stubFetch({
+    "GET /svc1": { status: 404, body: { message: "service not found" } },
+  });
+  await expect(
+    cloudClient(credentials, fetchImpl).waitForReady("svc1", { interval: 1 }),
+  ).rejects.toThrow(
+    "GET services/svc1 failed with HTTP 404: service not found",
+  );
+  expect(calls).toEqual(["GET /svc1"]);
+});
+
+test("waitForReady gives the last error when the API fails until the timeout", async () => {
+  const { fetchImpl } = stubFetch({ "GET /svc1": { status: 502, body: "" } });
+  await expect(
+    cloudClient(credentials, fetchImpl).waitForReady("svc1", {
+      timeout: 30,
+      interval: 10,
+    }),
+  ).rejects.toThrow(
+    "service svc1 is not READY after 0.03 seconds; the last request failed: GET services/svc1 failed with HTTP 502",
+  );
+});
+
+test("updatePassword sends the request again after a transient error, but not after HTTP 400", async () => {
+  const { calls, fetchImpl } = stubFetch({
+    "POST /svc1/updatePassword": [
+      "network error",
+      { status: 500, body: "" },
+      { status: 204 },
+    ],
+    "POST /svc2/updatePassword": {
+      status: 400,
+      body: { message: "password too short" },
+    },
+  });
+  const client = cloudClient(credentials, fetchImpl, retry);
+  await client.updatePassword("svc1", "secret");
+  expect(calls).toEqual(Array(3).fill("POST /svc1/updatePassword"));
+  await expect(client.updatePassword("svc2", "x")).rejects.toThrow(
+    "POST services/svc2/updatePassword failed with HTTP 400: password too short",
+  );
+  expect(calls.filter((c) => c.includes("svc2"))).toHaveLength(1);
+});
+
+test("updatePassword stops after the retry timeout", async () => {
+  const { fetchImpl } = stubFetch({
+    "POST /svc1/updatePassword": { status: 503, body: "" },
+  });
+  await expect(
+    cloudClient(credentials, fetchImpl, {
+      timeout: 30,
+      interval: 10,
+    }).updatePassword("svc1", "secret"),
+  ).rejects.toThrow("POST services/svc1/updatePassword failed with HTTP 503");
+});
+
+test("deleteService sends the get and the delete again after a transient error", async () => {
+  const { calls, fetchImpl } = stubFetch({
+    "GET /svc1": ["network error", { status: 200, body: service({}) }],
+    "DELETE /svc1": [{ status: 503, body: "" }, { status: 202 }],
+  });
+  await cloudClient(credentials, fetchImpl, retry).deleteService("svc1");
+  expect(calls).toEqual([
+    "GET /svc1",
+    "GET /svc1",
+    "DELETE /svc1",
+    "DELETE /svc1",
+  ]);
+});
+
+test("deleteService still refuses another service after a transient error", async () => {
+  const { calls, fetchImpl } = stubFetch({
+    "GET /svc1": [
+      { status: 502, body: "" },
+      { status: 200, body: service({ name: "production-db" }) },
+    ],
+  });
+  await expect(
+    cloudClient(credentials, fetchImpl, retry).deleteService("svc1"),
+  ).rejects.toThrow("refused to delete service svc1");
+  expect(calls).toEqual(["GET /svc1", "GET /svc1"]);
+});
+
+test("createService sends the create once, also after a transient error", async () => {
+  const { calls, fetchImpl } = stubFetch({
+    "POST /": { status: 503, body: "" },
+  });
+  await expect(
+    cloudClient(credentials, fetchImpl, retry).createService("docs-ci-abc"),
+  ).rejects.toThrow("POST services failed with HTTP 503");
+  expect(calls).toEqual(["POST /"]);
 });
 
 test("deleteStale deletes only the old test services", async () => {
