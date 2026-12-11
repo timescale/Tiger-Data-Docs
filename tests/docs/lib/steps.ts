@@ -208,7 +208,8 @@ const isElement = (node: Node) =>
 // The steps of one variant. `tabs` holds the labels of the tabs that the variant takes, for
 // example ["Linux", "Ubuntu"]. In each <Tabs> that the walk reaches, the variant must take
 // exactly one tab. Without `tabs`, the walk takes every tab. `shellLangs` holds the languages of
-// the shell fences to read, SHELL_LANGS by default.
+// the shell fences to read, SHELL_LANGS by default. `links` holds the targets of the links that a
+// reader sees on the path, in page order.
 export function extractMachineSteps(
   pageFile: string,
   {
@@ -222,9 +223,10 @@ export function extractMachineSteps(
     tabs?: string[];
     shellLangs?: Set<string>;
   },
-): { steps: MachineStep[]; problems: Problem[] } {
+): { steps: MachineStep[]; problems: Problem[]; links: string[] } {
   const steps: MachineStep[] = [];
   const problems: Problem[] = [];
+  const links: string[] = [];
   const used = new Set<string>();
   let tabProblem = false;
 
@@ -288,6 +290,7 @@ export function extractMachineSteps(
           onCode(node, hidden);
           continue;
         }
+        if (node.type === "link" && !hidden) links.push((node as Node & { url: string }).url);
         if (isElement(node)) {
           if (node.name === "TestPlan") continue;
           if (node.name === "TestOnly") {
@@ -365,5 +368,5 @@ export function extractMachineSteps(
       message: "the page opts in to tests, but it has no fence to run",
     });
   }
-  return { steps, problems };
+  return { steps, problems, links };
 }
