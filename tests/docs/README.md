@@ -11,6 +11,7 @@ You need Docker and the dependencies of the repository (`pnpm install`).
 pnpm test:docs                       # all tests
 pnpm test:docs -g real-time          # only the pages with "real-time" in the path
 pnpm test:docs --project unit        # only the tests of the harness, no Docker needed
+pnpm test:docs --project shell       # only the pages with shell fences
 ```
 
 The run starts a `timescale/timescaledb-ha` container, gives each page a new database with the
@@ -22,7 +23,9 @@ DOCS_TEST_IMAGE=timescale/timescaledb-ha:pg18 pnpm test:docs
 ```
 
 Each weekday, `.github/workflows/doc-tests-nightly.yml` runs the tests against several images, so a
-new release that breaks a page shows up in a tracking issue with the `doc-tests` label.
+new release that breaks a page shows up in a tracking issue with the `doc-tests` label. It also
+runs the pages with shell fences on each machine that does not run by default (see
+[Pages with shell fences](#pages-with-shell-fences)).
 
 To use a server of your own, set `DOCS_TEST_PGURL` to a `postgres://` URL. The tests then use the
 `psql` on your machine and create one database for each page on that server, and they ignore
@@ -177,8 +180,11 @@ command to run, such as output, needs `notest` with a reason, as a `sql` fence d
 | Machine       | What it is                                                                 | Runs by default |
 | ------------- | -------------------------------------------------------------------------- | --------------- |
 | `timescaledb` | The TimescaleDB image (`IMAGE` in `lib/db.ts`), as the user `postgres`     | yes             |
-| `ubuntu`      | Ubuntu with systemd, `sudo` and the user `reader`, and no other package     | no              |
-| `debian`      | Debian with systemd, `sudo` and the user `reader`, and no other package     | no              |
+| `ubuntu`      | Ubuntu 24.04 with systemd, `sudo` and the user `reader`                    | no              |
+| `debian`      | Debian 13 with systemd, `sudo` and the user `reader`                       | no              |
+| `redhat`      | Red Hat UBI 9 with systemd, `sudo` and the user `reader`, as amd64         | no              |
+| `rocky`       | Rocky Linux 9 with systemd, `sudo` and the user `reader`, as amd64         | no              |
+| `fedora`      | Fedora 44 with systemd, `sudo` and the user `reader`, as amd64             | no              |
 | `docker`      | This computer, with its Docker, in a new empty folder                      | no              |
 | `kind`        | This computer, with a new local Kubernetes cluster in `KUBECONFIG`         | no              |
 
@@ -192,7 +198,15 @@ DOCS_TEST_MACHINES=ubuntu,debian pnpm test:docs --project shell
 
 The `timescaledb` machine runs the server beside the main process of the container, so a page
 can stop, start and restart it with `pg_ctl`. An install machine has the operating system, an
-init system and `sudo`, and nothing else: the guide must install each package that it uses.
+init system, `sudo` and a time zone, and nothing else: the guide must install each package that it
+uses. The RPM packages of TimescaleDB and the Fedora packages of PostgreSQL exist for x86_64 only,
+so the `redhat`, `rocky` and `fedora` machines run as amd64: under Rosetta on Apple silicon, and
+under QEMU on an arm64 Linux computer, which needs the QEMU binary formats of Docker
+(`docker run --privileged --rm tonistiigi/binfmt --install amd64`).
+
+The `docker` machine uses the Docker of this computer, so its pages take a lock and run one at a
+time. A page there must stop when the container name that it uses is taken, and remove only the
+containers that it created. The `kind` machine needs `kind` and `kubectl`, which `mise.toml` pins.
 
 ### The terminal of the reader
 
