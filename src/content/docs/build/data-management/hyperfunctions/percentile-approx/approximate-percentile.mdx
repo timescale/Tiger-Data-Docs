@@ -21,12 +21,11 @@ In this procedure, we use an example table called `response_times` that contains
 information about how long a server takes to respond to API calls.
 
 <TestOnly>
-{/* About two weeks of response times, one a minute, and one slow call in the last minute. */}
+{/* About two weeks of response times, one a minute. */}
 
 ```sql
 CREATE TABLE response_times (ts TIMESTAMPTZ NOT NULL, endpoint TEXT, response_time_ms DOUBLE PRECISION) WITH (tsdb.hypertable, tsdb.partition_column = 'ts');
 INSERT INTO response_times SELECT now() - (g || ' minutes')::interval, '/api', 100 + (g % 100) * 9 FROM generate_series(2, 20000) AS g;
-INSERT INTO response_times VALUES (now() - INTERVAL '20 seconds', '/api', 5000);
 ```
 </TestOnly>
 
@@ -66,6 +65,14 @@ SELECT 1 FROM (SELECT approx_percentile(0.95, rollup(percentile_agg)) AS thresho
 </NumberedItem>
 
 <NumberedItem title="Create an alert">
+<TestOnly>
+{/* One slow call a few seconds ago. The alert below must count it. */}
+
+```sql
+INSERT INTO response_times VALUES (now() - INTERVAL '5 seconds', '/api', 5000);
+```
+</TestOnly>
+
 ```sql
 WITH t as (SELECT approx_percentile(0.95, rollup(percentile_agg)) as threshold
 FROM response_times_daily
@@ -79,7 +86,7 @@ AND response_time_ms > (SELECT threshold FROM t);
 
 <TestOnly>
 ```sql expect=rows
-SELECT 1 FROM response_times WHERE ts > now() - '10 minutes'::interval AND response_time_ms > (SELECT approx_percentile(0.95, rollup(percentile_agg)) FROM response_times_daily WHERE bucket >= time_bucket('1 day'::interval, now() - '30 days'::interval)) HAVING count(*) = 1
+SELECT 1 FROM response_times WHERE ts > now() - '1 minute'::interval AND response_time_ms > (SELECT approx_percentile(0.95, rollup(percentile_agg)) FROM response_times_daily WHERE bucket >= time_bucket('1 day'::interval, now() - '30 days'::interval)) HAVING count(*) = 1
 ```
 </TestOnly>
 </NumberedItem>

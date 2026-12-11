@@ -30,7 +30,11 @@ downsample it by taking the average of the raw data, then convert it to the
 {C.COLUMNSTORE}. This procedure uses a temporary table to store the data while calculating the average.
 
 <TestOnly>
+{/* Stop the job scheduler of the test database. Then the job runs only when the test calls
+    run_job, and the scheduler cannot start the same job at the same time. */}
+
 ```sql
+SELECT _timescaledb_functions.stop_background_workers();
 CREATE TABLE metrics (time TIMESTAMPTZ NOT NULL, device_id INTEGER NOT NULL, value DOUBLE PRECISION) WITH (tsdb.hypertable, tsdb.partition_column = 'time', tsdb.chunk_interval = '30 days');
 INSERT INTO metrics SELECT t, d, d + extract(minute FROM t) FROM generate_series(now() - INTERVAL '15 months', now(), INTERVAL '10 minutes') AS t, generate_series(1, 2) AS d;
 ```
@@ -117,8 +121,11 @@ CALL run_job(downsample_job_id());
 SELECT 1 FROM timescaledb_information.chunks WHERE hypertable_name = 'metrics' AND range_end < now() - INTERVAL '12 months' AND NOT is_compressed
 ```
 
+{/* The job skips a chunk that ends after now() - 12 months. Such a chunk of 30 days can start
+    before now() - 13 months, so check only the rows older than 14 months. */}
+
 ```sql expect=no-rows
-SELECT 1 FROM metrics WHERE time < now() - INTERVAL '13 months' GROUP BY time_bucket('1h', time), device_id HAVING count(*) > 1
+SELECT 1 FROM metrics WHERE time < now() - INTERVAL '14 months' GROUP BY time_bucket('1h', time), device_id HAVING count(*) > 1
 ```
 
 ```sql expect=rows

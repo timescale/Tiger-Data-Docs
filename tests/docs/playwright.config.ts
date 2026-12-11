@@ -28,6 +28,10 @@ export default defineConfig({
   // One page builds about 3,000 chunks and takes about one minute on a fast
   // machine. The limit leaves room for a slower runner.
   timeout: 300_000,
+  // Stop the whole run before the 20-minute limit of the job in
+  // .github/workflows/doc-tests.yml. Then Playwright writes junit.xml and the job
+  // fails, so the nightly updates its tracking issue. A cancelled job does neither.
+  globalTimeout: 15 * 60_000,
   reporter,
   projects: [
     // Tests of the harness. They need no database.
