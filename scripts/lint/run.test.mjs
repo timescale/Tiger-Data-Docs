@@ -7,6 +7,7 @@ import {
   copyFileSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -47,12 +48,27 @@ before(() => {
 
 after(() => rmSync(dir, { recursive: true, force: true }));
 
+// A git hook sets GIT_DIR and GIT_INDEX_FILE. With them, a git command in the
+// temporary directory changes the real repository. Each child process gets an
+// environment without the GIT_ variables.
+function childEnv(extra = {}) {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([name]) => !name.startsWith("GIT_") && name !== "GITHUB_ACTIONS",
+    ),
+  );
+  return { ...env, ...extra };
+}
+
+function git(args, cwd = dir) {
+  return spawnSync("git", args, { cwd, encoding: "utf8", env: childEnv() });
+}
+
 function run(args, env = {}) {
-  const { GITHUB_ACTIONS, ...rest } = process.env;
   return spawnSync(process.execPath, ["run.mjs", ...args], {
     cwd: dir,
     encoding: "utf8",
-    env: { ...rest, ...env },
+    env: childEnv(env),
   });
 }
 
@@ -80,8 +96,31 @@ test("adds a GitHub annotation in GitHub Actions", () => {
   ]);
 });
 
+test("a git variable from a hook does not reach the real repository", () => {
+  // The decoy stands for the repository of the hook. A hook in a linked
+  // worktree sets GIT_DIR to the directory of that worktree.
+  const decoy = realpathSync(mkdtempSync(join(tmpdir(), "lint-decoy-")));
+  const saved = process.env.GIT_DIR;
+  try {
+    const repo = join(decoy, "repo");
+    git(["init", "-q", repo], decoy);
+    git(["commit", "-q", "--allow-empty", "-m", "first"], repo);
+    git(["worktree", "add", "-q", join(decoy, "linked")], repo);
+    const config = join(repo, ".git", "config");
+    const before = readFileSync(config, "utf8");
+    process.env.GIT_DIR = join(repo, ".git", "worktrees", "linked");
+    assert.equal(childEnv().GIT_DIR, undefined);
+    assert.equal(git(["init", "-q"]).status, 0);
+    assert.equal(readFileSync(config, "utf8"), before);
+  } finally {
+    if (saved === undefined) delete process.env.GIT_DIR;
+    else process.env.GIT_DIR = saved;
+    rmSync(decoy, { recursive: true, force: true });
+  }
+});
+
 test("--all lints each file that git knows and a rule applies to", () => {
-  spawnSync("git", ["init", "-q"], { cwd: dir });
+  git(["init", "-q"]);
   writeFileSync(join(dir, ".gitignore"), "docs/ignored.md\n");
   writeFileSync(join(dir, "docs", "ignored.md"), "BAD\n");
   const result = run(["--all"]);
