@@ -21,6 +21,9 @@ is `IMAGE` in `lib/db.ts`. To use a different image, set `DOCS_TEST_IMAGE`:
 DOCS_TEST_IMAGE=timescale/timescaledb-ha:pg18 pnpm test:docs
 ```
 
+Each weekday, `.github/workflows/doc-tests-nightly.yml` runs the tests against several images, so a
+new release that breaks a page shows up in a tracking issue with the `doc-tests` label.
+
 To use a server of your own, set `DOCS_TEST_PGURL` to a `postgres://` URL. The tests then use the
 `psql` on your machine and create one database for each page on that server, and they ignore
 `DOCS_TEST_IMAGE`.
