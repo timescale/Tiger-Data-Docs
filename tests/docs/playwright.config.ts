@@ -48,5 +48,8 @@ export default defineConfig({
       testMatch: "sql.spec.ts",
       dependencies: ["database"],
     },
+    // The pages with shell fences. Each test starts a machine of its own (lib/machines.ts), so
+    // this project needs no database. The cloud target skips these pages, with the reason.
+    { name: "shell", testMatch: "shell.spec.ts" },
   ],
 });

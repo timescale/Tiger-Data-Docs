@@ -25,7 +25,7 @@ export interface Step {
   reason?: string; // for kind "skip"
 }
 
-interface Node {
+export interface Node {
   type: string;
   name?: string | null;
   lang?: string | null;
@@ -43,7 +43,7 @@ interface EstreeNode {
 }
 
 // Meta keys that Expressive Code reads to render a fence. The test ignores them.
-const RENDER_KEYS = new Set([
+export const RENDER_KEYS = new Set([
   "title",
   "frame",
   "mark",
@@ -61,17 +61,17 @@ const RENDER_KEYS = new Set([
 const EXPECT_VALUES = new Set(["rows", "no-rows", "error"]);
 
 // A word in angle brackets. The test replaces the upper snake case ones and reports the others.
-const PLACEHOLDER = /<([A-Za-z][A-Za-z0-9_-]*)>/g;
+export const PLACEHOLDER = /<([A-Za-z][A-Za-z0-9_-]*)>/g;
 const UPPER_SNAKE = /^[A-Z][A-Z0-9_]*$/;
 
-function parse(file: string): Node {
+export function parse(file: string): Node {
   const processor = unified().use(remarkParse).use(remarkFrontmatter, ["yaml"]);
   if (file.endsWith(".mdx")) processor.use(remarkMdx);
   return processor.parse(readFileSync(file, "utf8")) as Node;
 }
 
 // Map each default import of an MDX file to the file it names.
-function mdxImports(
+export function mdxImports(
   tree: Node,
   file: string,
   root: string,
@@ -92,10 +92,10 @@ function mdxImports(
   return imports;
 }
 
-type Meta = { kind: StepKind; error?: string; reason?: string };
+export type Meta = { kind: StepKind; error?: string; reason?: string };
 
 // Read the test keys from the fence meta. Report each problem, and return null when there is one.
-function readMeta(
+export function readMeta(
   meta: string,
   problem: (message: string) => void,
 ): Meta | null {
@@ -146,7 +146,7 @@ function readMeta(
 
 // Replace the placeholders in a fence. Report a placeholder with no value, and a word in angle
 // brackets that is not upper snake case: the test cannot know if it is a placeholder.
-function fill(
+export function fill(
   sql: string,
   vars: Record<string, string>,
   problem: (offset: number, message: string) => void,

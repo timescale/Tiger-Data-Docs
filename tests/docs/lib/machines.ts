@@ -1,0 +1,350 @@
+// The machines that the shell fences of a page run on.
+//
+// A machine is a container that the test starts with Docker on the computer that runs the tests,
+// and removes at the end of the test. Each test gets a machine of its own, so a page can change the
+// configuration of the server, restart it, or write to any path. The test never starts a virtual
+// machine or a cloud instance. Two machines are not containers: `docker` is this computer with its
+// Docker, for the pages that run `docker` commands, and `kind` is this computer with a new local
+// Kubernetes cluster.
+//
+// A page names its machine in `test.machine`, or one machine for each variant in `test.variants`.
+// Only the `timescaledb` machine runs by default. The others are slower, or use the Docker of this
+// computer, so they run only when DOCS_TEST_MACHINES names them (a list separated by commas, or
+// `all`). The nightly workflow does that.
+
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { IMAGE, type Result } from "./db.ts";
+
+const MACHINE_DIR = fileURLToPath(new URL("../machines/", import.meta.url));
+
+type Kind = "timescaledb" | "systemd" | "docker" | "kind";
+
+interface Spec {
+  kind: Kind;
+  description: string;
+  timeoutMs: number; // the time limit of one test on the machine
+  dockerfile?: string; // for a systemd machine, in tests/docs/machines/
+  platform?: string; // for an image that has no build for the CPU of this computer
+}
+
+const MINUTE = 60_000;
+
+export const MACHINES: Record<string, Spec> = {
+  timescaledb: {
+    kind: "timescaledb",
+    description: `the TimescaleDB image (${IMAGE}), with its server running`,
+    timeoutMs: 5 * MINUTE,
+  },
+  ubuntu: {
+    kind: "systemd",
+    description: "Ubuntu 24.04 with systemd, sudo and the user reader",
+    timeoutMs: 20 * MINUTE,
+    dockerfile: "ubuntu.Dockerfile",
+  },
+  debian: {
+    kind: "systemd",
+    description: "Debian 13 with systemd, sudo and the user reader",
+    timeoutMs: 20 * MINUTE,
+    dockerfile: "debian.Dockerfile",
+  },
+  docker: {
+    kind: "docker",
+    description: "this computer, with its Docker",
+    timeoutMs: 15 * MINUTE,
+  },
+  kind: {
+    kind: "kind",
+    description: "this computer, with a new kind cluster",
+    timeoutMs: 20 * MINUTE,
+  },
+};
+
+// The machines that this run starts. The others are skipped, with the reason.
+export function enabledMachines(env = process.env): Set<string> {
+  const value = (env.DOCS_TEST_MACHINES || "timescaledb").trim();
+  if (value === "all") return new Set(Object.keys(MACHINES));
+  return new Set(value.split(",").map((name) => name.trim()));
+}
+
+export interface Machine {
+  description: string;
+  // The command that starts the shell of the reader, on a terminal.
+  shell: { argv: string[]; cwd?: string; env?: NodeJS.ProcessEnv };
+  // Run a bash script outside the session: for a fence with `user`, and for cleanup.
+  run(script: string, user?: string): Promise<Result>;
+  // Run psql outside the session, on the postgres database, as the postgres user. Undefined when
+  // the machine has no server of its own.
+  psql?: (args: string[], input?: string) => Promise<Result>;
+  stop(): Promise<void>;
+}
+
+export function run(
+  command: string,
+  args: string[],
+  options: { input?: string; cwd?: string; env?: NodeJS.ProcessEnv } = {},
+): Promise<Result> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      stdio: ["pipe", "pipe", "pipe"],
+      cwd: options.cwd,
+      env: options.env ?? process.env,
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => (stdout += chunk));
+    child.stderr.on("data", (chunk) => (stderr += chunk));
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ code: code ?? 1, stdout, stderr }));
+    child.stdin.end(options.input ?? "");
+  });
+}
+
+async function check(what: string, result: Promise<Result>): Promise<Result> {
+  const done = await result;
+  if (done.code !== 0)
+    throw new Error(`${what} failed:\n${done.stdout}${done.stderr}`);
+  return done;
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const PSQL = ["-X", "-q", "-v", "ON_ERROR_STOP=1", "-d", "postgres"];
+
+// A container machine: the shell, the scripts and psql run with `docker exec`.
+function containerMachine(
+  name: string,
+  description: string,
+  user: string,
+  home: string,
+): Machine {
+  return {
+    description,
+    shell: {
+      argv: [
+        "docker",
+        "exec",
+        "-it",
+        "-u",
+        user,
+        "-w",
+        home,
+        "-e",
+        "TERM=dumb",
+        name,
+        "bash",
+        "--noediting",
+        "-i",
+      ],
+    },
+    run: (script, as = user) =>
+      run("docker", ["exec", "-i", "-u", as, "-w", home, name, "bash", "-e", "-c", script]),
+    psql: (args, input) =>
+      run(
+        "docker",
+        ["exec", "-i", "-u", "postgres", "-w", "/tmp", name, "psql", ...PSQL, ...args],
+        { input },
+      ),
+    stop: async () => {
+      await run("docker", ["rm", "--force", "--volumes", name]);
+    },
+  };
+}
+
+async function startTimescaledb(name: string): Promise<Machine> {
+  // Docker runs `sleep` as the main process, and the test starts the server beside it, so that a
+  // page can stop and restart the server without stopping the container. --init reaps the
+  // processes that the server leaves. The password is thrown away: a page that connects with a
+  // password sets one in a hidden fixture.
+  await check(
+    "docker run",
+    run("docker", [
+      "run",
+      "--detach",
+      "--rm",
+      "--init",
+      "--name",
+      name,
+      "--label",
+      "docs-tests",
+      "--env",
+      `POSTGRES_PASSWORD=${randomBytes(16).toString("hex")}`,
+      "--entrypoint",
+      "sleep",
+      IMAGE,
+      "infinity",
+    ]),
+  );
+  const machine = containerMachine(name, MACHINES.timescaledb.description, "postgres", "/home/postgres");
+  try {
+    await check(
+      "start the server",
+      run("docker", [
+        "exec",
+        "--detach",
+        name,
+        "bash",
+        "-c",
+        "exec /docker-entrypoint.sh postgres >/tmp/postgres.log 2>&1",
+      ]),
+    );
+    // The entrypoint starts a server on the socket only, then restarts it. Check TCP, so the check
+    // passes only for the final server.
+    const deadline = Date.now() + 120_000;
+    for (;;) {
+      const ready = await run("docker", ["exec", name, "pg_isready", "-q", "-h", "127.0.0.1"]);
+      if (ready.code === 0) return machine;
+      if (Date.now() > deadline) {
+        const log = await run("docker", ["exec", name, "cat", "/tmp/postgres.log"]);
+        throw new Error(`the server was not ready after 120 seconds:\n${log.stdout}`);
+      }
+      await sleep(500);
+    }
+  } catch (error) {
+    await machine.stop();
+    throw error;
+  }
+}
+
+// One build of each image for each process. Docker caches the layers between runs.
+const builds = new Map<string, Promise<string>>();
+function buildImage(machineName: string, spec: Spec): Promise<string> {
+  const tag = `docs-tests/${machineName}`;
+  let build = builds.get(tag);
+  if (!build) {
+    build = check(
+      `docker build of ${spec.dockerfile}`,
+      run("docker", [
+        "build",
+        "--quiet",
+        ...(spec.platform ? ["--platform", spec.platform] : []),
+        "--tag",
+        tag,
+        "--file",
+        join(MACHINE_DIR, spec.dockerfile!),
+        MACHINE_DIR,
+      ]),
+    ).then(() => tag);
+    builds.set(tag, build);
+  }
+  return build;
+}
+
+async function startSystemd(machineName: string, spec: Spec, name: string): Promise<Machine> {
+  const image = await buildImage(machineName, spec);
+  // systemd needs to manage the cgroups of the container, so the container is privileged and gets
+  // a cgroup namespace of its own. The tmpfs mounts are the runtime directories that systemd
+  // expects to be empty at boot.
+  await check(
+    "docker run",
+    run("docker", [
+      "run",
+      "--detach",
+      "--rm",
+      "--privileged",
+      "--cgroupns=private",
+      "--tmpfs",
+      "/run",
+      "--tmpfs",
+      "/run/lock",
+      ...(spec.platform ? ["--platform", spec.platform] : []),
+      "--name",
+      name,
+      "--label",
+      "docs-tests",
+      image,
+    ]),
+  );
+  const machine = containerMachine(name, spec.description, "reader", "/home/reader");
+  try {
+    const state = await run("docker", [
+      "exec",
+      name,
+      "timeout",
+      "120",
+      "systemctl",
+      "is-system-running",
+      "--wait",
+    ]);
+    const value = state.stdout.trim();
+    if (value !== "running" && value !== "degraded") {
+      const failed = await run("docker", ["exec", name, "systemctl", "--failed", "--no-legend"]);
+      throw new Error(`systemd did not finish the boot (state "${value}"):\n${failed.stdout}`);
+    }
+    return machine;
+  } catch (error) {
+    await machine.stop();
+    throw error;
+  }
+}
+
+// This computer. The session runs in a new empty folder, with the environment of the test.
+function hostMachine(description: string, env: NodeJS.ProcessEnv, stop: () => Promise<void>): Machine {
+  const cwd = mkdtempSync(join(tmpdir(), "docs-tests-"));
+  const shellEnv = { ...process.env, ...env, TERM: "dumb" };
+  return {
+    description,
+    shell: {
+      argv: ["bash", "--noprofile", "--norc", "--noediting", "-i"],
+      cwd,
+      env: shellEnv,
+    },
+    run: async (script, user) => {
+      if (user)
+        return { code: 1, stdout: "", stderr: `the ${description} machine cannot run a fence as ${user}` };
+      return run("bash", ["-e", "-c", script], { cwd, env: shellEnv });
+    },
+    stop: async () => {
+      await stop();
+      // A container can leave files that this user cannot remove. The folder is temporary.
+      rmSync(cwd, { recursive: true, force: true, maxRetries: 2 });
+    },
+  };
+}
+
+async function startKind(id: string): Promise<Machine> {
+  const cluster = `docs-tests-${id}`;
+  const dir = mkdtempSync(join(tmpdir(), "docs-tests-kind-"));
+  const kubeconfig = join(dir, "kubeconfig");
+  // A network of its own, so that the test removes only what it created.
+  const env = { ...process.env, KIND_EXPERIMENTAL_DOCKER_NETWORK: cluster };
+  const stop = async () => {
+    await run("kind", ["delete", "cluster", "--name", cluster, "--kubeconfig", kubeconfig], { env });
+    await run("docker", ["network", "rm", cluster]);
+    rmSync(dir, { recursive: true, force: true });
+  };
+  try {
+    await check(
+      "kind create cluster",
+      run(
+        "kind",
+        ["create", "cluster", "--name", cluster, "--kubeconfig", kubeconfig, "--wait", "180s"],
+        { env },
+      ),
+    );
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+  return hostMachine(MACHINES.kind.description, { KUBECONFIG: kubeconfig }, stop);
+}
+
+export async function startMachine(machineName: string): Promise<Machine> {
+  const spec = MACHINES[machineName];
+  if (!spec) throw new Error(`unknown machine "${machineName}"`);
+  const id = randomBytes(4).toString("hex");
+  const name = `docs-machine-${machineName}-${id}`;
+  switch (spec.kind) {
+    case "timescaledb":
+      return startTimescaledb(name);
+    case "systemd":
+      return startSystemd(machineName, spec, name);
+    case "docker":
+      return hostMachine(spec.description, {}, async () => {});
+    case "kind":
+      return startKind(id);
+  }
+}

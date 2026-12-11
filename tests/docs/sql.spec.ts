@@ -69,6 +69,8 @@ async function runStep(database: string, step: Step): Promise<void> {
 const cloud = target() === "cloud";
 
 for (const page of findTestPages(ROOT)) {
+  // A page with a machine runs its sql fences with its shell fences, in shell.spec.ts.
+  if (page.machine || page.variants) continue;
   test(page.rel, async () => {
     const notOnCloud = cloud ? cloudSkipReason(page) : undefined;
     // The reason goes to the console and to the JUnit file, as the "skip" annotation.

@@ -1,7 +1,7 @@
 # Doc tests
 
-These tests run the SQL that a page shows to readers. The code fences on the page are the test, so
-the test and the page cannot drift apart.
+These tests run the SQL and the shell commands that a page shows to readers. The code fences on
+the page are the test, so the test and the page cannot drift apart.
 
 ## Run the tests
 
@@ -157,3 +157,97 @@ The site build removes each `<TestOnly>` with the remark plugin
   carry over from one fence to the next.
 - With `DOCS_TEST_PGURL`, a failed page keeps its database until the next run, so you can look at
   it. The container is removed at the end of every run.
+
+## Pages with shell fences
+
+A `bash`, `shell` or `sh` fence on an opted-in page runs too, as the page shows it, in page order
+with the `sql` fences. It runs on a machine: a container that the test starts with Docker, and
+removes at the end. Each test gets a machine of its own. The test never starts a virtual machine
+or a cloud instance. Name the machine in the frontmatter:
+
+```yaml
+test:
+  machine: timescaledb
+  vars: { PASSWORD: password }
+```
+
+A page without a machine fails when it has a shell fence that runs. A shell fence that is not a
+command to run, such as output, needs `notest` with a reason, as a `sql` fence does.
+
+| Machine       | What it is                                                                 | Runs by default |
+| ------------- | -------------------------------------------------------------------------- | --------------- |
+| `timescaledb` | The TimescaleDB image (`IMAGE` in `lib/db.ts`), as the user `postgres`     | yes             |
+| `ubuntu`      | Ubuntu with systemd, `sudo` and the user `reader`, and no other package     | no              |
+| `debian`      | Debian with systemd, `sudo` and the user `reader`, and no other package     | no              |
+| `docker`      | This computer, with its Docker, in a new empty folder                      | no              |
+| `kind`        | This computer, with a new local Kubernetes cluster in `KUBECONFIG`         | no              |
+
+`lib/machines.ts` defines the machines, and `machines/` holds the Dockerfiles. The machines that
+do not run by default are slower, or use the Docker of this computer. Name them in
+`DOCS_TEST_MACHINES`, separated by commas, or give `all`:
+
+```bash
+DOCS_TEST_MACHINES=ubuntu,debian pnpm test:docs --project shell
+```
+
+The `timescaledb` machine runs the server beside the main process of the container, so a page
+can stop, start and restart it with `pg_ctl`. An install machine has the operating system, an
+init system and `sudo`, and nothing else: the guide must install each package that it uses.
+
+### The terminal of the reader
+
+The shell fences of a test run in one interactive bash on a pseudo-terminal, so the working
+directory and the exported variables carry over from one fence to the next. The test types each
+line, and waits until the line is done. A command that exits with a status other than 0 fails the
+step. The test needs `python3` on this computer for the terminal (`lib/pty-bridge.py`).
+
+When a command opens `psql`, the next `sql` fences go to that psql, as a reader types them, until
+a shell fence comes. A shell fence that starts with a backslash (`\password postgres`) goes to
+psql too. Any other shell fence quits psql first. A `sql` fence when no psql is open runs in a
+psql of its own, on the `postgres` database of the machine.
+
+A command that asks a question waits for an answer. Give the answers in the fence meta. The test
+types the reply each time the prompt text appears. `<Enter>`, `<Ctrl-C>` and `<Ctrl-D>` are keys.
+A placeholder in a reply comes from `test.vars`:
+
+````mdx
+```bash answer="Do you want to continue? [Y/n] => Y" answer="Password: => <PASSWORD>"
+sudo apt install postgresql-client-18
+```
+````
+
+A prompt that no answer covers stops the command, and the step fails after five minutes without
+output (`DOCS_TEST_IDLE_SECONDS`), with the last output in the message.
+
+### Shell fixtures
+
+A shell fence in `<TestOnly>` runs in the same terminal. These keys change that:
+
+| Fence meta  | The fence                                                                         |
+| ----------- | --------------------------------------------------------------------------------- |
+| `user=root` | runs outside the terminal, as that user, without a terminal and without answers   |
+| `cleanup`   | runs at the end of the test, also after a failure, if the test got to it          |
+
+A `sql` fence in `<TestOnly>` never goes to the psql of the terminal, so a check does not change
+what the reader's psql shows. To check a database that the reader's psql connected to, use a shell
+fence, or connect in the fence with `\c`.
+
+### Pages with tabs
+
+A page whose tabs give different commands, such as an install guide, has one test for each path
+through the tabs. Give each path in `variants`: join the tab labels with ` > `, and give the
+machine, or the reason why the test does not run that path:
+
+```yaml
+test:
+  variants:
+    Linux > Ubuntu: ubuntu
+    Docker > TimescaleDB-HA: docker
+    macOS > Homebrew: { skip: "the machines are Linux containers" }
+```
+
+A variant takes one tab in each `<Tabs>` that it reaches, also in partials, and runs the fences
+outside the tabs. A variant that takes no tab of a `<Tabs>` it reaches fails, so a new tab cannot
+go untested without a word.
+
+The cloud target skips each page with a machine, with the reason.

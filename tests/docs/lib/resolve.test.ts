@@ -85,3 +85,48 @@ test("resolves relative imports and the @partials alias, and ignores other files
   expect(resolveImport("@components/TestOnly.astro", page, root)).toBeNull();
   expect(resolveImport("@constants", page, root)).toBeNull();
 });
+
+test("reads a machine, or variants that map tab paths to machines or skips", () => {
+  expect(readTestBlock({ machine: "timescaledb" }, "p.mdx")).toEqual({
+    vars: {},
+    machine: "timescaledb",
+    problems: [],
+  });
+  const { variants, problems } = readTestBlock(
+    {
+      variants: {
+        "Linux > Ubuntu": "ubuntu",
+        Docker: "docker",
+        "macOS > Homebrew": { skip: "needs a Mac" },
+      },
+    },
+    "p.mdx",
+  );
+  expect(problems).toEqual([]);
+  expect(variants).toEqual([
+    { name: "Linux > Ubuntu", tabs: ["Linux", "Ubuntu"], machine: "ubuntu" },
+    { name: "Docker", tabs: ["Docker"], machine: "docker" },
+    { name: "macOS > Homebrew", tabs: ["macOS", "Homebrew"], skip: "needs a Mac" },
+  ]);
+});
+
+test("reports a bad machine and bad variants", () => {
+  const messages = (block: unknown) =>
+    readTestBlock(block, "p.mdx").problems.map((p) => p.message);
+  expect(messages({ machine: "Ubuntu 24" })).toEqual([
+    "frontmatter `test.machine` must be the name of a machine",
+  ]);
+  expect(messages({ machine: "ubuntu", variants: { Linux: "ubuntu" } })).toEqual([
+    "frontmatter `test` takes `machine` or `variants`, not both",
+  ]);
+  expect(
+    messages({
+      variants: { "Linux >": "ubuntu", Docker: { skip: "" }, Arch: { skip: "x", why: "y" } },
+    }),
+  ).toEqual([
+    'test.variants key "Linux >" has an empty tab label',
+    'test.variants."Docker" must be the name of a machine, or { skip: "the reason" }',
+    'test.variants."Arch" must be the name of a machine, or { skip: "the reason" }',
+    "frontmatter `test.variants` is empty",
+  ]);
+});
