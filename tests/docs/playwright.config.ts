@@ -22,8 +22,8 @@ export default defineConfig({
   testDir: ".",
   outputDir: "test-results/output",
   fullyParallel: true,
-  // The smallest service has half a CPU, so more pages at a time do not make the run faster.
-  workers: cloud ? 2 : undefined,
+  // On Tiger Cloud, the pages take turns in one database (see lib/db.ts).
+  workers: cloud ? 1 : undefined,
   forbidOnly: !!process.env.CI,
   // One page builds about 3,000 chunks and takes about one minute on a fast
   // machine. The limit leaves room for a slower runner, or a small service.

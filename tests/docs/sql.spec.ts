@@ -1,16 +1,11 @@
 // One test for each page that opts in with `test:` in its frontmatter. The test runs the sql fences
-// of the page in page order, one step for each fence, in a fresh database.
+// of the page in page order, one step for each fence, in a fresh database. On Tiger Cloud, that is
+// tsdb after a reset (see lib/db.ts).
 
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { test } from "@playwright/test";
-import {
-  createDatabase,
-  databaseName,
-  dropDatabase,
-  psql,
-  target,
-} from "./lib/db.ts";
+import { pageDatabase, psql, releaseDatabase, target } from "./lib/db.ts";
 import { extractSteps, type Step } from "./lib/extract.ts";
 import { cloudSkipReason, findTestPages } from "./lib/resolve.ts";
 
@@ -75,10 +70,11 @@ const cloud = target() === "cloud";
 
 for (const page of findTestPages(ROOT)) {
   test(page.rel, async () => {
-    const skip = cloud ? cloudSkipReason(page) : undefined;
+    const notOnCloud = cloud ? cloudSkipReason(page) : undefined;
     // The reason goes to the console and to the JUnit file, as the "skip" annotation.
-    if (skip) console.log(`skipped ${page.rel} on Tiger Cloud: ${skip}`);
-    test.skip(!!skip, skip);
+    if (notOnCloud)
+      console.log(`skipped ${page.rel} on Tiger Cloud: ${notOnCloud}`);
+    test.skip(!!notOnCloud, notOnCloud);
     const { steps, problems } = extractSteps(page.file, {
       root: ROOT,
       vars: page.vars,
@@ -91,8 +87,7 @@ for (const page of findTestPages(ROOT)) {
       );
     }
 
-    const database = databaseName(page.rel);
-    await createDatabase(database);
+    const database = await pageDatabase(page.rel);
     for (const step of steps) {
       const where = `${step.file}:${step.line}`;
       const location = {
@@ -113,6 +108,6 @@ for (const page of findTestPages(ROOT)) {
       await test.step(where, () => runStep(database, step), { location });
     }
     // A failed test keeps its database, for inspection, until the next run of the page.
-    await dropDatabase(database);
+    await releaseDatabase(database);
   });
 }

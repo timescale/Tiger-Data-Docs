@@ -45,11 +45,14 @@ DOCS_TEST_TARGET=cloud TIGER_PUBLIC_KEY=<PUBLIC_KEY> TIGER_SECRET_KEY=<SECRET_KE
   `DOCS_TEST_CLOUD_PASSWORD`, or a random one. The teardown deletes the service.
 - The project can hold other services. `lib/cloud.ts` deletes a service only when its name starts
   with `docs-ci-`, and the run deletes only the service that it created.
-- Each page gets its own database, as on the container. The setup first checks that the admin role
-  of the service can create a database with the extensions (`probeDatabasePerPage` in `lib/db.ts`),
-  and logs the answer, yes or no. When the answer is no, the run stops with the error.
-- Two pages run at a time, and a page can take 15 minutes: the smallest service is slower than the
-  container.
+- The admin role of a service cannot create a database ("tsdb_admin: database ... is not an
+  allowed database name"), so the pages take turns in `tsdb`, one at a time. The setup records what
+  `tsdb` holds. Before each page, a reset removes everything that is not in that record: jobs,
+  continuous aggregates, schemas, extensions, the objects in `public`, and database settings.
+  Roles stay, as they do in the container, so give each role on a page a name of its own.
+- A schema for each page does not work: pages grant on `public` by name, and two pages create the
+  same extension.
+- A page can take 15 minutes: the smallest service is slower than the container.
 - The output of psql shows `<host>` for the host name of the service, because the host name holds
   the ID of the project.
 - The target runs each opted-in page whose `products` include `cloud`, and skips the others.
@@ -147,7 +150,7 @@ The site build removes each `<TestOnly>` with the remark plugin
 
 ## How a fence runs
 
-- Every page gets a new, empty database.
+- Every page gets a new, empty database. On Tiger Cloud, it gets `tsdb` after a reset.
 - Each fence runs in its own `psql -v ON_ERROR_STOP=1` session, so `SET` and transactions do not
   carry over from one fence to the next.
 - With `DOCS_TEST_PGURL`, a failed page keeps its database until the next run, so you can look at

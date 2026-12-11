@@ -220,19 +220,21 @@ interface ServiceFile {
   name: string;
   host?: string;
   port?: number;
+  baseline?: { kind: string; name: string }[]; // what tsdb holds before the first page
 }
 
 const serviceFile = () => join(tmpdir(), `${containerName()}.json`);
 
-let service: Required<ServiceFile> | undefined;
-function readService(): Required<ServiceFile> {
+type Service = ServiceFile & { host: string; port: number };
+let service: Service | undefined;
+function readService(): Service {
   if (!service) {
     const file = JSON.parse(readFileSync(serviceFile(), "utf8")) as ServiceFile;
     if (!file.host || !file.port)
       throw new Error(
         `service ${file.name} has no endpoint; the setup did not finish`,
       );
-    service = file as Required<ServiceFile>;
+    service = file as Service;
   }
   return service;
 }
@@ -265,7 +267,7 @@ export async function createService(): Promise<string> {
   // The new password can take a moment to apply.
   const deadline = Date.now() + 120_000;
   for (;;) {
-    const result = await psql(ADMIN_DATABASE(), ["-c", "SELECT 1"]);
+    const result = await psql(CLOUD_DATABASE, ["-c", "SELECT 1"]);
     if (result.code === 0) break;
     if (Date.now() > deadline)
       throw new Error(
@@ -305,72 +307,182 @@ function check(step: string, result: Result): void {
   if (result.code !== 0) throw new Error(`${step} failed:\n${result.stderr}`);
 }
 
-// The database that psql uses to create and drop the database of a page. A Tiger Cloud service
-// has only tsdb.
-const ADMIN_DATABASE = () => (target() === "cloud" ? "tsdb" : "postgres");
+// The TimescaleDB extensions, as a new service has them.
+const EXTENSIONS = [
+  "SET client_min_messages = warning;",
+  "CREATE EXTENSION IF NOT EXISTS timescaledb;",
+  "SELECT EXISTS (SELECT FROM pg_available_extensions WHERE name = 'timescaledb_toolkit') AS has_toolkit \\gset",
+  "\\if :has_toolkit",
+  "CREATE EXTENSION IF NOT EXISTS timescaledb_toolkit;",
+  "\\endif",
+  "",
+].join("\n");
 
-// A fresh database with the TimescaleDB extensions, as a new service has them.
+// A fresh database with the TimescaleDB extensions.
 export async function createDatabase(name: string): Promise<void> {
   check(
     `create database ${name}`,
     await psql(
-      ADMIN_DATABASE(),
+      "postgres",
       ["-f", "-"],
       `DROP DATABASE IF EXISTS "${name}" WITH (FORCE);\nCREATE DATABASE "${name}";\n`,
     ),
   );
   check(
     `create the extensions in ${name}`,
-    await psql(
-      name,
-      ["-f", "-"],
-      [
-        "SET client_min_messages = warning;",
-        "CREATE EXTENSION IF NOT EXISTS timescaledb;",
-        "SELECT EXISTS (SELECT FROM pg_available_extensions WHERE name = 'timescaledb_toolkit') AS has_toolkit \\gset",
-        "\\if :has_toolkit",
-        "CREATE EXTENSION IF NOT EXISTS timescaledb_toolkit;",
-        "\\endif",
-        "",
-      ].join("\n"),
-    ),
+    await psql(name, ["-f", "-"], EXTENSIONS),
   );
 }
 
 export async function dropDatabase(name: string): Promise<void> {
   check(
     `drop database ${name}`,
-    await psql(ADMIN_DATABASE(), [
+    await psql("postgres", [
       "-c",
       `DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`,
     ]),
   );
 }
 
-// The cloud target gives each page its own database, as the local target does. So the admin role
-// of the service must be able to create a database with the extensions. The setup checks this
-// once: when the service refuses, the run stops with the reason, and the pages do not each fail
-// with the same error. Returns the versions of PostgreSQL and the extensions, for the report.
-export async function probeDatabasePerPage(): Promise<string> {
-  const probe = "docs_probe";
-  const question =
-    "Can the admin role create a database with the TimescaleDB extensions?";
-  try {
-    await createDatabase(probe);
-  } catch (error) {
-    console.log(`${question} no`);
-    throw new Error(
-      `The cloud target gives each page its own database, but the service refused: ${(error as Error).message}\n` +
-        "The pages need another way to stay apart on Tiger Cloud. See tests/docs/README.md.",
-    );
-  }
-  console.log(`${question} yes`);
-  const versions = await psql(probe, [
+// On Tiger Cloud, the admin role cannot create a database: the service answers "tsdb_admin:
+// database ... is not an allowed database name". So on the cloud target the pages take turns in
+// tsdb, one at a time, and a reset before each page removes what the page before left there. The
+// setup records what tsdb holds before the first page. The reset removes each thing that is not
+// in that record. Roles stay, as they do in the container: each page gives its roles names of its
+// own.
+const CLOUD_DATABASE = "tsdb";
+
+// Each thing that a page can leave in tsdb, as a kind and a name. The kind is what DROP takes.
+// The objects of an extension go with the extension, so the query leaves them out.
+const LEFTOVERS = `
+  SELECT 'JOB' AS kind, job_id::text AS name FROM timescaledb_information.jobs
+  UNION ALL
+  SELECT 'CONTINUOUS AGGREGATE', format('%I.%I', view_schema, view_name)
+  FROM timescaledb_information.continuous_aggregates
+  UNION ALL
+  SELECT 'SCHEMA', quote_ident(nspname) FROM pg_namespace WHERE nspname NOT LIKE 'pg\\_%'
+  UNION ALL
+  SELECT 'EXTENSION', quote_ident(extname) FROM pg_extension
+  UNION ALL
+  SELECT CASE c.relkind WHEN 'v' THEN 'VIEW' WHEN 'm' THEN 'MATERIALIZED VIEW'
+           WHEN 'S' THEN 'SEQUENCE' WHEN 'f' THEN 'FOREIGN TABLE' ELSE 'TABLE' END,
+         format('public.%I', c.relname)
+  FROM pg_class c
+  WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
+    AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid = 'pg_class'::regclass
+                    AND d.objid = c.oid AND d.deptype = 'e')
+    AND NOT EXISTS (SELECT FROM timescaledb_information.continuous_aggregates
+                    WHERE view_schema = 'public' AND view_name = c.relname)
+  UNION ALL
+  SELECT CASE p.prokind WHEN 'p' THEN 'PROCEDURE' WHEN 'a' THEN 'AGGREGATE' ELSE 'FUNCTION' END,
+         format('public.%I(%s)', p.proname, pg_get_function_identity_arguments(p.oid))
+  FROM pg_proc p
+  WHERE p.pronamespace = 'public'::regnamespace
+    AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass
+                    AND d.objid = p.oid AND d.deptype = 'e')
+  UNION ALL
+  SELECT 'TYPE', format('public.%I', t.typname)
+  FROM pg_type t
+  WHERE t.typnamespace = 'public'::regnamespace AND t.typtype IN ('c', 'd', 'e', 'r')
+    AND (t.typtype <> 'c' OR (SELECT relkind FROM pg_class WHERE oid = t.typrelid) = 'c')
+    AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid = 'pg_type'::regclass
+                    AND d.objid = t.oid AND d.deptype = 'e')
+  UNION ALL
+  SELECT 'SETTING', split_part(setting, '=', 1)
+  FROM pg_db_role_setting, unnest(setconfig) AS setting
+  WHERE setdatabase = (SELECT oid FROM pg_database WHERE datname = current_database())
+    AND setrole = 0
+`;
+
+// The order of the reset: the jobs first, then each thing before the things that it can use.
+const ORDER = [
+  "JOB",
+  "CONTINUOUS AGGREGATE",
+  "SCHEMA",
+  "EXTENSION",
+  "MATERIALIZED VIEW",
+  "VIEW",
+  "TABLE",
+  "FOREIGN TABLE",
+  "SEQUENCE",
+  "PROCEDURE",
+  "FUNCTION",
+  "AGGREGATE",
+  "TYPE",
+  "SETTING",
+];
+
+// Give tsdb the extensions, then record what it holds. Returns the versions, for the report.
+export async function recordBaseline(): Promise<string> {
+  check(
+    "create the extensions",
+    await psql(CLOUD_DATABASE, ["-f", "-"], EXTENSIONS),
+  );
+  const result = await psql(CLOUD_DATABASE, [
+    "-tA",
+    "-c",
+    `SELECT coalesce(json_agg(l), '[]') FROM (${LEFTOVERS}) AS l`,
+  ]);
+  check("record what tsdb holds", result);
+  writeFileSync(
+    serviceFile(),
+    JSON.stringify({ ...readService(), baseline: JSON.parse(result.stdout) }),
+  );
+  const versions = await psql(CLOUD_DATABASE, [
     "-tA",
     "-c",
     "SELECT 'PostgreSQL ' || current_setting('server_version') || ', ' || string_agg(extname || ' ' || extversion, ', ' ORDER BY extname) FROM pg_extension WHERE extname LIKE 'timescaledb%'",
   ]);
   check("read the versions", versions);
-  await dropDatabase(probe);
   return versions.stdout.trim();
+}
+
+async function resetDatabase(): Promise<void> {
+  const { baseline } = readService();
+  if (!baseline) throw new Error("the setup did not record what tsdb holds");
+  const order = ORDER.map((kind) => `'${kind}'`).join(", ");
+  const sql = `
+SET client_min_messages = warning;
+CREATE TEMP TABLE docs_baseline AS
+  SELECT * FROM json_to_recordset($baseline$${JSON.stringify(baseline)}$baseline$)
+  AS b(kind text, name text);
+DO $reset$
+DECLARE
+  r record;
+BEGIN
+  FOR r IN
+    SELECT kind, name FROM (${LEFTOVERS}) AS l
+    WHERE (kind, name) NOT IN (SELECT kind, name FROM docs_baseline)
+    ORDER BY array_position(ARRAY[${order}], kind)
+  LOOP
+    CASE r.kind
+      WHEN 'JOB' THEN PERFORM delete_job(r.name::int);
+      WHEN 'CONTINUOUS AGGREGATE' THEN
+        EXECUTE format('DROP MATERIALIZED VIEW IF EXISTS %s CASCADE', r.name);
+      WHEN 'SETTING' THEN
+        EXECUTE format('ALTER DATABASE %I RESET %s', current_database(), r.name);
+      ELSE EXECUTE format('DROP %s IF EXISTS %s CASCADE', r.kind, r.name);
+    END CASE;
+  END LOOP;
+END
+$reset$;
+`;
+  check("reset tsdb", await psql(CLOUD_DATABASE, ["-f", "-"], sql));
+}
+
+// The database of a page: a new one on the local target, tsdb after a reset on Tiger Cloud.
+export async function pageDatabase(rel: string): Promise<string> {
+  if (target() === "cloud") {
+    await resetDatabase();
+    return CLOUD_DATABASE;
+  }
+  const name = databaseName(rel);
+  await createDatabase(name);
+  return name;
+}
+
+// The local target drops the database of a page that passed. On Tiger Cloud, the reset before the
+// next page removes what the page left.
+export async function releaseDatabase(name: string): Promise<void> {
+  if (target() !== "cloud") await dropDatabase(name);
 }

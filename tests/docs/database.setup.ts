@@ -2,7 +2,7 @@ import { test as setup } from "@playwright/test";
 import {
   createService,
   IMAGE,
-  probeDatabasePerPage,
+  recordBaseline,
   startContainer,
   target,
 } from "./lib/db.ts";
@@ -15,7 +15,7 @@ setup("start TimescaleDB", async () => {
     // The container first: when Docker fails, the run creates no service.
     await startContainer();
     const service = await createService();
-    const versions = await probeDatabasePerPage();
+    const versions = await recordBaseline();
     setup.info().annotations.push({
       type: "database",
       description: `Tiger Cloud service ${service}: ${versions}`,
