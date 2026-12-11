@@ -40,7 +40,7 @@ DOCS_TEST_TARGET=cloud TIGER_PUBLIC_KEY=<PUBLIC_KEY> TIGER_SECRET_KEY=<SECRET_KE
   DOCTEST_PROJECT_ID=<PROJECT_ID> pnpm test:docs
 ```
 
-- The setup creates one service for each run and shard: the smallest size (0.5 CPU, 2 GB), in
+- The setup creates one service for each run and shard: a shared-resource service, which has no cost, in
   `us-east-1`, named `docs-ci-` and eight random characters. It sets a new password on the service:
   `DOCS_TEST_CLOUD_PASSWORD`, or a random one. The teardown deletes the service.
 - The project can hold other services. `lib/cloud.ts` deletes a service only when its name starts
