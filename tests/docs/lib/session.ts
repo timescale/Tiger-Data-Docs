@@ -125,8 +125,14 @@ export class Session {
   }
 
   // Run a shell fence. Throws when a command fails. With `ready`, the fence passes when that text
-  // appears, and its command keeps running.
-  async shell(text: string, answers: Answer[], ready?: string): Promise<void> {
+  // appears, and its command keeps running. With `error`, the fence passes only when a command
+  // fails and the output of the fence contains that text.
+  async shell(
+    text: string,
+    answers: Answer[],
+    ready?: string,
+    error?: string,
+  ): Promise<void> {
     if (this.mode === "running") await this.interrupt();
     const start = this.cursor;
     const lines = text.replace(/\s+$/, "").split("\n");
@@ -152,10 +158,16 @@ export class Session {
         return;
       }
       more = found.kind === "more";
-      if (found.kind === "status" && found.status !== 0)
-        throw new TerminalError(
-          `the command exited with status ${found.status}\n${tail(this.terminal.text().slice(start))}`,
-        );
+      if (found.kind === "status" && found.status !== 0) {
+        const out = this.terminal.text().slice(start);
+        if (error === undefined)
+          throw new TerminalError(`the command exited with status ${found.status}\n${tail(out)}`);
+        if (!out.includes(error))
+          throw new TerminalError(
+            `the command failed, but its output does not contain "${error}"\n${tail(out)}`,
+          );
+        return;
+      }
     }
     if (more)
       throw new TerminalError(
@@ -165,17 +177,29 @@ export class Session {
       throw new TerminalError(
         `the command finished, and "${ready}" did not appear\n${tail(this.terminal.text().slice(start))}`,
       );
+    if (error !== undefined)
+      throw new TerminalError(
+        `the fence succeeded, but a failure with "${error}" was expected\n${tail(this.terminal.text().slice(start))}`,
+      );
     if (this.mode === "psql") this.checkPsql(start);
   }
 
-  // Stop the command that keeps running, with Ctrl-C.
+  // Stop the command that keeps running, with Ctrl-C. A Ctrl-C that comes while the shell starts
+  // the command can get lost, so the test presses it again after two quiet seconds.
   async interrupt(): Promise<void> {
     if (this.mode !== "running") return;
-    this.terminal.write("\x03");
-    const found = await this.wait([]);
-    if (found.kind !== "status")
-      throw new TerminalError(`the command did not stop after Ctrl-C\n${this.output()}`);
-    this.mode = "shell";
+    for (let attempt = 1; ; attempt++) {
+      this.terminal.write("\x03");
+      try {
+        const found = await this.wait([], 2000);
+        if (found.kind !== "status") continue;
+        this.mode = "shell";
+        return;
+      } catch (error) {
+        if (attempt >= 5)
+          throw new TerminalError(`the command did not stop after Ctrl-C\n${this.output()}`);
+      }
+    }
   }
 
   // Type a sql fence into the open psql. Throws when psql reports an error, or when it waits for

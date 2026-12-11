@@ -29,13 +29,24 @@ async function runStep(machine: Machine, session: Session, step: MachineStep): P
   if (step.lang === "shell") {
     if (step.user) {
       const result = await machine.run(step.text, step.user);
+      const out = result.stdout + result.stderr;
+      if (step.kind === "error") {
+        if (result.code === 0)
+          throw new Error(`the fence succeeded, but a failure with "${step.error}" was expected`);
+        if (!out.includes(step.error!))
+          throw new Error(`the fence failed, but its output does not contain "${step.error}"${output(out)}`);
+        return;
+      }
       if (result.code !== 0)
-        throw new Error(
-          `the fence exited with status ${result.code}${output(result.stdout + result.stderr)}`,
-        );
+        throw new Error(`the fence exited with status ${result.code}${output(out)}`);
       return;
     }
-    await session.shell(step.text, step.answers, step.ready);
+    await session.shell(
+      step.text,
+      step.answers,
+      step.ready,
+      step.kind === "error" ? step.error : undefined,
+    );
     return;
   }
   if (!step.hidden && session.inPsql && (step.kind === "run" || step.kind === "error")) {

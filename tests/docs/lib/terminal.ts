@@ -100,6 +100,7 @@ export class Terminal {
     }: { from: number; answers?: Answer[]; idleMs: number; answered?: string[] },
   ): Promise<{ value: T; end: number }> {
     let answerFrom = from;
+    const started = Date.now();
     for (;;) {
       const text = this.text();
       const found = find(text.slice(from));
@@ -120,7 +121,7 @@ export class Terminal {
         throw new TerminalError(
           `the terminal closed (status ${this.exitCode})\n${tail(text.slice(from))}`,
         );
-      const silent = Date.now() - this.lastOutput;
+      const silent = Date.now() - Math.max(this.lastOutput, started);
       if (silent >= idleMs)
         throw new TerminalError(
           `no output for ${Math.round(idleMs / 1000)} seconds, so the command probably waits for input that no answer gives. Last output:\n${tail(text.slice(from), 8)}`,

@@ -89,10 +89,10 @@ test("reports bad shell meta, odd placeholders and a missing value", () => {
     ),
   });
   expect(problems.map((p) => [p.line, p.message])).toEqual([
-    [12, 'unknown fence meta "typo"; the test knows notest, answer, ready, user and cleanup on a shell fence'],
+    [12, 'unknown fence meta "typo"; the test knows notest, expect, error, answer, ready, user and cleanup on a shell fence'],
     [16, 'answer needs a prompt and a reply: answer="Do you want to continue? [Y/n] => Y" (use <Enter> for an empty reply)'],
     [20, 'notest needs a reason: notest="why the test does not run this fence"'],
-    [24, "notest excludes the fence; remove answer, ready, user and cleanup"],
+    [24, "notest excludes the fence; remove the other test keys"],
     [28, "cleanup goes on a fence in <TestOnly> only: a reader runs a visible fence in page order"],
     [32, 'user "Root" is not a user name'],
     [36, "a fence with user runs without a terminal, so it cannot answer prompts or keep running"],

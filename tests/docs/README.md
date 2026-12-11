@@ -219,6 +219,10 @@ sudo apt install postgresql-client-18
 A prompt that no answer covers stops the command, and the step fails after five minutes without
 output (`DOCS_TEST_IDLE_SECONDS`), with the last output in the message.
 
+A command that the page says fails, or that reports errors that the page says to ignore, needs
+`expect=error error="text"`, as a `sql` fence does: the step passes when a command of the fence
+exits with a status other than 0, and the output of the fence contains the text.
+
 A command that keeps running, such as a server in the foreground, needs `ready` with the text
 that it prints when it is ready. The step passes when the text appears, and the command runs on
 while the next fences with `user` check it. The next fence that needs the terminal stops it with

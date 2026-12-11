@@ -153,3 +153,18 @@ test("leaves a command with ready running, and stops it before the next fence", 
     await session.close();
   }
 });
+
+test("passes a fence with an expected error only when a command fails with that text", async () => {
+  const session = await start();
+  try {
+    await session.shell("ls /no/such/path", [], undefined, "No such file");
+    await expect(session.shell("ls /no/such/path", [], undefined, "other text")).rejects.toThrow(
+      'the command failed, but its output does not contain "other text"',
+    );
+    await expect(session.shell("true", [], undefined, "No such file")).rejects.toThrow(
+      'the fence succeeded, but a failure with "No such file" was expected',
+    );
+  } finally {
+    await session.close();
+  }
+});

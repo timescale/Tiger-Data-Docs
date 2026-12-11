@@ -32,10 +32,10 @@ export interface MachineStep {
   file: string; // relative to the repository root
   line: number; // the first line of code in the fence
   lang: "sql" | "shell";
-  kind: StepKind; // a shell fence is "run" or "skip"
+  kind: StepKind; // a shell fence is "run", "error" or "skip"
   text: string; // with the placeholders replaced
   hidden: boolean; // true for a fence inside <TestOnly>
-  error?: string; // for kind "error"
+  error?: string; // for kind "error": text that the error output must contain
   reason?: string; // for kind "skip"
   answers: Answer[];
   user?: string; // a shell fence with `user` runs outside the session, as this user
@@ -44,7 +44,7 @@ export interface MachineStep {
 }
 
 // The keys that the test reads on a shell fence.
-const SHELL_KEYS = "notest, answer, ready, user and cleanup";
+const SHELL_KEYS = "notest, expect, error, answer, ready, user and cleanup";
 const USER_NAME = /^[a-z_][a-z0-9_-]*$/;
 
 // Keys that a reply can name instead of text.
@@ -78,7 +78,7 @@ function oddPlaceholders(
 
 type ShellMeta = Pick<
   MachineStep,
-  "kind" | "reason" | "answers" | "user" | "cleanup" | "ready"
+  "kind" | "reason" | "answers" | "user" | "cleanup" | "ready" | "error"
 >;
 
 // Read the test keys of a shell fence. Report each problem, and return null when there is one.
@@ -91,6 +91,8 @@ export function readShellMeta(
   let user: string | undefined;
   let cleanup = false;
   let ready: string | undefined;
+  let expect: string | undefined;
+  let error: string | undefined;
   const answers: Answer[] = [];
   let ok = true;
   const fail = (message: string) => {
@@ -106,6 +108,8 @@ export function readShellMeta(
     else if (key === "user") user = value;
     else if (key === "cleanup") cleanup = true;
     else if (key === "ready") ready = value;
+    else if (key === "expect") expect = value;
+    else if (key === "error") error = value;
     else if (key === "answer") {
       const at = value.lastIndexOf("=>");
       const prompt = at < 0 ? "" : value.slice(0, at).trim();
@@ -132,8 +136,15 @@ export function readShellMeta(
       fail(
         'notest needs a reason: notest="why the test does not run this fence"',
       );
-    if (answers.length || user !== undefined || cleanup || ready !== undefined)
-      fail("notest excludes the fence; remove answer, ready, user and cleanup");
+    if (
+      answers.length ||
+      user !== undefined ||
+      cleanup ||
+      ready !== undefined ||
+      expect !== undefined ||
+      error !== undefined
+    )
+      fail("notest excludes the fence; remove the other test keys");
     return ok ? { kind: "skip", reason: notest, answers: [] } : null;
   }
   if (user !== undefined && !USER_NAME.test(user))
@@ -150,8 +161,22 @@ export function readShellMeta(
     fail('ready needs the text that the command prints when it is ready: ready="text"');
   if (ready !== undefined && cleanup)
     fail("a cleanup fence cannot keep running");
+  if (expect !== undefined && expect !== "error")
+    fail(`unknown expect value "${expect}" on a shell fence; use error`);
+  if (expect === "error" && !error)
+    fail('expect=error needs error="text that the output of the failed command contains"');
+  if (expect !== "error" && error !== undefined) fail("error needs expect=error");
+  if (expect === "error" && ready !== undefined)
+    fail("a fence that keeps running cannot expect an error");
   if (!ok) return null;
-  return { kind: "run", answers, user, cleanup: cleanup || undefined, ready };
+  return {
+    kind: expect === "error" ? "error" : "run",
+    error,
+    answers,
+    user,
+    cleanup: cleanup || undefined,
+    ready,
+  };
 }
 
 interface Attribute {
