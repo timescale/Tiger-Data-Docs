@@ -43,7 +43,7 @@ docker run --rm --user root --entrypoint sh -v <LOCAL_DATA_FOLDER>:/pgdata times
 ```
 </TestOnly>
 
-Then run the container:
+Then run the container. The {C.TIMESCALE_DB} HA image runs as a non-root user, so `--user "$(id -u):$(id -g)"` runs the container as your own user, which can write to your data folder:
 
 <TestOnly>
 The test runs on the Docker of this computer. It stops when this computer has a container named
@@ -62,13 +62,13 @@ docker rm -f timescaledb > /dev/null
 </TestOnly>
 
 ```bash
-docker run -d --name timescaledb -p 5432:5432  -v <LOCAL_DATA_FOLDER>:/pgdata -e PGDATA=/pgdata -e POSTGRES_PASSWORD=password timescale/timescaledb-ha:pg18
+docker run -d --name timescaledb -p 5432:5432 --user "$(id -u):$(id -g)" -v <LOCAL_DATA_FOLDER>:/pgdata -e PGDATA=/pgdata -e POSTGRES_PASSWORD=password timescale/timescaledb-ha:pg18
 ```
 
 <TestOnly>
 ```bash
-for i in $(seq 1 180); do docker exec timescaledb pg_isready -q -h 127.0.0.1 && break; sleep 1; done
-docker exec timescaledb pg_isready -q -h 127.0.0.1 || { docker logs --tail 20 timescaledb; false; }
+for i in $(seq 1 180); do docker exec timescaledb pg_isready -q -U postgres -h 127.0.0.1 && break; sleep 1; done
+docker exec timescaledb pg_isready -q -U postgres -h 127.0.0.1 || { docker logs --tail 20 timescaledb; false; }
 ```
 </TestOnly>
 
@@ -138,14 +138,14 @@ docker rm -f timescaledb > /dev/null
 </TestOnly>
 
 ```bash
-docker run -d --name timescaledb -p 127.0.0.1:5432:5432 \
+docker run -d --name timescaledb -p 127.0.0.1:5432:5432 --user "$(id -u):$(id -g)" \
 -v <LOCAL_DATA_FOLDER>:/pgdata -e PGDATA=/pgdata -e POSTGRES_PASSWORD=password timescale/timescaledb-ha:pg18
 ```
 
 <TestOnly>
 ```bash
-for i in $(seq 1 180); do docker exec timescaledb pg_isready -q -h 127.0.0.1 && break; sleep 1; done
-docker exec timescaledb pg_isready -q -h 127.0.0.1 || { docker logs --tail 20 timescaledb; false; }
+for i in $(seq 1 180); do docker exec timescaledb pg_isready -q -U postgres -h 127.0.0.1 && break; sleep 1; done
+docker exec timescaledb pg_isready -q -U postgres -h 127.0.0.1 || { docker logs --tail 20 timescaledb; false; }
 ```
 </TestOnly>
 
