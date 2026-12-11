@@ -75,6 +75,7 @@ Key overrides and components in `src/components/`:
 
 Markdown plugins are registered through `markdown.processor: unified({...})` in `astro.config.ts`, not the top-level `remarkPlugins` and `rehypePlugins` keys, which Astro 7 deprecates.
 
+- `src/plugins/remark-strip-test-only.ts`: removes `<TestOnly>` blocks (see [Testing a page's SQL](#testing-a-pages-sql)), so they do not render. It must stay a remark plugin: Expressive Code adds its styles to the first code block that it gets, and a hidden first block takes the styles of the page with it.
 - `src/plugins/remark-resolve-constants-in-headings.ts`: resolves `{C.CONSTANT}` syntax in headings.
 - `src/plugins/rehype-base-path.ts`: adds `BASE_PATH` to relative URLs.
 - `src/plugins/rehype-pagefind-weight.ts`: applies the per-page `products` frontmatter as a Pagefind search weight (cloud-only pages rank higher).
