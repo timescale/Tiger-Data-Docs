@@ -456,6 +456,11 @@ export async function recordBaseline(): Promise<string> {
 
 // Remove from a database each thing that is not in the baseline. The cloud target resets tsdb
 // before each page. reset.spec.ts runs the reset on the local target too.
+//
+// When a page hits the test timeout, its statement keeps running in the database and keeps its
+// locks. So the reset first stops the other client sessions of its role in the database. A role
+// can stop its own sessions without more privileges. Then the reset waits for a lock for no more
+// than 30 seconds, so a lock that stays fails the reset with an error and does not stop the run.
 export async function resetDatabase(
   database: string,
   baseline: Leftover[],
@@ -463,6 +468,7 @@ export async function resetDatabase(
   const order = ORDER.map((kind) => `'${kind}'`).join(", ");
   const sql = `
 SET client_min_messages = warning;
+SET lock_timeout = '30s';
 CREATE TEMP TABLE docs_baseline AS
   SELECT * FROM json_to_recordset($baseline$${JSON.stringify(baseline)}$baseline$)
   AS b(kind text, name text);
@@ -470,6 +476,9 @@ DO $reset$
 DECLARE
   r record;
 BEGIN
+  PERFORM pg_terminate_backend(pid, 10000) FROM pg_stat_activity
+  WHERE datname = current_database() AND usename = current_user
+    AND backend_type = 'client backend' AND pid <> pg_backend_pid();
   FOR r IN
     SELECT kind, name FROM (${LEFTOVERS}) AS l
     WHERE (kind, name) NOT IN (SELECT kind, name FROM docs_baseline)
