@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { makeRepo } from "./fixture.ts";
-import { bindPage, checkLabel, codeSpans } from "./labels.ts";
+import { bindPage, checkLabel, codeSpans, pageLinks } from "./labels.ts";
 
 const PAGE = [
   "---",
@@ -62,6 +62,30 @@ test("collects the code spans of the page and of the partials that it renders", 
       "Services",
     ].sort(),
   );
+});
+
+test("collects the links of the page, without the links of hidden blocks", () => {
+  const root = makeRepo({
+    "src/content/docs/page.mdx": [
+      'import Steps from "@partials/_steps.mdx";',
+      'import TestOnly from "@components/TestOnly.astro";',
+      "",
+      "In [Console](https://example.com/console), click [`Services`](https://example.com/services).",
+      "",
+      "<Steps />",
+      "",
+      "<TestOnly>",
+      "[Hidden](https://example.com/hidden)",
+      "</TestOnly>",
+      "",
+    ].join("\n"),
+    "src/partials/_steps.mdx": "| A | B |\n| - | - |\n| 1 | [file.zip](https://example.com/file.zip) |\n",
+  });
+  expect(pageLinks(join(root, "src/content/docs/page.mdx"), root)).toEqual([
+    { url: "https://example.com/console", text: "Console" },
+    { url: "https://example.com/services", text: "Services" },
+    { url: "https://example.com/file.zip", text: "file.zip" },
+  ]);
 });
 
 test("collects the backtick spans of a NumberedItem title, which renders them as code", () => {

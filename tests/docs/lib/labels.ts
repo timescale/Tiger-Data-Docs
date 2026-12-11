@@ -1,4 +1,5 @@
-// Bind a Console spec (tests/docs/console/) to the page that it covers.
+// Bind a Console spec (tests/docs/console/) to the page that it covers. windows.spec.ts uses the
+// same checks (lib/windows.ts).
 //
 // House style puts the name of each Console control in code font, so the code-font text of a page
 // is the list of controls that the page tells a reader to use. A spec gets each label that it uses
@@ -22,14 +23,26 @@ type JsxNode = Node & { attributes?: { name?: string; value?: unknown }[] };
 // A statement with each run of white space as one space: Console gets it on one line.
 const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
 
+// A link on a page: its target and its text.
+export interface Link {
+  url: string;
+  text: string;
+}
+
+// The text of a node and its children.
+const textOf = (node: Node): string =>
+  node.value ?? (node.children ?? []).map(textOf).join("");
+
 // The text in code font on the page and in the partials that it renders: the spans, and the code
-// fences on one line each. <TestOnly> and <TestPlan> render nothing, so their text does not count.
+// fences on one line each. Also the links. <TestOnly> and <TestPlan> render nothing, so their
+// text does not count.
 function collect(
   pageFile: string,
   root: string,
-): { spans: Set<string>; fences: Set<string> } {
+): { spans: Set<string>; fences: Set<string>; links: Link[] } {
   const spans = new Set<string>();
   const fences = new Set<string>();
+  const links: Link[] = [];
   const visit = (file: string, stack: string[]) => {
     let tree: Node;
     try {
@@ -50,6 +63,8 @@ function collect(
           fences.add(oneLine(node.value ?? ""));
           continue;
         }
+        if (node.type === "link")
+          links.push({ url: (node as Node & { url: string }).url, text: textOf(node) });
         if (
           node.type === "mdxJsxFlowElement" ||
           node.type === "mdxJsxTextElement"
@@ -82,7 +97,7 @@ function collect(
     walk(tree.children ?? []);
   };
   visit(pageFile, [pageFile]);
-  return { spans, fences };
+  return { spans, fences, links };
 }
 
 // Each text in code font on the page and in the partials that it renders. A code fence does not
@@ -91,11 +106,18 @@ export function codeSpans(pageFile: string, root: string): Set<string> {
   return collect(pageFile, root).spans;
 }
 
-// The label, when the page shows it in code font. Otherwise an error that names the page.
+// Each link on the page and in the partials that it renders, in page order.
+export function pageLinks(pageFile: string, root: string): Link[] {
+  return collect(pageFile, root).links;
+}
+
+// The label, when the page shows it in code font. Otherwise an error that names the page and the
+// spec that uses the label.
 export function checkLabel(
   spans: Set<string>,
   rel: string,
   label: string,
+  spec = "the Console spec",
 ): string {
   if (spans.has(label)) return label;
   const near = [...spans].filter(
@@ -103,7 +125,7 @@ export function checkLabel(
   );
   throw new Error(
     [
-      `${rel} does not show \`${label}\` in code font, but the Console spec uses it as a label.`,
+      `${rel} does not show \`${label}\` in code font, but ${spec} uses it as a label.`,
       ...near.map((span) => `The page shows \`${span}\`.`),
       "Change the spec or the page, so that they name the control the same way.",
     ].join(" "),
