@@ -2,11 +2,12 @@
 title: "Handle semi-structured data with JSON"
 description: "Use JSON or JSONB to store semi-structured data, such as user-defined fields, and learn how to index the JSONB structure and individual fields"
 products: [cloud, self_hosted]
+test: {}
 ---
 
 import * as C from "@constants";
 import { Callout } from "@stainless-api/docs/components";
-import TestPlan from "@components/TestPlan.astro";
+import TestOnly from "@components/TestOnly.astro";
 
 JSON and JSONB fit payloads where the shape changes per tenant or device. Keep identifiers and timestamps as typed columns, and tuck the long tail of optional fields into JSON so you can index what matters.
 
@@ -18,6 +19,12 @@ CREATE TABLE metrics (
   data JSONB
 );
 ```
+
+<TestOnly>
+```sql
+INSERT INTO metrics SELECT '2026-01-01 00:00:00+00'::timestamptz + i * INTERVAL '1 minute', i % 10, i % 5, CASE WHEN i % 2 = 0 THEN jsonb_build_object('cpu', i % 100, 'mem', i) ELSE jsonb_build_object('mem', i) END FROM generate_series(1, 2000) AS i;
+```
+</TestOnly>
 
 That example keeps `time`, `user_id`, and `device_id` as real columns because predicates and joins hit them far more often than rarely used JSON keys.
 
@@ -45,12 +52,31 @@ operator, like this:
 CREATE INDEX idxgin ON metrics USING GIN (data);
 ```
 
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM pg_indexes WHERE tablename = 'metrics' AND indexname = 'idxgin' AND indexdef LIKE '%USING gin (data)'
+```
+</TestOnly>
+
 For more information about GIN indexes, see the
 [{C.PG} documentation](https://www.postgresql.org/docs/current/datatype-json.html#JSON-INDEXING).
 
 This index only optimizes queries where the `WHERE` clause uses the `?`, `?&`,
 `?|`, or `@>` operator. For more information about these operators, see the
 [{C.PG} documentation](https://www.postgresql.org/docs/current/functions-json.html#FUNCTIONS-JSONB-OP-TABLE).
+
+<TestOnly>
+{/* plan_lines turns off sequential scans for one query, then returns the lines of its plan. */}
+
+```sql
+ANALYZE metrics;
+CREATE FUNCTION plan_lines(query TEXT) RETURNS SETOF TEXT LANGUAGE plpgsql AS $f$ BEGIN PERFORM set_config('enable_seqscan', 'off', true); RETURN QUERY EXECUTE 'EXPLAIN (COSTS OFF) ' || query; END $f$;
+```
+
+```sql expect=rows
+SELECT 1 FROM plan_lines($q$SELECT * FROM metrics WHERE data @> '{"mem": 7}'$q$) AS line WHERE line LIKE '%Index Scan%idxgin%'
+```
+</TestOnly>
 
 ## Index individual fields
 
@@ -69,6 +95,12 @@ CREATE INDEX idxcpu
   WHERE data ? 'cpu';
 ```
 
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM pg_indexes WHERE tablename = 'metrics' AND indexname = 'idxcpu' AND indexdef LIKE $q$%USING btree%::double precision%WHERE (data ? 'cpu'::text)$q$
+```
+</TestOnly>
+
 In this example, the expression being indexed is the `cpu` field inside the
 `data` JSONB object, cast to a double. The cast reduces the size of the index by
 storing the much smaller double, instead of a string. The `WHERE` clause ensures
@@ -77,26 +109,21 @@ because the `data ? 'cpu'` returns `true`. This also serves to reduce the size
 of the index by not including rows without a `cpu` field. Note that in order for
 a query to use the index, it must have `data ? 'cpu'` in the WHERE clause.
 
+<TestOnly>
+```sql
+ANALYZE metrics;
+```
+
+```sql expect=rows
+SELECT 1 FROM plan_lines($q$SELECT * FROM metrics WHERE data ? 'cpu' AND (data->>'cpu')::double precision > 90$q$) AS line WHERE line LIKE '%Index Scan%idxcpu%'
+```
+
+```sql expect=no-rows
+SELECT 1 FROM plan_lines($q$SELECT * FROM metrics WHERE (data->>'cpu')::double precision > 90$q$) AS line WHERE line LIKE '%idxcpu%'
+```
+</TestOnly>
+
 This expression can also be used with a multi-column index, for example, by
 adding `time DESC` as a leading column. Note, however, that to enable index-only
 scans, you need `data` as a column, not the full expression
 `((data->>'cpu')::double precision)`.
-
-<TestPlan>
-target: cloud, self-hosted
-
-1. fork the service
-2. [cloud] select the service
-3. [self-hosted] run SQL: `CREATE EXTENSION IF NOT EXISTS timescaledb;`
-4. run SQL: `CREATE TABLE metrics (time TIMESTAMPTZ, user_id INT, device_id INT, data JSONB);`
-5. run SQL: `INSERT INTO metrics SELECT '2026-01-01 00:00:00+00'::timestamptz + i * INTERVAL '1 minute', i % 10, i % 5, CASE WHEN i % 2 = 0 THEN jsonb_build_object('cpu', i % 100, 'mem', i) ELSE jsonb_build_object('mem', i) END FROM generate_series(1, 2000) AS i;`
-6. run SQL: `CREATE INDEX idxgin ON metrics USING GIN (data);`
-7. expect rows: `SELECT 1 FROM pg_indexes WHERE tablename = 'metrics' AND indexname = 'idxgin' AND indexdef LIKE '%USING gin (data)'`
-8. run SQL: `CREATE INDEX idxcpu ON metrics(((data->>'cpu')::double precision)) WHERE data ? 'cpu';`
-9. expect rows: `SELECT 1 FROM pg_indexes WHERE tablename = 'metrics' AND indexname = 'idxcpu' AND indexdef LIKE $q$%USING btree%::double precision%WHERE (data ? 'cpu'::text)$q$`
-10. run SQL: `ANALYZE metrics;`
-11. run SQL: `CREATE FUNCTION plan_lines(query TEXT) RETURNS SETOF TEXT LANGUAGE plpgsql AS $f$ BEGIN PERFORM set_config('enable_seqscan', 'off', true); RETURN QUERY EXECUTE 'EXPLAIN (COSTS OFF) ' || query; END $f$;`
-12. expect rows: `SELECT 1 FROM plan_lines($q$SELECT * FROM metrics WHERE data ? 'cpu' AND (data->>'cpu')::double precision > 90$q$) AS line WHERE line LIKE '%Index Scan%idxcpu%'`
-13. expect no rows: `SELECT 1 FROM plan_lines($q$SELECT * FROM metrics WHERE (data->>'cpu')::double precision > 90$q$) AS line WHERE line LIKE '%idxcpu%'`
-14. expect rows: `SELECT 1 FROM plan_lines($q$SELECT * FROM metrics WHERE data @> '{"mem": 7}'$q$) AS line WHERE line LIKE '%Index Scan%idxgin%'`
-</TestPlan>
