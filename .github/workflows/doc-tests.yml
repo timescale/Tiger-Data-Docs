@@ -50,10 +50,18 @@ jobs:
     # Without an image and a target, the name is the same as before the inputs existed.
     name: SQL, ${{ inputs.target == 'cloud' && 'Tiger Cloud' || 'local TimescaleDB' }} (${{ inputs.image && format('{0}, {1}', matrix.shard, inputs.image) || matrix.shard }})
     runs-on: runs-on/fleet=linux-2cpu/env=ue1
-    # An empty name means no environment.
-    environment: ${{ inputs.target == 'cloud' && 'doc-tests-cloud' || '' }}
-    # The setup waits up to 15 minutes for a new service. It usually takes one.
-    timeout-minutes: ${{ inputs.target == 'cloud' && 30 || 20 }}
+    # An empty name means no environment. The job uses the environment only
+    # for its secrets. Without `deployment: false`, it creates a deployment
+    # for the commit, and the events of that deployment start the link-check
+    # and affected-pages runs, which replace or cancel the checks of the real
+    # preview.
+    environment:
+      name: ${{ inputs.target == 'cloud' && 'doc-tests-cloud' || '' }}
+      deployment: false
+    # Above the globalTimeout of tests/docs/playwright.config.ts (15 minutes
+    # local, 45 minutes cloud), so a run that hangs still writes its report
+    # and fails, and is not cancelled. A cloud run usually takes five minutes.
+    timeout-minutes: ${{ inputs.target == 'cloud' && 55 || 20 }}
     strategy:
       fail-fast: false
       matrix:
@@ -93,11 +101,10 @@ jobs:
           TIGER_SECRET_KEY: ${{ secrets.TIGER_SECRET_KEY }}
           DOCTEST_PROJECT_ID: ${{ vars.DOCTEST_PROJECT_ID }}
         run: |
-          # The setup sets this password on the service. The masks hide it,
-          # and the ID of the project that the host name holds, in the log
-          # from here on.
+          # The setup sets this password on the service. The mask hides it in
+          # the log from here on. DOCTEST_PROJECT_ID is a configuration
+          # variable, not a secret: the log shows it in the env of this step.
           if [ "$DOCS_TEST_TARGET" = cloud ]; then
-            echo "::add-mask::$DOCTEST_PROJECT_ID"
             DOCS_TEST_CLOUD_PASSWORD="$(openssl rand -hex 24)"
             echo "::add-mask::$DOCS_TEST_CLOUD_PASSWORD"
             export DOCS_TEST_CLOUD_PASSWORD
