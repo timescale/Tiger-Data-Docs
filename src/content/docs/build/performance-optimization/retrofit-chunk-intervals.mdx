@@ -372,11 +372,12 @@ CROSS JOIN
   -- Generate sensor IDs from 1 to 100
   generate_series(1, 100) AS s(sensor_id);
 
--- Convert every chunk older than one day to the columnstore
+-- Convert every chunk older than one day to the columnstore, one transaction for each chunk
 DO $$ DECLARE chunk regclass;
 BEGIN
   FOR chunk IN SELECT show_chunks('temperature_readings', older_than => INTERVAL '1 day') LOOP
     CALL convert_to_columnstore(chunk);
+    COMMIT;
   END LOOP;
 END $$;
 ```
