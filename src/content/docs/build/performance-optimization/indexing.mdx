@@ -13,12 +13,13 @@ learnMore:
       href: https://www.tigerdata.com/blog/knowing-when-composite-index-earns-write-cost
     - label: "Video: speed up PostgreSQL queries by 7x with smarter indexing"
       href: https://www.youtube.com/watch?v=LhiFHRBKiyM
+test: {}
 ---
 
 import * as C from "@constants";
 import { Callout } from "@stainless-api/docs/components";
 import CreateHypertablePolicyNote from "../../../../partials/_create-hypertable-columnstore-policy-note.mdx";
-import TestPlan from "@components/TestPlan.astro";
+import TestOnly from "@components/TestOnly.astro";
 
 Indexes shrink scan work for point lookups and selective filters. {C.TIMESCALE_DB} uses two complementary mechanisms:
 
@@ -50,7 +51,7 @@ Consider a simple example with temperatures collected from two locations named
 
 An index on `(location, time DESC)` is organized like this:
 
-```sql
+```sql notest="a picture of the index order, not a statement"
 garage-0940
 garage-0930
 garage-0920
@@ -62,7 +63,7 @@ office-0910
 
 An index on `(time DESC, location)` is organized like this:
 
-```sql
+```sql notest="a picture of the index order, not a statement"
 0940-garage
 0930-garage
 0930-office
@@ -99,6 +100,12 @@ CREATE TABLE devices (
 When you create this table, an index is automatically generated on the time
 column, making it faster to query your data based on time.
 
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM pg_indexes WHERE tablename = 'devices' AND indexdef LIKE '%("time" DESC)'
+```
+</TestOnly>
+
 If you want to query your data on something other than time, you can create
 different indexes. For example, you might want to query data from the last month
 for just a given `device_id`. Or you could query all data for a single
@@ -115,10 +122,16 @@ by `time`. To create this index, use this command:
 CREATE INDEX ON devices (store_id, device_id, time DESC);
 ```
 
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM pg_indexes WHERE tablename = 'devices' AND indexdef LIKE '%(store_id, device_id, "time" DESC)'
+```
+</TestOnly>
+
 When you have this composite index on your hypertable, you can run a range of
 different queries. Here are some examples:
 
-```sql
+```sql notest="an example query shape: x, M and 10 stand for values"
 SELECT * FROM devices WHERE store_id = x
 ```
 
@@ -126,7 +139,7 @@ This queries the portion of the list with a specific `store_id`. The index is
 effective for this query, but could be a bit bloated; an index on just
 `store_id` would probably be more efficient.
 
-```sql
+```sql notest="an example query shape: x, M and 10 stand for values"
 SELECT * FROM devices WHERE store_id = x AND time > 10
 ```
 
@@ -136,7 +149,7 @@ the list. This is because the part of the list that contains data for
 different device. In this case, consider building an index on `(store_id, time)`
 instead.
 
-```sql
+```sql notest="an example query shape: x, M and 10 stand for values"
 SELECT * FROM devices WHERE device_id = M AND time > 10
 ```
 
@@ -144,7 +157,7 @@ The index in the example is useless for this query, because the data for
 `device M` is located in a completely different section of the list for each
 `store_id`.
 
-```sql
+```sql notest="an example query shape: x, M and 10 stand for values"
 SELECT * FROM devices WHERE store_id = M AND device_id = M AND time > 10
 ```
 
@@ -156,9 +169,21 @@ specific portion.
 You can create an index using the `CREATE INDEX` command. For example, to create
 an index that sorts first by `location`, then by `time`, in descending order:
 
+<TestOnly>
+```sql
+CREATE TABLE conditions (time TIMESTAMPTZ NOT NULL, location TEXT, device TEXT, humidity FLOAT) WITH (tsdb.hypertable, tsdb.partition_column = 'time', tsdb.chunk_interval = '1 day');
+```
+</TestOnly>
+
 ```sql
 CREATE INDEX ON conditions (location, time DESC);
 ```
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM pg_indexes WHERE tablename = 'conditions' AND indexdef LIKE '%(location, "time" DESC)'
+```
+</TestOnly>
 
 <Callout variant="tip">
 
@@ -171,9 +196,25 @@ If you do not want to lock the entire {C.HYPERTABLE} for the duration of the bui
 which creates the index in a separate transaction per {C.CHUNK}. Other operations on the
 {C.HYPERTABLE} can run concurrently between {C.CHUNK} transactions.
 
+<TestOnly>
+```sql
+CREATE INDEX ON conditions (device) WITH (timescaledb.transaction_per_chunk);
+```
+
+```sql expect=rows
+SELECT 1 FROM pg_indexes WHERE tablename = 'conditions' AND indexdef LIKE '%(device)'
+```
+</TestOnly>
+
 ### Default indexes
 
 When you create a {C.HYPERTABLE} with [`CREATE TABLE`](/reference/timescaledb/hypertables/create_table), {C.TIMESCALE_DB} creates a time index automatically. If you want to create the time index manually, run:
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM pg_indexes WHERE tablename = 'conditions' AND indexname = 'conditions_time_idx' AND indexdef LIKE '%("time" DESC)'
+```
+</TestOnly>
 
 ```sql
 CREATE INDEX ON conditions (time DESC);
@@ -186,6 +227,12 @@ CREATE INDEX ON conditions (location, time DESC);
 ```
 
 To opt out of default index creation, set `tsdb.create_default_indexes` to `false` when you create the {C.HYPERTABLE}:
+
+<TestOnly>
+```sql
+DROP TABLE conditions;
+```
+</TestOnly>
 
 ```sql
 CREATE TABLE conditions (
@@ -200,7 +247,19 @@ CREATE TABLE conditions (
 );
 ```
 
+<TestOnly>
+```sql expect=no-rows
+SELECT 1 FROM pg_indexes WHERE tablename = 'conditions'
+```
+</TestOnly>
+
 <CreateHypertablePolicyNote />
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM timescaledb_information.jobs j WHERE j.proc_name = 'policy_compression' AND j.hypertable_name = 'conditions' AND (j.config->>'compress_after')::interval = (SELECT time_interval FROM timescaledb_information.dimensions WHERE hypertable_name = 'conditions' AND column_name = 'time')
+```
+</TestOnly>
 
 ### Best practices
 
@@ -214,7 +273,23 @@ CREATE INDEX ON conditions (time DESC, humidity)
   WHERE humidity IS NOT NULL;
 ```
 
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM pg_indexes WHERE tablename = 'conditions' AND indexdef LIKE '%("time" DESC, humidity) WHERE (humidity IS NOT NULL)'
+```
+</TestOnly>
+
 Time-series data uses `UNIQUE` indexes more rarely than relational data. When you do need one, the index must include the partitioning column. For example, on a {C.HYPERTABLE} partitioned only on `time`, a `UNIQUE` index on `(time, location)` is valid; a `UNIQUE` index on `(location)` alone is not.
+
+<TestOnly>
+```sql
+CREATE UNIQUE INDEX ON conditions (time, location);
+```
+
+```sql expect=error error="used in partitioning"
+CREATE UNIQUE INDEX conditions_location_key ON conditions (location);
+```
+</TestOnly>
 
 ## Sparse indexes on the {C.COLUMNSTORE}
 
@@ -260,6 +335,12 @@ CREATE TABLE metrics (
 );
 ```
 
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM timescaledb_information.hypertable_columnstore_settings WHERE hypertable = 'metrics'::regclass AND index @> '[{"type": "bloom", "column": "device_id"}, {"type": "minmax", "column": "cpu"}, {"type": "firstlast", "column": "time"}]'
+```
+</TestOnly>
+
 ### Restrictions
 
 - **Bloom on `tsdb.segmentby` columns**: not allowed, single-column or composite. A bloom whose column list includes any segmentby column is rejected.
@@ -267,6 +348,40 @@ CREATE TABLE metrics (
 - **Minmax on `tsdb.segmentby` columns**: not allowed.
 - **Minmax on a `tsdb.orderby` column**: accepted, but on 2.28.0 and later it replaces the orderby column's automatic `firstlast` index with a legacy `minmax` one. Leave it unset unless you specifically need `minmax` there.
 - **One single-column sparse index per column**: you cannot have two indexes on the same single column (`bloom(cpu), minmax(cpu)` is rejected). Composite indexes are not affected by this rule (`bloom(device_id, host), bloom(device_id)` is valid).
+
+<TestOnly>
+```sql expect=error error='segmentby column "region"'
+ALTER TABLE metrics SET (tsdb.sparse_index = 'bloom(region)');
+```
+
+```sql expect=error error="cannot have a bloom sparse index"
+ALTER TABLE metrics SET (tsdb.sparse_index = 'bloom(time)');
+```
+
+```sql expect=error error='segmentby column "region"'
+ALTER TABLE metrics SET (tsdb.sparse_index = 'minmax(region)');
+```
+
+```sql expect=error error='duplicate column name "cpu"'
+ALTER TABLE metrics SET (timescaledb.sparse_index = 'bloom(cpu), minmax(cpu)');
+```
+
+```sql
+ALTER TABLE metrics SET (tsdb.sparse_index = 'minmax(time)');
+```
+
+```sql expect=no-rows
+SELECT 1 FROM timescaledb_information.hypertable_columnstore_settings WHERE hypertable = 'metrics'::regclass AND index @> '[{"type": "firstlast"}]'
+```
+
+```sql
+ALTER TABLE metrics SET (timescaledb.sparse_index = 'bloom(device_id, host), bloom(device_id)');
+```
+
+```sql expect=rows
+SELECT 1 FROM timescaledb_information.hypertable_columnstore_settings WHERE hypertable = 'metrics'::regclass AND index @> '[{"type": "bloom", "column": ["device_id", "host"]}, {"type": "bloom", "column": "device_id"}, {"type": "firstlast", "column": "time"}]'
+```
+</TestOnly>
 
 ### Composite bloom filters
 
@@ -279,6 +394,16 @@ ALTER TABLE metrics SET (
   timescaledb.sparse_index = 'bloom(device_id, host)'
 );
 ```
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM timescaledb_information.hypertable_columnstore_settings WHERE hypertable = 'metrics'::regclass AND index @> '[{"type": "bloom", "column": ["device_id", "host"]}]'
+```
+
+```sql expect=no-rows
+SELECT 1 FROM timescaledb_information.hypertable_columnstore_settings WHERE hypertable = 'metrics'::regclass AND index @> '[{"type": "bloom", "column": "device_id"}]'
+```
+</TestOnly>
 
 You can mix single-column and composite bloom indexes on the same {C.HYPERTABLE}. When multiple bloom indexes apply to a query, the planner picks the most-selective one.
 
@@ -298,58 +423,39 @@ For `SELECT`, pruning shows on the scan of the compressed {C.CHUNK} under the `C
 
 Use these to confirm bloom and minmax indexes are doing useful work for your workload. If a selective `UPDATE` or `DELETE` prints no `Compressed batches filtered`, or a selective `SELECT` removes no rows on the compressed {C.CHUNK} scan, your sparse indexes are not on the right columns.
 
-<TestPlan>
-target: cloud, self-hosted
+<TestOnly>
+```sql
+INSERT INTO metrics SELECT '2026-01-01 00:00:00+00'::timestamptz + i * INTERVAL '1 minute', i % 50, 'eu', 'host-' || (i % 7), i % 100 FROM generate_series(1, 20000) AS i;
+DO $$ DECLARE chunk regclass; BEGIN FOR chunk IN SELECT show_chunks('metrics') LOOP CALL convert_to_columnstore(chunk); END LOOP; END $$;
+```
 
-1. fork the service
-2. [cloud] select the service
-3. [self-hosted] run SQL: `CREATE EXTENSION IF NOT EXISTS timescaledb;`
-4. run SQL: `CREATE TABLE devices (time timestamptz, device_id int, device_type int, store_id int, value float) WITH (tsdb.hypertable);`
-5. expect rows: `SELECT 1 FROM pg_indexes WHERE tablename = 'devices' AND indexdef LIKE '%("time" DESC)'`
-6. run SQL: `CREATE INDEX ON devices (store_id, device_id, time DESC);`
-7. expect rows: `SELECT 1 FROM pg_indexes WHERE tablename = 'devices' AND indexdef LIKE '%(store_id, device_id, "time" DESC)'`
-8. run SQL: `CREATE TABLE conditions (time TIMESTAMPTZ NOT NULL, location TEXT, device TEXT, humidity FLOAT) WITH (tsdb.hypertable, tsdb.partition_column = 'time', tsdb.chunk_interval = '1 day');`
-9. expect rows: `SELECT 1 FROM pg_indexes WHERE tablename = 'conditions' AND indexname = 'conditions_time_idx' AND indexdef LIKE '%("time" DESC)'`
-10. run SQL: `CREATE INDEX ON conditions (location, time DESC);`
-11. expect rows: `SELECT 1 FROM pg_indexes WHERE tablename = 'conditions' AND indexdef LIKE '%(location, "time" DESC)'`
-12. run SQL: `CREATE INDEX ON conditions (device) WITH (timescaledb.transaction_per_chunk);`
-13. expect rows: `SELECT 1 FROM pg_indexes WHERE tablename = 'conditions' AND indexdef LIKE '%(device)'`
-14. run SQL: `CREATE INDEX ON conditions (time DESC);`
-15. run SQL: `CREATE INDEX ON conditions (location, time DESC);`
-16. run SQL: `DROP TABLE conditions;`
-17. run SQL: `CREATE TABLE conditions (time TIMESTAMPTZ NOT NULL, location TEXT NOT NULL, device TEXT NOT NULL, temperature DOUBLE PRECISION NULL, humidity DOUBLE PRECISION NULL) WITH (tsdb.hypertable, tsdb.create_default_indexes=false);`
-18. expect no rows: `SELECT 1 FROM pg_indexes WHERE tablename = 'conditions'`
-19. expect rows: `SELECT 1 FROM timescaledb_information.jobs j WHERE j.proc_name = 'policy_compression' AND j.hypertable_name = 'conditions' AND (j.config->>'compress_after')::interval = (SELECT time_interval FROM timescaledb_information.dimensions WHERE hypertable_name = 'conditions' AND column_name = 'time')`
-20. run SQL: `CREATE INDEX ON conditions (time DESC, humidity) WHERE humidity IS NOT NULL;`
-21. expect rows: `SELECT 1 FROM pg_indexes WHERE tablename = 'conditions' AND indexdef LIKE '%("time" DESC, humidity) WHERE (humidity IS NOT NULL)'`
-22. run SQL: `CREATE UNIQUE INDEX ON conditions (time, location);`
-23. expect error containing `used in partitioning`: `CREATE UNIQUE INDEX conditions_location_key ON conditions (location)`
-24. run SQL: `CREATE TABLE metrics (time TIMESTAMPTZ NOT NULL, device_id INT NOT NULL, region TEXT, host TEXT, cpu DOUBLE PRECISION, PRIMARY KEY (time, device_id)) WITH (tsdb.hypertable, tsdb.orderby = 'time DESC', tsdb.segmentby = 'region', tsdb.sparse_index = 'bloom(device_id), minmax(cpu)');`
-25. expect rows: `SELECT 1 FROM timescaledb_information.hypertable_columnstore_settings WHERE hypertable = 'metrics'::regclass AND index @> '[{"type": "bloom", "column": "device_id"}, {"type": "minmax", "column": "cpu"}, {"type": "firstlast", "column": "time"}]'`
-26. expect error containing `segmentby column "region"`: `ALTER TABLE metrics SET (tsdb.sparse_index = 'bloom(region)')`
-27. expect error containing `cannot have a bloom sparse index`: `ALTER TABLE metrics SET (tsdb.sparse_index = 'bloom(time)')`
-28. expect error containing `segmentby column "region"`: `ALTER TABLE metrics SET (tsdb.sparse_index = 'minmax(region)')`
-29. expect error containing `duplicate column name "cpu"`: `ALTER TABLE metrics SET (timescaledb.sparse_index = 'bloom(cpu), minmax(cpu)')`
-30. run SQL: `ALTER TABLE metrics SET (tsdb.sparse_index = 'minmax(time)');`
-31. expect no rows: `SELECT 1 FROM timescaledb_information.hypertable_columnstore_settings WHERE hypertable = 'metrics'::regclass AND index @> '[{"type": "firstlast"}]'`
-32. run SQL: `ALTER TABLE metrics SET (timescaledb.sparse_index = 'bloom(device_id, host), bloom(device_id)');`
-33. expect rows: `SELECT 1 FROM timescaledb_information.hypertable_columnstore_settings WHERE hypertable = 'metrics'::regclass AND index @> '[{"type": "bloom", "column": ["device_id", "host"]}, {"type": "bloom", "column": "device_id"}, {"type": "firstlast", "column": "time"}]'`
-34. run SQL: `ALTER TABLE metrics SET (timescaledb.sparse_index = 'bloom(device_id, host)');`
-35. expect rows: `SELECT 1 FROM timescaledb_information.hypertable_columnstore_settings WHERE hypertable = 'metrics'::regclass AND index @> '[{"type": "bloom", "column": ["device_id", "host"]}]'`
-36. expect no rows: `SELECT 1 FROM timescaledb_information.hypertable_columnstore_settings WHERE hypertable = 'metrics'::regclass AND index @> '[{"type": "bloom", "column": "device_id"}]'`
-37. run SQL: `INSERT INTO metrics SELECT '2026-01-01 00:00:00+00'::timestamptz + i * INTERVAL '1 minute', i % 50, 'eu', 'host-' || (i % 7), i % 100 FROM generate_series(1, 20000) AS i;`
-38. run SQL: `DO $$ DECLARE chunk regclass; BEGIN FOR chunk IN SELECT show_chunks('metrics') LOOP CALL convert_to_columnstore(chunk); END LOOP; END $$;`
-39. expect no rows: `SELECT 1 FROM timescaledb_information.chunks WHERE hypertable_name = 'metrics' AND NOT is_compressed`
-40. run SQL: `EXPLAIN ANALYZE UPDATE metrics SET cpu = 0 WHERE device_id = 7777 AND host = 'nope';`
-41. run SQL: `EXPLAIN (ANALYZE, VERBOSE) SELECT * FROM metrics WHERE host = 'nope';`
-42. run SQL: `CREATE FUNCTION plan_lines(query TEXT) RETURNS SETOF TEXT LANGUAGE plpgsql AS $f$ BEGIN RETURN QUERY EXECUTE 'EXPLAIN (ANALYZE, VERBOSE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF) ' || query; END $f$;`
-43. expect rows: `SELECT 1 FROM plan_lines($q$UPDATE metrics SET cpu = 0 WHERE device_id = 7777 AND host = 'nope'$q$) AS line WHERE line LIKE '%Compressed batches filtered: %' AND line NOT LIKE '%: 0'`
-44. expect rows: `SELECT 1 FROM plan_lines($q$UPDATE metrics SET cpu = 0 WHERE device_id = 7777 AND host = 'nope'$q$) AS line WHERE line LIKE '%Batches pruned by bloom: %' AND line NOT LIKE '%: 0'`
-45. expect rows: `SELECT 1 FROM plan_lines($q$SELECT * FROM metrics WHERE device_id = 7777 AND host = 'nope'$q$) AS line WHERE line LIKE '%Filter: %_ts_meta_v2_bloomh_%'`
-46. expect rows: `SELECT 1 FROM plan_lines($q$SELECT * FROM metrics WHERE device_id = 7777 AND host = 'nope'$q$) AS line WHERE line LIKE '%Rows Removed by Filter: %' AND line NOT LIKE '%: 0'`
-47. expect rows: `SELECT 1 FROM plan_lines($q$SELECT * FROM metrics WHERE host = 'nope'$q$) AS line WHERE line LIKE '%Batches Removed by Filter: %' AND line NOT LIKE '%: 0'`
+```sql expect=no-rows
+SELECT 1 FROM timescaledb_information.chunks WHERE hypertable_name = 'metrics' AND NOT is_compressed
+```
 
-Not scripted:
-- Choose effective index columns: the two blocks picture how an index is ordered; they are not statements.
-- Composite indexes: the four example queries use placeholder values (`x`, `M`, `10`).
-</TestPlan>
+```sql
+EXPLAIN ANALYZE UPDATE metrics SET cpu = 0 WHERE device_id = 7777 AND host = 'nope';
+EXPLAIN (ANALYZE, VERBOSE) SELECT * FROM metrics WHERE host = 'nope';
+CREATE FUNCTION plan_lines(query TEXT) RETURNS SETOF TEXT LANGUAGE plpgsql AS $f$ BEGIN RETURN QUERY EXECUTE 'EXPLAIN (ANALYZE, VERBOSE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF) ' || query; END $f$;
+```
+
+```sql expect=rows
+SELECT 1 FROM plan_lines($q$UPDATE metrics SET cpu = 0 WHERE device_id = 7777 AND host = 'nope'$q$) AS line WHERE line LIKE '%Compressed batches filtered: %' AND line NOT LIKE '%: 0'
+```
+
+```sql expect=rows
+SELECT 1 FROM plan_lines($q$UPDATE metrics SET cpu = 0 WHERE device_id = 7777 AND host = 'nope'$q$) AS line WHERE line LIKE '%Batches pruned by bloom: %' AND line NOT LIKE '%: 0'
+```
+
+```sql expect=rows
+SELECT 1 FROM plan_lines($q$SELECT * FROM metrics WHERE device_id = 7777 AND host = 'nope'$q$) AS line WHERE line LIKE '%Filter: %_ts_meta_v2_bloomh_%'
+```
+
+```sql expect=rows
+SELECT 1 FROM plan_lines($q$SELECT * FROM metrics WHERE device_id = 7777 AND host = 'nope'$q$) AS line WHERE line LIKE '%Rows Removed by Filter: %' AND line NOT LIKE '%: 0'
+```
+
+```sql expect=rows
+SELECT 1 FROM plan_lines($q$SELECT * FROM metrics WHERE host = 'nope'$q$) AS line WHERE line LIKE '%Batches Removed by Filter: %' AND line NOT LIKE '%: 0'
+```
+</TestOnly>
