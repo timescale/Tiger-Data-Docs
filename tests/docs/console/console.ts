@@ -22,7 +22,7 @@ export const test = base.extend<{ service: TestService }>({
   // The service of the run. readService() refuses a name that does not start with docs-ci-.
   service: async ({}, use) => use(readService()),
 
-  page: async ({ page }, use) => {
+  page: async ({ page }, use, testInfo) => {
     const refused: string[] = [];
     // The specs change no state of the project: refuse each Console call that writes (guard.ts).
     await page.route(`${CONSOLE_URL}/api/**`, (route) => {
@@ -39,6 +39,11 @@ export const test = base.extend<{ service: TestService }>({
         banner.getByRole("button", { name: "Close this dialog" }).click(),
     );
     await use(page);
+    // When a locator finds no element, Playwright adds a snapshot of the whole page to the error,
+    // with all its text, and writes it to error-context.md. No option turns this off, so remove the
+    // snapshot here, after the test records the error and before Playwright writes the file.
+    for (const error of testInfo.errors)
+      delete (error as { errorContext?: string }).errorContext;
     expect(
       refused,
       "Console calls that change state, refused by the run",
