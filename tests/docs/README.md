@@ -45,24 +45,32 @@ DOCS_TEST_TARGET=cloud TIGER_PUBLIC_KEY=<PUBLIC_KEY> TIGER_SECRET_KEY=<SECRET_KE
   `DOCS_TEST_CLOUD_PASSWORD`, or a random one. The teardown deletes the service.
 - The project can hold other services. `lib/cloud.ts` deletes a service only when its name starts
   with `docs-ci-`, and the run deletes only the service that it created.
+- After a network error, HTTP 429 or HTTP 5xx, the setup and the teardown send the API request
+  again, for up to two minutes, or until the service is ready. They send the create only once,
+  because a second create can make a second service.
 - The admin role of a service cannot create a database ("tsdb_admin: database ... is not an
   allowed database name"), so the pages take turns in `tsdb`, one at a time. The setup records what
   `tsdb` holds. Before each page, a reset removes everything that is not in that record: jobs,
   continuous aggregates, schemas, extensions, the objects in `public`, and database settings.
   Roles stay, as they do in the container, so give each role on a page a name of its own.
+  The reset first stops the other sessions of the admin role in `tsdb`: a page that hits the time
+  limit can leave a statement running there, with its locks. `reset.spec.ts` tests the reset. The
+  local target runs it too, in a new database.
 - A schema for each page does not work: pages grant on `public` by name, and two pages create the
   same extension.
 - The admin role is not a superuser. A hidden fixture must work without one: for example, it
   cannot create an event trigger.
 - A run takes about four minutes, one of them to create the service.
-- The output of psql shows `<host>` for the host name of the service, because the host name holds
-  the ID of the project.
+- The output of psql shows `<host>` for the host name of the service, which changes in each run.
+- `DOCTEST_PROJECT_ID` is not a secret. In CI it is a configuration variable of the environment,
+  and the public log of the job shows it.
 - The target runs each opted-in page whose `products` include `cloud`, and skips the others.
 
 Each weekday, the nightly workflow also runs the cloud target, with the keys of the GitHub
 environment `doc-tests-cloud`. A cancelled run cannot delete its service, so the workflow then runs
 `cloud-cleanup.ts`, which deletes the `docs-ci-` services that are older than three hours and lists
-the `docs-ci-` services that are left. To run only the cloud tests by hand, start the workflow with
+the `docs-ci-` services that are left. When it cannot delete a service, it tries the others, lists
+the service with the error, and fails. To run only the cloud tests by hand, start the workflow with
 `target` set to `cloud`:
 
 ```bash
@@ -141,6 +149,9 @@ SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_name = 'readi
 | `expect=rows`               | the last statement returns one row or more             |
 | `expect=no-rows`            | the last statement returns no rows                     |
 | `expect=error error="text"` | the fence fails, and the error message contains `text` |
+
+The error message is the text after `ERROR:` in the output of psql. The `DETAIL`, `HINT` and
+`CONTEXT` lines, the notices, and the `LINE` echo of the statement are not part of it.
 
 `expect` can also go on a visible fence, for example on an example that the page says fails. An
 unknown `expect` value or an unknown meta key fails the test before any SQL runs. The meta that

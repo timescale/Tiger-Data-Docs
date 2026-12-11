@@ -72,7 +72,10 @@ jobs:
     needs: doc-tests-cloud
     if: ${{ always() && inputs.target != 'local' }}
     runs-on: runs-on/fleet=linux-2cpu/env=ue1
-    environment: doc-tests-cloud
+    # Only for the secrets: no deployment, as in doc-tests.yml.
+    environment:
+      name: doc-tests-cloud
+      deployment: false
     timeout-minutes: 5
     steps:
       - uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2.7.1
@@ -91,10 +94,8 @@ jobs:
           TIGER_PUBLIC_KEY: ${{ secrets.TIGER_PUBLIC_KEY }}
           TIGER_SECRET_KEY: ${{ secrets.TIGER_SECRET_KEY }}
           DOCTEST_PROJECT_ID: ${{ vars.DOCTEST_PROJECT_ID }}
-        # The logs are public. The ID of the project stays out of them.
-        run: |
-          echo "::add-mask::$DOCTEST_PROJECT_ID"
-          node tests/docs/cloud-cleanup.ts
+        # DOCTEST_PROJECT_ID is a configuration variable, not a secret.
+        run: node tests/docs/cloud-cleanup.ts
 
   # Only a scheduled run changes the tracking issue. A manual run is skipped.
   tracking-issue:
