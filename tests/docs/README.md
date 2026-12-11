@@ -405,7 +405,9 @@ test("the project settings have the control that creates client credentials", as
   `test.use({ allowedMutations: ["ToggleService"] })`. The guard lets such a mutation through only
   when its variables name the run's service or one of its read replica sets, when each value of a
   key such as `serviceId` is one of them, and when a new service that it names starts with
-  `docs-ci-`. A spec learns the name of a mutation from the refusal.
+  `docs-ci-`. A spec learns the name of a mutation from the refusal. A mutation that the spec also
+  names in `replicaSetOnlyMutations` passes for a read replica set of the run's service only, never
+  for the service itself: the read scaling spec may delete its replica set, not its service.
 - A spec that changes its service puts it back: it ends with the service as it found it and
   running SQL, and a `test.afterEach` puts the service back when the test fails half way, so that
   the next spec of the project starts from a plain service.

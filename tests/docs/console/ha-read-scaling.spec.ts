@@ -42,6 +42,8 @@ test.use({
     "ResizeInstance",
     "DeleteService",
   ],
+  // The spec deletes its read replica set. It may never delete the run's service itself.
+  replicaSetOnlyMutations: ["DeleteService"],
 });
 
 const api = () => cloudClient(readCredentials());
