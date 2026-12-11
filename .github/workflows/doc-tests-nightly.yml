@@ -1,0 +1,91 @@
+name: Doc tests (nightly)
+
+# Runs the doc tests of doc-tests.yml against several TimescaleDB images, so a
+# new PostgreSQL or TimescaleDB release that breaks a documented statement
+# shows up within a day, not on the next pull request. A scheduled run that
+# fails opens a tracking issue, or updates the open one in place. A scheduled
+# run that passes closes the open issue. A manual run does not change issues.
+# This workflow is not part of the required gate in ci.yml.
+
+on:
+  schedule:
+    - cron: "37 3 * * 1-5" # 03:37 UTC, Monday to Friday
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  doc-tests:
+    name: Doc tests (${{ matrix.image || 'pinned image' }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # - The empty value is the pinned image, IMAGE in tests/docs/lib/db.ts.
+        #   The pull request runs use it.
+        # - The same TimescaleDB release on the other PostgreSQL major versions
+        #   that it supports. The compatibility matrix is in
+        #   src/partials/_migrate_self_postgres_timescaledb_compatibility.mdx.
+        #   When you change IMAGE, change these tags too.
+        # - pg18 moves to each new TimescaleDB release and each new PostgreSQL
+        #   18 minor release. When it fails and the pinned PostgreSQL 18 tag
+        #   passes, a new release broke a page.
+        # Each tag publishes linux/arm64, the architecture of the runners.
+        image:
+          - ""
+          - timescale/timescaledb-ha:pg16.16-ts2.32.3
+          - timescale/timescaledb-ha:pg18.7-ts2.32.3
+          - timescale/timescaledb-ha:pg18
+    uses: ./.github/workflows/doc-tests.yml
+    with:
+      image: ${{ matrix.image }}
+
+  # Only a scheduled run changes the tracking issue. A manual run is skipped.
+  tracking-issue:
+    name: Update the tracking issue
+    needs: doc-tests
+    if: ${{ always() && github.event_name == 'schedule' }}
+    runs-on: runs-on/fleet=linux-2cpu/env=ue1
+    timeout-minutes: 5
+    permissions:
+      actions: read # The script lists the failed jobs of this run.
+      issues: write # The script opens, updates and closes the tracking issue.
+    steps:
+      - uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2.7.1
+
+      - name: Open, update or close the tracking issue
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          RESULT: ${{ needs.doc-tests.result }}
+        with:
+          script: |
+            const marker = "<!-- doc-tests-nightly -->";
+            const repo = { owner: context.repo.owner, repo: context.repo.repo };
+            const runUrl = `${context.serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${context.runId}`;
+            const today = new Date().toISOString().slice(0, 10);
+            const result = process.env.RESULT;
+            // A cancelled or skipped run proves nothing, so the issue stays as it was.
+            if (result !== "success" && result !== "failure") {
+              core.notice(`The doc tests ended with "${result}". The tracking issue was left as it was.`);
+              return;
+            }
+            const { data: open } = await github.rest.issues.listForRepo({ ...repo, state: "open", labels: "doc-tests", per_page: 10 });
+            const existing = open.find((i) => (i.body ?? "").includes(marker));
+            if (result === "success") {
+              if (existing) {
+                await github.rest.issues.createComment({ ...repo, issue_number: existing.number, body: `Clean on ${today}. [Run](${runUrl})` });
+                await github.rest.issues.update({ ...repo, issue_number: existing.number, state: "closed" });
+              }
+              return;
+            }
+            // The name of each failed job holds its image.
+            const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, { ...repo, run_id: context.runId, per_page: 100 });
+            const failed = jobs.filter((j) => j.conclusion === "failure").map((j) => `- [${j.name}](${j.html_url})`);
+            const details = [`Failed jobs (${failed.length}):`, "", ...failed, "", "The summary of each job lists the failed pages, with the file and line of the fence that failed."].join("\n");
+            if (existing) {
+              const body = `${marker}\nUpdated by the nightly doc tests on ${today}. Latest [run](${runUrl}).\n\n${details}`;
+              await github.rest.issues.update({ ...repo, issue_number: existing.number, body });
+              return;
+            }
+            const body = `${marker}\nOpened by the nightly doc tests on ${today}. [Run](${runUrl}).\n\n${details}`;
+            await github.rest.issues.create({ ...repo, title: `Nightly doc tests failed (${today})`, body, labels: ["doc-tests"] });

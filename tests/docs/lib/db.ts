@@ -10,7 +10,8 @@ import { createHash, randomBytes } from "node:crypto";
 
 // The image of the container. The default is the current TimescaleDB release on PostgreSQL 17. The
 // tag publishes linux/amd64 and linux/arm64. An empty DOCS_TEST_IMAGE also gives the default, so a
-// workflow can pass an empty input.
+// workflow can pass an empty input. When you change the default, change the pinned tags in
+// .github/workflows/doc-tests-nightly.yml too.
 export const IMAGE =
   process.env.DOCS_TEST_IMAGE || "timescale/timescaledb-ha:pg17.12-ts2.32.3";
 
