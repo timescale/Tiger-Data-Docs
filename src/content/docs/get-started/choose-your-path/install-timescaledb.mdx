@@ -17,15 +17,31 @@ test:
     HOST: localhost
     PORT: "5432"
     DATABASE_NAME: postgres
+    LOCAL_DATA_FOLDER: $PWD/pgdata
+    YOUR_DATA_DIR: $PWD/pgdata
   variants:
     Linux > Debian: debian
     Linux > Ubuntu: ubuntu
+    Linux > Red Hat: redhat
+    Linux > Fedora: fedora
+    Linux > RockyLinux: rocky
+    Linux > ArchLinux:
+      skip: >-
+        initdb fails on a minimal Arch system with 'invalid locale name "en_US.UTF-8"', because the
+        guide does not generate that locale; and the image is amd64 only, and its systemd 262 exits
+        at start under Rosetta on Apple silicon
+    macOS > Homebrew: { skip: "needs macOS; the machines are Linux containers" }
+    macOS > MacPorts: { skip: "needs macOS; the machines are Linux containers" }
+    Windows: { skip: "needs Windows; the machines are Linux containers" }
+    Docker > TimescaleDB-HA: docker
+    Docker > TimescaleDB light: docker
+    Kubernetes: kind
+    Source: { skip: "the guide assumes PostgreSQL, CMake and a C compiler, and installs none of them" }
 ---
 
 import * as C from "@constants";
 import { Tabs, TabItem } from "@astrojs/starlight/components";
 import { Callout } from "@stainless-api/docs/components";
-import TestPlan from "@components/TestPlan.astro";
 
 import TestingEnv from "../../../../partials/_selfhosted_production_alert.mdx";
 import AddTimescaleDBToDB from "../../../../partials/_add-timescaledb-to-a-database.mdx";
@@ -210,31 +226,3 @@ To install {C.TIMESCALE_DB} from source, you need:
 </TabItem>
 
 </Tabs>
-
-<TestPlan>
-target: self-hosted
-machine: bare
-os: arch
-1. fork the service
-2. run command: `sudo pacman -Syu timescaledb timescaledb-tune postgresql-libs`
-3. answer `Proceed with installation? [Y/n]` with `Y`
-4. run command: `sudo -u postgres initdb --locale=en_US.UTF-8 --encoding=UTF8 -D /var/lib/postgres/data --data-checksums`
-5. run command: `sudo timescaledb-tune`
-6. answer `Is this correct? [(y)es/(n)o]:` with `y`
-7. answer `Is this okay? [(y)es/(n)o]:` with `y`
-8. answer `Tune memory/parallelism/WAL and other settings? [(y)es/(n)o]:` with `y`
-9. answer `Is this okay? [(y)es/(s)kip/(q)uit]:` with `y` each time
-10. run command: `sudo systemctl enable postgresql.service`
-11. run command: `sudo systemctl start postgresql.service`
-12. run command: `sudo -u postgres psql`
-13. answer `postgres=#` with `\password postgres`
-14. answer `Enter new password for user "postgres":` with `<PASSWORD>`
-15. answer `Enter it again:` with `<PASSWORD>`
-16. answer `postgres=#` with `\q`
-17. run command: `psql -d "postgres://postgres:<PASSWORD>@localhost:5432/postgres"`
-18. answer `postgres=#` with `CREATE EXTENSION IF NOT EXISTS timescaledb;`
-19. answer `postgres=#` with `\dx`
-20. answer `postgres=#` with `\q`
-21. expect rows: `SELECT 1 FROM pg_extension WHERE extname = 'timescaledb'`
-</TestPlan>
-
