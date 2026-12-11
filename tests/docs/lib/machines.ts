@@ -75,7 +75,8 @@ export interface Machine {
   description: string;
   // The command that starts the shell of the reader, on a terminal.
   shell: { argv: string[]; cwd?: string; env?: NodeJS.ProcessEnv };
-  // Run a bash script outside the session: for a fence with `user`, and for cleanup.
+  // Run a bash script outside the session: for a fence with `outside` or `user`, and for cleanup.
+  // Without `user`, it runs as the user of the session.
   run(script: string, user?: string): Promise<Result>;
   // Run psql outside the session, on the postgres database, as the postgres user. Undefined when
   // the machine has no server of its own.

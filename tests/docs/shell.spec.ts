@@ -27,7 +27,7 @@ function output(text: string): string {
 
 async function runStep(machine: Machine, session: Session, step: MachineStep): Promise<void> {
   if (step.lang === "shell") {
-    if (step.user) {
+    if (step.outside) {
       const result = await machine.run(step.text, step.user);
       const out = result.stdout + result.stderr;
       if (step.kind === "error") {

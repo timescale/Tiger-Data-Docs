@@ -238,10 +238,15 @@ docker run -i -t -e POSTGRES_PASSWORD=<PASSWORD> timescale/timescaledb:latest-pg
 
 A shell fence in `<TestOnly>` runs in the same terminal. These keys change that:
 
-| Fence meta  | The fence                                                                         |
-| ----------- | --------------------------------------------------------------------------------- |
-| `user=root` | runs outside the terminal, as that user, without a terminal and without answers   |
-| `cleanup`   | runs at the end of the test, also after a failure, if the test got to it          |
+| Fence meta  | The fence                                                                        |
+| ----------- | -------------------------------------------------------------------------------- |
+| `outside`   | runs in a shell of its own, beside the terminal, with no answers                 |
+| `user=root` | runs beside the terminal, as that user                                           |
+| `cleanup`   | runs beside the terminal at the end of the test, also after a failure, if the test got to it |
+
+A fence beside the terminal leaves the psql of the reader open, and a command with `ready`
+running, so use it for a check in the middle of a procedure. It starts in the folder where the
+terminal started, without the variables that the terminal exported.
 
 A `sql` fence in `<TestOnly>` never goes to the psql of the terminal, so a check does not change
 what the reader's psql shows. To check a database that the reader's psql connected to, use a shell

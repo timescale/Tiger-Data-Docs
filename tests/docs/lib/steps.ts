@@ -38,13 +38,14 @@ export interface MachineStep {
   error?: string; // for kind "error": text that the error output must contain
   reason?: string; // for kind "skip"
   answers: Answer[];
-  user?: string; // a shell fence with `user` runs outside the session, as this user
+  outside?: boolean; // the fence runs in a shell of its own, outside the session
+  user?: string; // and as this user
   cleanup?: boolean; // a shell fence with `cleanup` runs at the end of the test
   ready?: string; // the command keeps running after this text appears
 }
 
 // The keys that the test reads on a shell fence.
-const SHELL_KEYS = "notest, expect, error, answer, ready, user and cleanup";
+const SHELL_KEYS = "notest, expect, error, answer, ready, outside, user and cleanup";
 const USER_NAME = /^[a-z_][a-z0-9_-]*$/;
 
 // Keys that a reply can name instead of text.
@@ -78,7 +79,7 @@ function oddPlaceholders(
 
 type ShellMeta = Pick<
   MachineStep,
-  "kind" | "reason" | "answers" | "user" | "cleanup" | "ready" | "error"
+  "kind" | "reason" | "answers" | "outside" | "user" | "cleanup" | "ready" | "error"
 >;
 
 // Read the test keys of a shell fence. Report each problem, and return null when there is one.
@@ -90,6 +91,7 @@ export function readShellMeta(
   let notest: string | undefined;
   let user: string | undefined;
   let cleanup = false;
+  let outside = false;
   let ready: string | undefined;
   let expect: string | undefined;
   let error: string | undefined;
@@ -107,6 +109,7 @@ export function readShellMeta(
     if (key === "notest") notest = value;
     else if (key === "user") user = value;
     else if (key === "cleanup") cleanup = true;
+    else if (key === "outside") outside = true;
     else if (key === "ready") ready = value;
     else if (key === "expect") expect = value;
     else if (key === "error") error = value;
@@ -139,6 +142,7 @@ export function readShellMeta(
     if (
       answers.length ||
       user !== undefined ||
+      outside ||
       cleanup ||
       ready !== undefined ||
       expect !== undefined ||
@@ -153,9 +157,11 @@ export function readShellMeta(
     fail(
       "cleanup goes on a fence in <TestOnly> only: a reader runs a visible fence in page order",
     );
-  if (user !== undefined && (answers.length || ready !== undefined))
+  // A fence with `user` runs outside the session too. A cleanup fence always does.
+  outside ||= user !== undefined || cleanup;
+  if (outside && (answers.length || ready !== undefined))
     fail(
-      "a fence with user runs without a terminal, so it cannot answer prompts or keep running",
+      "a fence outside the terminal cannot answer prompts or keep running",
     );
   if (ready !== undefined && !ready.trim())
     fail('ready needs the text that the command prints when it is ready: ready="text"');
@@ -173,6 +179,7 @@ export function readShellMeta(
     kind: expect === "error" ? "error" : "run",
     error,
     answers,
+    outside: outside || undefined,
     user,
     cleanup: cleanup || undefined,
     ready,

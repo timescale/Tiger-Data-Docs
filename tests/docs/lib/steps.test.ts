@@ -45,12 +45,12 @@ test("runs the shell and the sql fences in page order, with the partials", () =>
     "src/partials/_part.mdx": fence("bash", "echo from the partial"),
   }, { vars: { TARGET: "postgres://localhost" } });
   expect(problems).toEqual([]);
-  expect(steps.map((s) => [s.file, s.line, s.lang, s.kind, s.hidden, s.text, s.user])).toEqual([
-    [PAGE, 12, "shell", "run", false, "export TARGET=postgres://localhost", undefined],
-    [PAGE, 16, "sql", "run", false, "SELECT 1;", undefined],
-    ["src/partials/_part.mdx", 2, "shell", "run", false, "echo from the partial", undefined],
-    [PAGE, 23, "shell", "run", true, "touch /x", "root"],
-    [PAGE, 28, "shell", "run", false, "psql -d $TARGET", undefined],
+  expect(steps.map((s) => [s.file, s.line, s.lang, s.kind, s.hidden, s.text, s.user, s.outside])).toEqual([
+    [PAGE, 12, "shell", "run", false, "export TARGET=postgres://localhost", undefined, undefined],
+    [PAGE, 16, "sql", "run", false, "SELECT 1;", undefined, undefined],
+    ["src/partials/_part.mdx", 2, "shell", "run", false, "echo from the partial", undefined, undefined],
+    [PAGE, 23, "shell", "run", true, "touch /x", "root", true],
+    [PAGE, 28, "shell", "run", false, "psql -d $TARGET", undefined, undefined],
   ]);
 });
 
@@ -89,13 +89,13 @@ test("reports bad shell meta, odd placeholders and a missing value", () => {
     ),
   });
   expect(problems.map((p) => [p.line, p.message])).toEqual([
-    [12, 'unknown fence meta "typo"; the test knows notest, expect, error, answer, ready, user and cleanup on a shell fence'],
+    [12, 'unknown fence meta "typo"; the test knows notest, expect, error, answer, ready, outside, user and cleanup on a shell fence'],
     [16, 'answer needs a prompt and a reply: answer="Do you want to continue? [Y/n] => Y" (use <Enter> for an empty reply)'],
     [20, 'notest needs a reason: notest="why the test does not run this fence"'],
     [24, "notest excludes the fence; remove the other test keys"],
     [28, "cleanup goes on a fence in <TestOnly> only: a reader runs a visible fence in page order"],
     [32, 'user "Root" is not a user name'],
-    [36, "a fence with user runs without a terminal, so it cannot answer prompts or keep running"],
+    [36, "a fence outside the terminal cannot answer prompts or keep running"],
     [40, "</a/local/data/folder> is not a placeholder that the test can fill; write it as <A_LOCAL_DATA_FOLDER> and give it a value in test.vars"],
     [41, "<source host> is not a placeholder that the test can fill; write it as <SOURCE_HOST> and give it a value in test.vars"],
     [45, "placeholder <MISSING> has no value in test.vars"],
