@@ -9,6 +9,7 @@ const query = (operationName: string, variables = {}) =>
 const allow = (mutations: string[], more = {}) => ({
   mutations,
   replicaSetOnly: [],
+  newService: [],
   serviceId: "ours000001",
   replicaSetIds: [],
   ...more,
@@ -129,6 +130,39 @@ test("lets through a replica-set-only mutation for a replica set of the run's se
       allow(["ResizeInstance"], { replicaSetOnly: ["DeleteService"] }),
     ),
   ).toBeUndefined();
+});
+
+test("lets through a mutation that creates a new service only with a test name and no other service", () => {
+  const allowance = allow(["CreateService"], { newService: ["CreateService"] });
+  const create = (variables: object) =>
+    refusal(
+      "POST",
+      `${API}/query`,
+      mutation("CreateService", variables),
+      allowance,
+    );
+  expect(
+    create({ projectId: "p", name: "docs-ci-0000", regionCode: "us-east-1" }),
+  ).toBeUndefined();
+  expect(create({ projectId: "p", name: "db-44005" })).toBe(
+    "mutation CreateService that names a service without the prefix docs-ci-",
+  );
+  expect(
+    create({
+      projectId: "p",
+      name: "docs-ci-0000",
+      forkConfig: { serviceID: "other00001" },
+    }),
+  ).toBe("mutation CreateService that names an existing service");
+  // Without newService, the mutation must name the run's service, as any other.
+  expect(
+    refusal(
+      "POST",
+      `${API}/query`,
+      mutation("CreateService", { name: "docs-ci-0000" }),
+      allow(["CreateService"]),
+    ),
+  ).toBe("mutation CreateService for a service that is not the run's own");
 });
 
 test("lets a drawer run its statement on the run's own service only", () => {

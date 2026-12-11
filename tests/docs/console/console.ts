@@ -31,6 +31,7 @@ export const test = base.extend<{
   service: TestService;
   allowedMutations: string[];
   replicaSetOnlyMutations: string[];
+  newServiceMutations: string[];
 }>({
   // Which service of the run a project uses (see service.ts). The config sets it per project.
   serviceKey: ["main", { option: true }],
@@ -46,15 +47,28 @@ export const test = base.extend<{
   // only, never on the service itself, such as DeleteService.
   replicaSetOnlyMutations: [[], { option: true }],
 
+  // Of the allowed mutations, the ones that create a new service, such as CreateService in the
+  // wizard. They name no service, and the new service must have a docs-ci- name.
+  newServiceMutations: [[], { option: true }],
+
   page: async (
-    { page, allowedMutations, replicaSetOnlyMutations, service },
+    {
+      page,
+      allowedMutations,
+      replicaSetOnlyMutations,
+      newServiceMutations,
+      serviceKey,
+    },
     use,
     testInfo,
   ) => {
+    // A project with no service of the run, such as the wizard, may name no service.
+    const service = serviceKey === "none" ? undefined : readService(serviceKey);
     const allowance = {
       mutations: allowedMutations,
       replicaSetOnly: replicaSetOnlyMutations,
-      serviceId: service.id,
+      newService: newServiceMutations,
+      serviceId: service?.id ?? "",
       replicaSetIds: [] as string[],
     };
     const refused: string[] = [];
@@ -66,7 +80,7 @@ export const test = base.extend<{
       let why = check();
       // A read replica set has its own ID. Read the replica sets of the service again, then check
       // once more: a spec can create a replica set and then change it.
-      if (why && why.endsWith("is not the run's own")) {
+      if (service && why?.endsWith("is not the run's own")) {
         // When the API fails, the IDs stay as they were, and the call stays refused.
         allowance.replicaSetIds = await replicaSetIds(service).catch(
           () => allowance.replicaSetIds,
@@ -291,7 +305,7 @@ export async function chooseOption(
 export function captioned(
   root: Page | Locator,
   caption: string,
-  role: "combobox" | "textbox" = "combobox",
+  role: Parameters<Page["getByRole"]>[0] = "combobox",
 ): Locator {
   const page =
     "page" in root && typeof root.page === "function"

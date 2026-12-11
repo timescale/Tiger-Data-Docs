@@ -20,11 +20,13 @@ import {
   readCredentials,
 } from "../lib/cloud.ts";
 
-export type ServiceKey = "main" | "replicas";
+// "none" is for a project whose specs need no service of the run, such as the wizard that creates
+// its own.
+export type ServiceKey = "main" | "replicas" | "none";
 
 // The variable that names an existing docs-ci- service for each key. The run uses that service
 // and does not delete it: a developer keeps one service while writing a spec.
-const REUSE: Record<ServiceKey, string> = {
+const REUSE: Record<Exclude<ServiceKey, "none">, string> = {
   main: "DOCS_TEST_CONSOLE_SERVICE",
   replicas: "DOCS_TEST_CONSOLE_REPLICA_SERVICE",
 };
@@ -38,6 +40,7 @@ export interface TestService {
 // The setup, the specs and the teardown run in different processes. playwright.config.ts gives
 // them one run name, so they read the same file. The file holds no secret.
 function serviceFile(key: ServiceKey): string {
+  if (key === "none") throw new Error("this project has no service of the run");
   const run = process.env.DOCS_TEST_CONSOLE_RUN;
   if (!run)
     throw new Error(
@@ -57,6 +60,7 @@ function checked(service: TestService): TestService {
 // Create the service of this key, or take the one that its REUSE variable names, and wait until
 // it is READY.
 export async function createService(key: ServiceKey): Promise<TestService> {
+  if (key === "none") throw new Error("this project has no service of the run");
   const client = cloudClient(readCredentials());
   const reuse = process.env[REUSE[key]];
   let service: TestService;
@@ -73,7 +77,37 @@ export async function createService(key: ServiceKey): Promise<TestService> {
   // Write the file first, so the teardown can delete the service when the wait fails.
   writeFileSync(serviceFile(key), JSON.stringify(service));
   await client.waitForReady(service.id);
+  // The specs that connect with psql use this password (see connection()).
+  await client.updatePassword(service.id, databasePassword());
   return service;
+}
+
+// The password of the tsdbadmin role of each service of the run. playwright.config.ts sets it, or
+// the workflow sets and masks it. It is never in a file.
+export function databasePassword(): string {
+  const password = process.env.DOCS_TEST_CONSOLE_DB_PASSWORD;
+  if (!password) throw new Error("DOCS_TEST_CONSOLE_DB_PASSWORD is not set");
+  return password;
+}
+
+// How a reader connects to the service: its host, its port, and the service URL as the config
+// file of the service gives it, which holds the password.
+export async function connection(service: TestService): Promise<{
+  host: string;
+  port: number;
+  url: string;
+}> {
+  const { endpoint } = await cloudClient(readCredentials()).getService(
+    service.id,
+  );
+  if (!endpoint?.host || !endpoint.port)
+    throw new Error(`service ${service.id} has no endpoint`);
+  const password = encodeURIComponent(databasePassword());
+  return {
+    host: endpoint.host,
+    port: endpoint.port,
+    url: `postgres://tsdbadmin:${password}@${endpoint.host}:${endpoint.port}/tsdb?sslmode=require`,
+  };
 }
 
 export function readService(key: ServiceKey): TestService {
