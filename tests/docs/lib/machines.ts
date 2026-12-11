@@ -393,8 +393,13 @@ function hostMachine(description: string, env: NodeJS.ProcessEnv, stop: () => Pr
     },
     stop: async () => {
       await stop();
-      // A container can leave files that this user cannot remove. The folder is temporary.
-      rmSync(cwd, { recursive: true, force: true, maxRetries: 2 });
+      // A container can leave files that this user cannot remove. A page removes them with a
+      // cleanup fence. A file that is left only gives a warning: the folder is temporary.
+      try {
+        rmSync(cwd, { recursive: true, force: true, maxRetries: 2 });
+      } catch (error) {
+        console.warn(`cannot remove ${cwd}: ${(error as Error).message}`);
+      }
     },
   };
 }
