@@ -12,7 +12,7 @@
 // computer, so they run only when DOCS_TEST_MACHINES names them (a list separated by commas, or
 // `all`). The nightly workflow does that.
 
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,6 +30,7 @@ interface Spec {
   timeoutMs: number; // the time limit of one test on the machine
   dockerfile?: string; // for a systemd machine, in tests/docs/machines/
   platform?: string; // for an image that has no build for the CPU of this computer
+  bootsOn?: string; // the only CPU of Docker on which the machine boots, when it has one
 }
 
 const MINUTE = 60_000;
@@ -82,6 +83,8 @@ export const MACHINES: Record<string, Spec> = {
     timeoutMs: 30 * MINUTE,
     dockerfile: "arch.Dockerfile",
     platform: "linux/amd64",
+    // Its systemd exits at start under Rosetta.
+    bootsOn: "amd64",
   },
   docker: {
     kind: "docker",
@@ -100,6 +103,17 @@ export function enabledMachines(env = process.env): Set<string> {
   const value = (env.DOCS_TEST_MACHINES || "timescaledb").trim();
   if (value === "all") return new Set(Object.keys(MACHINES));
   return new Set(value.split(",").map((name) => name.trim()));
+}
+
+// Why this computer cannot boot the machine, or undefined when it can.
+export function cannotBoot(machineName: string): string | undefined {
+  const spec = MACHINES[machineName];
+  if (!spec?.bootsOn) return undefined;
+  const arch = spawnSync("docker", ["version", "--format", "{{.Server.Arch}}"], {
+    encoding: "utf8",
+  }).stdout.trim();
+  if (arch === spec.bootsOn) return undefined;
+  return `the ${machineName} machine boots only on Docker for ${spec.bootsOn}, and this Docker is for ${arch || "an unknown CPU"}`;
 }
 
 export interface Machine {

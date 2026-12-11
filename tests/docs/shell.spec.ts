@@ -15,7 +15,13 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "@playwright/test";
 import { pageDatabase, psql, releaseDatabase, target } from "./lib/db.ts";
-import { enabledMachines, MACHINES, startMachine, type Machine } from "./lib/machines.ts";
+import {
+  cannotBoot,
+  enabledMachines,
+  MACHINES,
+  startMachine,
+  type Machine,
+} from "./lib/machines.ts";
 import { cloudSkipReason, findTestPages, type TestPage, type Variant } from "./lib/resolve.ts";
 import { Session } from "./lib/session.ts";
 import { runSqlStep } from "./lib/sql-step.ts";
@@ -139,6 +145,11 @@ async function runVariant(page: TestPage, variant: Variant): Promise<void> {
   if (!enabledMachines().has(name)) {
     const reason = `the ${name} machine runs only when DOCS_TEST_MACHINES names it`;
     test.skip(true, reason);
+  }
+  const noBoot = cannotBoot(name);
+  if (noBoot) {
+    console.log(`skipped ${page.rel} (${variant.name}): ${noBoot}`);
+    test.skip(true, noBoot);
   }
   test.setTimeout(spec.timeoutMs);
   test.info().annotations.push({ type: "machine", description: `${name}: ${spec.description}` });
