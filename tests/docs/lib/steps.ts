@@ -290,22 +290,25 @@ export function extractMachineSteps(
               (child) => isElement(child) && child.name === "TabItem",
             );
             const labels = items.map(label);
-            const chosen = items.filter((item, i) => {
-              const name = labels[i];
-              return name !== undefined && tabs.includes(name);
-            });
+            // The place of each label in the path, or -1. When two tabs have labels of the path,
+            // the variant takes the one that comes first in the path: for "Source > Linux", the
+            // outer tabs "Linux" and "Source" give "Source", and the inner tabs give "Linux". The
+            // check of the used labels below reports a label that the walk then does not reach.
+            const places = labels.map((name) => (name === undefined ? -1 : tabs.indexOf(name)));
+            const first = Math.min(...places.filter((place) => place >= 0));
             const where = node.position?.start.line ?? 1;
-            if (chosen.length !== 1) {
+            if (!Number.isFinite(first)) {
               tabProblem = true;
               problems.push({
                 file: rel,
                 line: where,
-                message: `the variant "${tabs.join(" > ")}" must take one tab of these tabs, and it takes ${chosen.length}: ${labels.map((l) => `"${l ?? "?"}"`).join(", ")}`,
+                message: `the variant "${tabs.join(" > ")}" must take one tab of these tabs, and it takes none: ${labels.map((l) => `"${l ?? "?"}"`).join(", ")}`,
               });
               continue;
             }
-            used.add(label(chosen[0])!);
-            walk(chosen[0].children ?? [], hidden);
+            const chosen = items[places.indexOf(first)];
+            used.add(label(chosen)!);
+            walk(chosen.children ?? [], hidden);
             continue;
           }
           const partial = node.name ? imports.get(node.name) : undefined;

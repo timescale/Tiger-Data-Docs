@@ -319,7 +319,10 @@ test:
 
 A variant takes one tab in each `<Tabs>` that it reaches, also in partials, and runs the fences
 outside the tabs. A variant that takes no tab of a `<Tabs>` it reaches fails, so a new tab cannot
-go untested without a word.
+go untested without a word. When a `<Tabs>` has tabs for two labels of the path, the variant takes
+the one that comes first in the path. For example, `Source > Linux` takes `Source` in the outer
+tabs, which also have a `Linux` tab, and `Linux` in the tabs inside `Source`. A label of the path
+that the walk does not take fails the variant.
 
 When a variant needs other values for some placeholders, give the machine and those values. They
 replace the values of `test.vars` for that variant only:

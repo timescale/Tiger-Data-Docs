@@ -159,16 +159,45 @@ test("a variant takes one tab in each tabs block that it reaches", () => {
   ]);
 });
 
-test("a variant that takes no tab, two tabs, or an unknown tab is a problem", () => {
+test("a variant that takes no tab, or names a tab that the walk does not take, is a problem", () => {
   const files = { [PAGE]: page(tabs) };
   const messages = (t: string[]) => extract(files, { tabs: t }).problems.map((p) => p.message);
   expect(messages(["Linux"])).toEqual([
-    'the variant "Linux" must take one tab of these tabs, and it takes 0: "Debian", "Ubuntu"',
+    'the variant "Linux" must take one tab of these tabs, and it takes none: "Debian", "Ubuntu"',
   ]);
+  // The inner tabs have two labels of the path. The variant takes "Debian", which comes first,
+  // so it does not reach "Ubuntu".
   expect(messages(["Linux", "Debian", "Ubuntu"])).toEqual([
-    'the variant "Linux > Debian > Ubuntu" must take one tab of these tabs, and it takes 2: "Debian", "Ubuntu"',
+    'the variant "Linux > Debian > Ubuntu" names the tab "Ubuntu", which the walk does not reach',
   ]);
   expect(messages(["Docker", "Arch"])).toEqual([
     'the variant "Docker > Arch" names the tab "Arch", which the walk does not reach',
   ]);
+});
+
+test("when two tabs have labels of the path, the variant takes the one that comes first", () => {
+  // The outer tabs have "Linux" and "Source". The inner tabs, in the Source tab, have "Linux" too.
+  const files = {
+    [PAGE]: page(`
+<Tabs>
+<TabItem label="Linux">
+${fence("bash", "echo linux")}
+</TabItem>
+<TabItem label="Source">
+<Tabs>
+<TabItem label="Linux">
+${fence("bash", "echo source on linux")}
+</TabItem>
+<TabItem label="Windows">
+${fence("bash", "echo source on windows")}
+</TabItem>
+</Tabs>
+</TabItem>
+</Tabs>
+`),
+  };
+  const { steps, problems } = extract(files, { tabs: ["Source", "Linux"] });
+  expect(problems).toEqual([]);
+  expect(steps.map((s) => s.text)).toEqual(["echo source on linux"]);
+  expect(extract(files, { tabs: ["Linux"] }).steps.map((s) => s.text)).toEqual(["echo linux"]);
 });
