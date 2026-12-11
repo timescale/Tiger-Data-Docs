@@ -30,6 +30,54 @@ To use a server of your own, set `DOCS_TEST_PGURL` to a `postgres://` URL. The t
 
 Results go to `tests/docs/test-results/`. `junit.xml` is the JUnit report.
 
+## Run the tests on Tiger Cloud
+
+`DOCS_TEST_TARGET=cloud` runs the same pages on a new Tiger Cloud service. You need Docker, because
+psql runs in a container of `IMAGE`, and an API key of a Tiger Cloud project:
+
+```bash
+DOCS_TEST_TARGET=cloud TIGER_PUBLIC_KEY=<PUBLIC_KEY> TIGER_SECRET_KEY=<SECRET_KEY> \
+  DOCTEST_PROJECT_ID=<PROJECT_ID> pnpm test:docs
+```
+
+- The setup creates one service for each run and shard: the smallest size (0.5 CPU, 2 GB), in
+  `us-east-1`, named `docs-ci-` and eight random characters. It sets a new password on the service:
+  `DOCS_TEST_CLOUD_PASSWORD`, or a random one. The teardown deletes the service.
+- The project can hold other services. `lib/cloud.ts` deletes a service only when its name starts
+  with `docs-ci-`, and the run deletes only the service that it created.
+- Each page gets its own database, as on the container. The setup first checks that the admin role
+  of the service can create a database with the extensions (`probeDatabasePerPage` in `lib/db.ts`),
+  and logs the answer, yes or no. When the answer is no, the run stops with the error.
+- Two pages run at a time, and a page can take 15 minutes: the smallest service is slower than the
+  container.
+- The output of psql shows `<host>` for the host name of the service, because the host name holds
+  the ID of the project.
+- The target runs each opted-in page whose `products` include `cloud`, and skips the others.
+
+Each weekday, the nightly workflow also runs the cloud target, with the keys of the GitHub
+environment `doc-tests-cloud`. A cancelled run cannot delete its service, so the workflow then runs
+`cloud-cleanup.ts`, which deletes the `docs-ci-` services that are older than three hours and lists
+the `docs-ci-` services that are left. To run only the cloud tests by hand, start the workflow with
+`target` set to `cloud`:
+
+```bash
+gh workflow run doc-tests-nightly.yml -f target=cloud
+```
+
+### Opt a page out of the cloud target
+
+When a statement on the page does not work on Tiger Cloud, the page cannot pass there. Give the
+reason, with the error, in `skipCloud`. The cloud target reports the page as skipped, with the
+reason:
+
+```yaml
+test:
+  skipCloud: 'CREATE TABLESPACE fails: "permission denied to create tablespace"'
+```
+
+A hidden fixture that fails on Tiger Cloud is not a reason. Change the fixture so that it works on
+both targets.
+
 ## Opt a page in
 
 Add a `test` block to the frontmatter:

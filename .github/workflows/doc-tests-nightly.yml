@@ -2,22 +2,33 @@ name: Doc tests (nightly)
 
 # Runs the doc tests of doc-tests.yml against several TimescaleDB images, so a
 # new PostgreSQL or TimescaleDB release that breaks a documented statement
-# shows up within a day, not on the next pull request. A scheduled run that
-# fails opens a tracking issue, or updates the open one in place. A scheduled
-# run that passes closes the open issue. A manual run does not change issues.
-# This workflow is not part of the required gate in ci.yml.
+# shows up within a day, not on the next pull request. It also runs them on a
+# new Tiger Cloud service, the product that most readers use. A scheduled run
+# that fails opens a tracking issue, or updates the open one in place. A
+# scheduled run that passes closes the open issue. A manual run does not change
+# issues. This workflow is not part of the required gate in ci.yml.
 
 on:
   schedule:
     - cron: "37 3 * * 1-5" # 03:37 UTC, Monday to Friday
   workflow_dispatch:
+    inputs:
+      target:
+        description: >-
+          The tests to run: "local" runs the images, "cloud" runs Tiger Cloud,
+          "all" runs both. A scheduled run runs all.
+        type: choice
+        options: [all, local, cloud]
+        default: all
 
 permissions:
   contents: read
 
 jobs:
+  # A scheduled run has no inputs, so `inputs.target` is empty there.
   doc-tests:
     name: Doc tests (${{ matrix.image || 'pinned image' }})
+    if: ${{ inputs.target != 'cloud' }}
     strategy:
       fail-fast: false
       matrix:
@@ -40,10 +51,52 @@ jobs:
     with:
       image: ${{ matrix.image }}
 
+  # The job of doc-tests.yml uses the environment doc-tests-cloud for the API
+  # keys and the project. Each shard creates its own service and deletes it.
+  doc-tests-cloud:
+    name: Doc tests (Tiger Cloud)
+    if: ${{ inputs.target != 'local' }}
+    uses: ./.github/workflows/doc-tests.yml
+    with:
+      target: cloud
+
+  # A cancelled run cannot delete its service. This job deletes the doc-test
+  # services (named docs-ci-...) that are older than three hours, and nothing
+  # else. Then it lists the doc-test services that are left, by name. See
+  # tests/docs/cloud-cleanup.ts.
+  cloud-cleanup:
+    name: Delete stale Tiger Cloud test services
+    needs: doc-tests-cloud
+    if: ${{ always() && inputs.target != 'local' }}
+    runs-on: runs-on/fleet=linux-2cpu/env=ue1
+    environment: doc-tests-cloud
+    timeout-minutes: 5
+    steps:
+      - uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2.7.1
+
+      - name: Check out the docs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          tools: node
+
+      - name: Delete the stale services
+        env:
+          TIGER_PUBLIC_KEY: ${{ secrets.TIGER_PUBLIC_KEY }}
+          TIGER_SECRET_KEY: ${{ secrets.TIGER_SECRET_KEY }}
+          DOCTEST_PROJECT_ID: ${{ vars.DOCTEST_PROJECT_ID }}
+        # The logs are public. The ID of the project stays out of them.
+        run: |
+          echo "::add-mask::$DOCTEST_PROJECT_ID"
+          node tests/docs/cloud-cleanup.ts
+
   # Only a scheduled run changes the tracking issue. A manual run is skipped.
   tracking-issue:
     name: Update the tracking issue
-    needs: doc-tests
+    needs: [doc-tests, doc-tests-cloud, cloud-cleanup]
     if: ${{ always() && github.event_name == 'schedule' }}
     runs-on: runs-on/fleet=linux-2cpu/env=ue1
     timeout-minutes: 5
@@ -56,14 +109,17 @@ jobs:
       - name: Open, update or close the tracking issue
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
-          RESULT: ${{ needs.doc-tests.result }}
+          # The images, the Tiger Cloud service, and the cleanup of old services.
+          RESULTS: ${{ needs.doc-tests.result }} ${{ needs.doc-tests-cloud.result }} ${{ needs.cloud-cleanup.result }}
         with:
           script: |
             const marker = "<!-- doc-tests-nightly -->";
             const repo = { owner: context.repo.owner, repo: context.repo.repo };
             const runUrl = `${context.serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${context.runId}`;
             const today = new Date().toISOString().slice(0, 10);
-            const result = process.env.RESULT;
+            // One failed job makes the run fail. The run passes only when every job passed.
+            const results = process.env.RESULTS.split(" ");
+            const result = results.includes("failure") ? "failure" : results.every((r) => r === "success") ? "success" : results.find((r) => r !== "success");
             // A cancelled or skipped run proves nothing, so the issue stays as it was.
             if (result !== "success" && result !== "failure") {
               core.notice(`The doc tests ended with "${result}". The tracking issue was left as it was.`);
@@ -78,7 +134,7 @@ jobs:
               }
               return;
             }
-            // The name of each failed job holds its image.
+            // The name of each failed job holds its image, or Tiger Cloud.
             const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, { ...repo, run_id: context.runId, per_page: 100 });
             const failed = jobs.filter((j) => j.conclusion === "failure").map((j) => `- [${j.name}](${j.html_url})`);
             const details = [`Failed jobs (${failed.length}):`, "", ...failed, "", "The summary of each job lists the failed pages, with the file and line of the fence that failed."].join("\n");
