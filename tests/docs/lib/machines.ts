@@ -402,7 +402,12 @@ async function startKind(id: string): Promise<Machine> {
     await stop();
     throw error;
   }
-  return hostMachine(MACHINES.kind.description, { KUBECONFIG: kubeconfig }, stop);
+  // kind reads KIND_CLUSTER_NAME, so a fixture can load an image with `kind load`.
+  return hostMachine(
+    MACHINES.kind.description,
+    { KUBECONFIG: kubeconfig, KIND_CLUSTER_NAME: cluster },
+    stop,
+  );
 }
 
 export async function startMachine(machineName: string): Promise<Machine> {

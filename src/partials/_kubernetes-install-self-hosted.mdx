@@ -47,6 +47,21 @@ EOF
 
 </NumberedItem>
 
+<TestOnly>
+The Docker of this computer pulls the images of the manifests below, through its registry cache
+when it has one, and loads them into the kind cluster. Then the nodes do not pull them from
+Docker Hub.
+
+```bash
+for image in timescale/timescaledb-ha:pg18 postgres:latest; do
+  docker pull -q "$image" > /dev/null
+  docker save --platform "linux/$(docker version -f '{{.Server.Arch}}')" -o image.tar "$image"
+  kind load image-archive image.tar > /dev/null
+done
+rm image.tar
+```
+</TestOnly>
+
 <NumberedItem title={`Deploy ${C.TIMESCALE_DB} as a StatefulSet`}>
 
 By default, the [{C.TIMESCALE_DB} HA Docker image](https://hub.docker.com/r/timescale/timescaledb-ha/tags) you are installing on Kubernetes uses the
@@ -118,10 +133,12 @@ EOF
 </NumberedItem>
 
 <TestOnly>
-The pod of the StatefulSet pulls the image, then starts the server.
+The pod of the StatefulSet is ready when its container starts. The server in it takes some seconds
+more, so the test waits until the server accepts connections.
 
 ```bash
 kubectl wait --for=condition=Ready pod/timescaledb-0 --timeout=600s
+until kubectl exec timescaledb-0 -- pg_isready -q -h 127.0.0.1; do sleep 1; done
 ```
 </TestOnly>
 
@@ -183,8 +200,11 @@ EOF
       ```
 
       <TestOnly>
+      The test pod is ready, and it reaches the server through the service.
+
       ```bash
       kubectl wait --for=condition=Ready pod/test-pod --timeout=300s
+      until kubectl exec test-pod -- pg_isready -q -h timescaledb; do sleep 1; done
       ```
       </TestOnly>
 

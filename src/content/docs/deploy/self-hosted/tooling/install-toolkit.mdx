@@ -131,7 +131,17 @@ To get the latest version of {C.TOOLKIT_SHORT}, update the {C.TIMESCALE_DB} HA D
 
 <TestOnly>
 The deployment of the install guide, on a new kind cluster: the StatefulSet, its service, and the
-test pod with the connection in its environment.
+test pod with the connection in its environment. The Docker of this computer pulls the images,
+also the one of the update below, and loads them into the cluster.
+
+```bash
+for image in timescale/timescaledb-ha:pg18 timescale/timescaledb-ha:<NEW_VERSION> postgres:latest; do
+  docker pull -q "$image" > /dev/null
+  docker save --platform "linux/$(docker version -f '{{.Server.Arch}}')" -o image.tar "$image"
+  kind load image-archive image.tar > /dev/null
+done
+rm image.tar
+```
 
 ```bash
 kubectl create namespace tigerdata > /dev/null
@@ -181,6 +191,7 @@ EOF
 kubectl run test-pod --image=postgres --restart=Never --env=PGHOST=timescaledb --env=PGPORT=5432 \
   --env=PGDATABASE=postgres --env=PGUSER=postgres --env=PGPASSWORD=postgres -- sleep infinity > /dev/null
 kubectl wait --for=condition=Ready pod/timescaledb-0 pod/test-pod --timeout=600s
+until kubectl exec test-pod -- pg_isready -q -h timescaledb; do sleep 1; done
 ```
 </TestOnly>
 
@@ -194,8 +205,13 @@ kubectl set image statefulset/timescaledb timescaledb=timescale/timescaledb-ha:<
 ```
 
 <TestOnly>
+The rolling update replaces the pod. The test waits until the new pod runs the new image, and the
+test pod reaches its server through the service.
+
 ```bash
 kubectl rollout status statefulset/timescaledb -n tigerdata --timeout=600s
+until [ "$(kubectl get pod timescaledb-0 -o jsonpath='{.spec.containers[0].image}')" = timescale/timescaledb-ha:<NEW_VERSION> ] &&
+  kubectl exec test-pod -- pg_isready -q -h timescaledb; do sleep 1; done
 ```
 </TestOnly>
 
