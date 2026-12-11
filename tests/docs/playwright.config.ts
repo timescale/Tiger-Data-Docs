@@ -34,8 +34,8 @@ export default defineConfig({
   globalTimeout: 15 * 60_000,
   reporter,
   projects: [
-    // Tests of the harness. They need no database.
-    { name: "unit", testMatch: "lib/*.test.ts" },
+    // Tests of the harness, also of the Console harness. They need no database and no browser.
+    { name: "unit", testMatch: ["lib/*.test.ts", "console/*.test.ts"] },
     {
       name: "database",
       testMatch: "database.setup.ts",
