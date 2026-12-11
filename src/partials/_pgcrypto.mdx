@@ -1,6 +1,6 @@
 import * as C from "@constants";
 import { NumberedList, NumberedItem } from "@components/NumberedList";
-import TestPlan from "@components/TestPlan.astro";
+import TestOnly from "@components/TestOnly.astro";
 
 The `pgcrypto` {C.PG} extension provides cryptographic functions such as:
 
@@ -27,9 +27,15 @@ precious your data is and safeguards sensitive information.
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 ```
 
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM pg_extension WHERE extname = 'pgcrypto'
+```
+</TestOnly>
+
 Confirm the extension is installed using the `\dx` command:
 
-```sql
+```sql notest="psql output"
     List of installed extensions
         Name         | Version |   Schema   |                                      Description
 ---------------------+---------+------------+---------------------------------------------------------------------------------------
@@ -48,14 +54,20 @@ Confirm the extension is installed using the `\dx` command:
 CREATE TABLE user_passwords (username varchar(100) PRIMARY KEY, crypttext text);
 ```
 
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'user_passwords'
+```
+</TestOnly>
+
 </NumberedItem>
 
-<NumberedItem title="Insert values and replace `<Password_Key>` with a password key of your choice">
+<NumberedItem title="Insert values and replace `<PASSWORD_KEY>` with a password key of your choice">
 
 ```sql
 INSERT INTO user_passwords (username, crypttext)
-VALUES ('user1', pgp_sym_encrypt('user1_password','<Password_Key>')),
-       ('user2', pgp_sym_encrypt('user2_password','<Password_Key>'));
+VALUES ('user1', pgp_sym_encrypt('user1_password','<PASSWORD_KEY>')),
+       ('user2', pgp_sym_encrypt('user2_password','<PASSWORD_KEY>'));
 ```
 
 </NumberedItem>
@@ -66,9 +78,19 @@ VALUES ('user1', pgp_sym_encrypt('user1_password','<Password_Key>')),
 SELECT * FROM user_passwords;
 ```
 
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM user_passwords HAVING count(*) = 2
+```
+
+```sql expect=no-rows
+SELECT 1 FROM user_passwords WHERE crypttext LIKE '%password%'
+```
+</TestOnly>
+
 The encrypted passwords are listed:
 
-```sql
+```sql notest="psql output"
  username |                                                                             crypttext
 ----------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------
  user1    | \xc30d0407030269b21a28c0c3123a6cd23f0116e86a28aeb3730d7940b30ead5753e6510264553a3b2a763ffed91f0ac07868660d04b3b61bf5ccff170cab3e5fb25de9b7d5c7dc3021061325be977ed0
@@ -80,16 +102,26 @@ The encrypted passwords are listed:
 
 <NumberedItem title="View the decrypted passwords">
 
-Replace `<Password_Key>` with the password key that you created:
+Replace `<PASSWORD_KEY>` with the password key that you created:
 
 ```sql
-SELECT username, pgp_sym_decrypt(crypttext::bytea, '<Password_Key>')
+SELECT username, pgp_sym_decrypt(crypttext::bytea, '<PASSWORD_KEY>')
 FROM user_passwords;
 ```
 
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM user_passwords WHERE username = 'user1' AND pgp_sym_decrypt(crypttext::bytea, '<PASSWORD_KEY>') = 'user1_password'
+```
+
+```sql expect=rows
+SELECT 1 FROM user_passwords WHERE username = 'user2' AND pgp_sym_decrypt(crypttext::bytea, '<PASSWORD_KEY>') = 'user2_password'
+```
+</TestOnly>
+
 The decrypted passwords are listed:
 
-```sql
+```sql notest="psql output"
  username | pgp_sym_decrypt
 ----------+-----------------
  user1    | user1_password
@@ -100,21 +132,3 @@ The decrypted passwords are listed:
 </NumberedItem>
 
 </NumberedList>
-
-<TestPlan>
-
-1. fork the service
-2. select the service
-3. run SQL: `CREATE EXTENSION IF NOT EXISTS pgcrypto;`
-4. expect rows: `SELECT 1 FROM pg_extension WHERE extname = 'pgcrypto'`
-5. run SQL: `CREATE TABLE user_passwords (username varchar(100) PRIMARY KEY, crypttext text);`
-6. expect rows: `SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'user_passwords'`
-7. run SQL: `INSERT INTO user_passwords (username, crypttext) VALUES ('user1', pgp_sym_encrypt('user1_password','docs_test_key')), ('user2', pgp_sym_encrypt('user2_password','docs_test_key'));`
-8. run SQL: `SELECT * FROM user_passwords;`
-9. expect rows: `SELECT 1 FROM user_passwords HAVING count(*) = 2`
-10. expect no rows: `SELECT 1 FROM user_passwords WHERE crypttext LIKE '%password%'`
-11. run SQL: `SELECT username, pgp_sym_decrypt(crypttext::bytea, 'docs_test_key') FROM user_passwords;`
-12. expect rows: `SELECT 1 FROM user_passwords WHERE username = 'user1' AND pgp_sym_decrypt(crypttext::bytea, 'docs_test_key') = 'user1_password'`
-13. expect rows: `SELECT 1 FROM user_passwords WHERE username = 'user2' AND pgp_sym_decrypt(crypttext::bytea, 'docs_test_key') = 'user2_password'`
-
-</TestPlan>
