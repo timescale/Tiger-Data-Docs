@@ -7,12 +7,8 @@
 export const API = "https://console.cloud.tigerdata.com/public/api/v1";
 export const PREFIX = "docs-ci-";
 
-// A shared-resource service, which has no cost, in the region of the CI runners.
-const SPEC = {
-  region_code: "us-east-1",
-  cpu_millis: "shared",
-  memory_gbs: "shared",
-};
+// The smallest dedicated size, in the region of the CI runners.
+const SPEC = { region_code: "us-east-1", cpu_millis: "500", memory_gbs: "2" };
 
 export interface Service {
   service_id: string;
