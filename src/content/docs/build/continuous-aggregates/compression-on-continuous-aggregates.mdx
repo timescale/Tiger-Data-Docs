@@ -3,13 +3,15 @@ title: Convert continuous aggregates to the columnstore
 description: Compress a continuous aggregate to the columnstore to save storage space while making sure the data is still available for your analytical workloads
 products: [cloud, self_hosted]
 keywords: [continuous aggregates, compression, rollup]
+test:
+  vars: { CAGG_NAME: conditions_summary_daily, JOB_ID: "refresh_job_id()" }
 ---
 
 import * as C from "@constants";
 import { NumberedList, NumberedItem } from "@components/NumberedList";
 import SinceRelease from "@components/SinceRelease.astro";
 import DoWithAi from "@components/DoWithAi.astro";
-import TestPlan from "@components/TestPlan.astro";
+import TestOnly from "@components/TestOnly.astro";
 
 <SinceRelease version="2.20.0" product="tsdb" />
 
@@ -29,15 +31,58 @@ is disabled by default.
 
 For an [existing {C.CAGG}](/build/continuous-aggregates/create-a-continuous-aggregate):
 
+<TestOnly>
+{/* Stop the job scheduler of the test database. Then a policy runs only when the test calls
+    run_job, and a run in the background cannot collide with it. */}
+
+```sql
+SELECT _timescaledb_functions.stop_background_workers();
+CREATE TABLE conditions (time TIMESTAMPTZ NOT NULL, device INTEGER NOT NULL, temperature DOUBLE PRECISION) WITH (tsdb.hypertable, tsdb.partition_column = 'time', tsdb.chunk_interval = '1 day');
+INSERT INTO conditions SELECT t, d, d * 10 + extract(hour FROM t) FROM generate_series(now() - INTERVAL '90 days', now(), INTERVAL '6 hours') AS t, generate_series(1, 2) AS d;
+CREATE MATERIALIZED VIEW <CAGG_NAME> WITH (timescaledb.continuous) AS SELECT device, time_bucket(INTERVAL '1 day', time) AS bucket, avg(temperature) FROM conditions GROUP BY device, bucket;
+```
+
+```sql expect=rows
+SELECT 1 FROM timescaledb_information.continuous_aggregates WHERE view_name = '<CAGG_NAME>' AND NOT compression_enabled
+```
+</TestOnly>
+
 <NumberedList>
 <NumberedItem title={`Enable ${C.HYPERCORE} on a ${C.CAGG}`}>
 Set `timescaledb.enable_columnstore = true` when you alter the view:
 
 ```sql
-ALTER MATERIALIZED VIEW <cagg_name> set (timescaledb.enable_columnstore = true);
+ALTER MATERIALIZED VIEW <CAGG_NAME> set (timescaledb.enable_columnstore = true);
 ```
 
+<TestOnly>
+{/* The introduction: real-time aggregation is off, the data is ordered by the time_bucket
+    column and then the GROUP BY columns, and it is not segmented. */}
+
+```sql expect=rows
+SELECT 1 FROM timescaledb_information.continuous_aggregates WHERE view_name = '<CAGG_NAME>' AND compression_enabled AND materialized_only
+```
+
+```sql expect=rows
+SELECT 1 FROM timescaledb_information.hypertable_columnstore_settings s JOIN timescaledb_information.continuous_aggregates c ON s.hypertable = format('%I.%I', c.materialization_hypertable_schema, c.materialization_hypertable_name)::regclass WHERE c.view_name = '<CAGG_NAME>' AND coalesce(s.segmentby, '') = '' AND s.orderby = 'bucket,device'
+```
+</TestOnly>
+
 To disable {C.HYPERCORE}, set `timescaledb.enable_columnstore = false`.
+
+<TestOnly>
+```sql
+ALTER MATERIALIZED VIEW <CAGG_NAME> set (timescaledb.enable_columnstore = false);
+```
+
+```sql expect=rows
+SELECT 1 FROM timescaledb_information.continuous_aggregates WHERE view_name = '<CAGG_NAME>' AND NOT compression_enabled
+```
+
+```sql
+ALTER MATERIALIZED VIEW <CAGG_NAME> set (timescaledb.enable_columnstore = true);
+```
+</TestOnly>
 </NumberedItem>
 
 <NumberedItem title={`Set the ${C.COLUMNSTORE} policy on the ${C.CAGG}`}>
@@ -48,7 +93,7 @@ actively refreshed regions to the {C.COLUMNSTORE}. For example:
 1. Set the refresh policy:
 
    ```sql
-   SELECT add_continuous_aggregate_policy('<cagg_name>',
+   SELECT add_continuous_aggregate_policy('<CAGG_NAME>',
      start_offset => INTERVAL '30 days',
      end_offset => INTERVAL '1 day',
      schedule_interval => INTERVAL '1 hour');
@@ -58,8 +103,32 @@ actively refreshed regions to the {C.COLUMNSTORE}. For example:
    `start_offset` in the refresh policy:
 
    ```sql
-   CALL add_columnstore_policy('<cagg_name>', after => INTERVAL '45 days');
+   CALL add_columnstore_policy('<CAGG_NAME>', after => INTERVAL '45 days');
    ```
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM timescaledb_information.jobs WHERE proc_name = 'policy_refresh_continuous_aggregate' AND hypertable_name = '<CAGG_NAME>' AND (config->>'start_offset')::interval = INTERVAL '30 days' AND (config->>'end_offset')::interval = INTERVAL '1 day' AND schedule_interval = INTERVAL '1 hour'
+```
+
+```sql expect=rows
+SELECT 1 FROM timescaledb_information.jobs WHERE proc_name = 'policy_compression' AND hypertable_name = '<CAGG_NAME>' AND (config->>'compress_after')::interval = INTERVAL '45 days'
+```
+
+```sql
+CREATE FUNCTION columnstore_job_id() RETURNS int AS $$ SELECT job_id FROM timescaledb_information.jobs WHERE proc_name = 'policy_compression' AND hypertable_name = '<CAGG_NAME>' $$ LANGUAGE sql;
+CREATE FUNCTION refresh_job_id() RETURNS int AS $$ SELECT job_id FROM timescaledb_information.jobs WHERE proc_name = 'policy_refresh_continuous_aggregate' AND hypertable_name = '<CAGG_NAME>' $$ LANGUAGE sql;
+CALL run_job(columnstore_job_id());
+```
+
+```sql expect=rows
+SELECT 1 FROM timescaledb_information.chunks ch JOIN timescaledb_information.continuous_aggregates c ON ch.hypertable_name = c.materialization_hypertable_name WHERE c.view_name = '<CAGG_NAME>' AND ch.is_compressed AND ch.range_end < now() - INTERVAL '45 days'
+```
+
+```sql expect=no-rows
+SELECT 1 FROM timescaledb_information.chunks ch JOIN timescaledb_information.continuous_aggregates c ON ch.hypertable_name = c.materialization_hypertable_name WHERE c.view_name = '<CAGG_NAME>' AND ch.is_compressed AND ch.range_end > now() - INTERVAL '30 days'
+```
+</TestOnly>
 </NumberedItem>
 </NumberedList>
 
@@ -74,43 +143,31 @@ When you enable `compress_after_refresh` on the refresh policy job, {C.TIMESCALE
 `compress_after_refresh` is a JSONB key on the refresh policy job's `config` and defaults to `false`. Set it with [`alter_job`](/reference/timescaledb/jobs-automation/alter_job):
 
 ```sql
-SELECT alter_job(<job_id>,
+SELECT alter_job(<JOB_ID>,
     config => jsonb_set(
-        (SELECT config FROM _timescaledb_catalog.bgw_job WHERE id = <job_id>),
+        (SELECT config FROM _timescaledb_catalog.bgw_job WHERE id = <JOB_ID>),
         '{compress_after_refresh}', 'true'));
 ```
 
+<TestOnly>
+{/* `<JOB_ID>` is refresh_job_id(), a function that the test creates above. */}
+
+```sql expect=rows
+SELECT 1 FROM timescaledb_information.jobs WHERE job_id = refresh_job_id() AND (config->>'compress_after_refresh')::boolean
+```
+
+```sql
+INSERT INTO conditions SELECT t, 3, 30 FROM generate_series(now() - INTERVAL '20 days', now() - INTERVAL '2 days', INTERVAL '6 hours') AS t;
+CALL run_job(refresh_job_id());
+```
+
+```sql expect=rows
+SELECT 1 FROM <CAGG_NAME> WHERE device = 3 LIMIT 1
+```
+
+```sql expect=rows
+SELECT 1 FROM timescaledb_information.chunks ch JOIN timescaledb_information.continuous_aggregates c ON ch.hypertable_name = c.materialization_hypertable_name WHERE c.view_name = '<CAGG_NAME>' AND ch.is_compressed AND ch.range_end > now() - INTERVAL '30 days'
+```
+</TestOnly>
+
 You must enable {C.HYPERCORE} on the {C.CAGG} first. Otherwise, {C.TIMESCALE_DB} skips the conversion.
-
-<TestPlan>
-target: cloud, self-hosted
-
-1. fork the service
-2. [cloud] select the service
-3. [self-hosted] run SQL: `CREATE EXTENSION IF NOT EXISTS timescaledb;`
-4. run SQL: `CREATE TABLE conditions (time TIMESTAMPTZ NOT NULL, device INTEGER NOT NULL, temperature DOUBLE PRECISION) WITH (tsdb.hypertable, tsdb.partition_column = 'time', tsdb.chunk_interval = '1 day');`
-5. run SQL: `INSERT INTO conditions SELECT t, d, d * 10 + extract(hour FROM t) FROM generate_series(now() - INTERVAL '90 days', now(), INTERVAL '6 hours') AS t, generate_series(1, 2) AS d;`
-6. run SQL: `CREATE MATERIALIZED VIEW conditions_summary_daily WITH (timescaledb.continuous) AS SELECT device, time_bucket(INTERVAL '1 day', time) AS bucket, avg(temperature) FROM conditions GROUP BY device, bucket;`
-7. expect rows: `SELECT 1 FROM timescaledb_information.continuous_aggregates WHERE view_name = 'conditions_summary_daily' AND NOT compression_enabled`
-8. run SQL: `ALTER MATERIALIZED VIEW conditions_summary_daily set (timescaledb.enable_columnstore = true);`
-9. expect rows: `SELECT 1 FROM timescaledb_information.continuous_aggregates WHERE view_name = 'conditions_summary_daily' AND compression_enabled AND materialized_only`
-10. expect rows: `SELECT 1 FROM timescaledb_information.hypertable_columnstore_settings s JOIN timescaledb_information.continuous_aggregates c ON s.hypertable = format('%I.%I', c.materialization_hypertable_schema, c.materialization_hypertable_name)::regclass WHERE c.view_name = 'conditions_summary_daily' AND coalesce(s.segmentby, '') = '' AND s.orderby = 'bucket,device'`
-11. run SQL: `ALTER MATERIALIZED VIEW conditions_summary_daily set (timescaledb.enable_columnstore = false);`
-12. expect rows: `SELECT 1 FROM timescaledb_information.continuous_aggregates WHERE view_name = 'conditions_summary_daily' AND NOT compression_enabled`
-13. run SQL: `ALTER MATERIALIZED VIEW conditions_summary_daily set (timescaledb.enable_columnstore = true);`
-14. run SQL: `SELECT add_continuous_aggregate_policy('conditions_summary_daily', start_offset => INTERVAL '30 days', end_offset => INTERVAL '1 day', schedule_interval => INTERVAL '1 hour');`
-15. expect rows: `SELECT 1 FROM timescaledb_information.jobs WHERE proc_name = 'policy_refresh_continuous_aggregate' AND hypertable_name = 'conditions_summary_daily' AND (config->>'start_offset')::interval = INTERVAL '30 days' AND (config->>'end_offset')::interval = INTERVAL '1 day' AND schedule_interval = INTERVAL '1 hour'`
-16. run SQL: `CALL add_columnstore_policy('conditions_summary_daily', after => INTERVAL '45 days');`
-17. expect rows: `SELECT 1 FROM timescaledb_information.jobs WHERE proc_name = 'policy_compression' AND hypertable_name = 'conditions_summary_daily' AND (config->>'compress_after')::interval = INTERVAL '45 days'`
-18. run SQL: `CREATE FUNCTION columnstore_job_id() RETURNS int AS $$ SELECT job_id FROM timescaledb_information.jobs WHERE proc_name = 'policy_compression' AND hypertable_name = 'conditions_summary_daily' $$ LANGUAGE sql;`
-19. run SQL: `CREATE FUNCTION refresh_job_id() RETURNS int AS $$ SELECT job_id FROM timescaledb_information.jobs WHERE proc_name = 'policy_refresh_continuous_aggregate' AND hypertable_name = 'conditions_summary_daily' $$ LANGUAGE sql;`
-20. run SQL: `CALL run_job(columnstore_job_id());`
-21. expect rows: `SELECT 1 FROM timescaledb_information.chunks ch JOIN timescaledb_information.continuous_aggregates c ON ch.hypertable_name = c.materialization_hypertable_name WHERE c.view_name = 'conditions_summary_daily' AND ch.is_compressed AND ch.range_end < now() - INTERVAL '45 days'`
-22. expect no rows: `SELECT 1 FROM timescaledb_information.chunks ch JOIN timescaledb_information.continuous_aggregates c ON ch.hypertable_name = c.materialization_hypertable_name WHERE c.view_name = 'conditions_summary_daily' AND ch.is_compressed AND ch.range_end > now() - INTERVAL '30 days'`
-23. run SQL: `SELECT alter_job(refresh_job_id(), config => jsonb_set((SELECT config FROM _timescaledb_catalog.bgw_job WHERE id = refresh_job_id()), '{compress_after_refresh}', 'true'));`
-24. expect rows: `SELECT 1 FROM timescaledb_information.jobs WHERE job_id = refresh_job_id() AND (config->>'compress_after_refresh')::boolean`
-25. run SQL: `INSERT INTO conditions SELECT t, 3, 30 FROM generate_series(now() - INTERVAL '20 days', now() - INTERVAL '2 days', INTERVAL '6 hours') AS t;`
-26. run SQL: `CALL run_job(refresh_job_id());`
-27. expect rows: `SELECT 1 FROM conditions_summary_daily WHERE device = 3 LIMIT 1`
-28. expect rows: `SELECT 1 FROM timescaledb_information.chunks ch JOIN timescaledb_information.continuous_aggregates c ON ch.hypertable_name = c.materialization_hypertable_name WHERE c.view_name = 'conditions_summary_daily' AND ch.is_compressed AND ch.range_end > now() - INTERVAL '30 days'`
-</TestPlan>
