@@ -1,9 +1,9 @@
 // Turn a page into the ordered list of SQL steps that its test runs.
 //
-// The page is parsed as MDX (remark with remark-mdx), so fence meta comes from the code node, and
-// imported partials are expanded at the place where the page uses them. The fence meta is read
-// with the parser of Expressive Code, which renders the fences, so the test and the page agree on
-// what the meta says.
+// remark and remark-mdx parse the page as MDX. So the fence meta comes from the code node.
+// This module expands each imported partial at the place where the page uses it.
+// The parser of Expressive Code reads the fence meta. Expressive Code also renders the fences.
+// So the test and the page agree on what the meta says.
 
 import { existsSync, readFileSync } from "node:fs";
 import { MetaOptions } from "@expressive-code/core";
