@@ -14,7 +14,7 @@
 
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -51,6 +51,30 @@ export const MACHINES: Record<string, Spec> = {
     description: "Debian 13 with systemd, sudo and the user reader",
     timeoutMs: 20 * MINUTE,
     dockerfile: "debian.Dockerfile",
+  },
+  // The RPM packages of TimescaleDB, and the Fedora packages of PostgreSQL, exist for x86_64
+  // only. These machines run as amd64: under Rosetta on Apple silicon, and under QEMU on an arm64
+  // Linux host.
+  redhat: {
+    kind: "systemd",
+    description: "Red Hat UBI 9 (amd64) with systemd, sudo and the user reader",
+    timeoutMs: 30 * MINUTE,
+    dockerfile: "redhat.Dockerfile",
+    platform: "linux/amd64",
+  },
+  rocky: {
+    kind: "systemd",
+    description: "Rocky Linux 9 (amd64) with systemd, sudo and the user reader",
+    timeoutMs: 30 * MINUTE,
+    dockerfile: "rocky.Dockerfile",
+    platform: "linux/amd64",
+  },
+  fedora: {
+    kind: "systemd",
+    description: "Fedora 44 (amd64) with systemd, sudo and the user reader",
+    timeoutMs: 30 * MINUTE,
+    dockerfile: "fedora.Dockerfile",
+    platform: "linux/amd64",
   },
   docker: {
     kind: "docker",
@@ -261,16 +285,22 @@ async function startSystemd(machineName: string, spec: Spec, name: string): Prom
   );
   const machine = containerMachine(name, spec.description, "reader", "/home/reader");
   try {
-    const state = await run("docker", [
-      "exec",
-      name,
-      "timeout",
-      "120",
-      "systemctl",
-      "is-system-running",
-      "--wait",
-    ]);
-    const value = state.stdout.trim();
+    // systemctl prints no state until systemd answers on its bus, a moment after the start.
+    const deadline = Date.now() + 120_000;
+    let value = "";
+    while (!value && Date.now() < deadline) {
+      const state = await run("docker", [
+        "exec",
+        name,
+        "timeout",
+        "120",
+        "systemctl",
+        "is-system-running",
+        "--wait",
+      ]);
+      value = state.stdout.trim();
+      if (!value) await sleep(500);
+    }
     if (value !== "running" && value !== "degraded") {
       const failed = await run("docker", ["exec", name, "systemctl", "--failed", "--no-legend"]);
       throw new Error(`systemd did not finish the boot (state "${value}"):\n${failed.stdout}`);
@@ -279,6 +309,41 @@ async function startSystemd(machineName: string, spec: Spec, name: string): Prom
   } catch (error) {
     await machine.stop();
     throw error;
+  }
+}
+
+// The pages on the docker machine use the same container name and port, so one test at a time
+// holds this lock, also across the workers and the runs on this computer. A lock whose process
+// is gone is stale, and the next test takes it.
+const DOCKER_LOCK = join(tmpdir(), "docs-tests-docker.lock");
+
+function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function lockDocker(): Promise<() => void> {
+  for (;;) {
+    try {
+      mkdirSync(DOCKER_LOCK);
+      writeFileSync(join(DOCKER_LOCK, "pid"), String(process.pid));
+      return () => rmSync(DOCKER_LOCK, { recursive: true, force: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      let pid = NaN;
+      try {
+        pid = Number(readFileSync(join(DOCKER_LOCK, "pid"), "utf8"));
+      } catch {
+        // The other test made the folder and did not write its pid yet.
+      }
+      if (!Number.isNaN(pid) && !processAlive(pid))
+        rmSync(DOCKER_LOCK, { recursive: true, force: true });
+      else await sleep(1000);
+    }
   }
 }
 
@@ -343,8 +408,10 @@ export async function startMachine(machineName: string): Promise<Machine> {
       return startTimescaledb(name);
     case "systemd":
       return startSystemd(machineName, spec, name);
-    case "docker":
-      return hostMachine(spec.description, {}, async () => {});
+    case "docker": {
+      const unlock = await lockDocker();
+      return hostMachine(spec.description, {}, async () => unlock());
+    }
     case "kind":
       return startKind(id);
   }
