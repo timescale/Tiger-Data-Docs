@@ -147,13 +147,15 @@ const layoutSchema = z.object({
 
 /**
  * Opts the page in to the SQL tests in `tests/docs/`: the test runs every `sql` fence of the page.
- * `vars` gives the values for the `<NAME>` placeholders in the fences. The object is strict, so
- * an unknown key fails the build. See `tests/docs/README.md`.
+ * `vars` gives the values for the `<NAME>` placeholders in the fences. `skipCloud` gives the reason
+ * why the Tiger Cloud target does not run the page. The object is strict, so an unknown key fails
+ * the build. See `tests/docs/README.md`.
  */
 const testSchema = z.object({
   test: z
     .strictObject({
       vars: z.record(z.string().regex(/^[A-Z][A-Z0-9_]*$/), z.string()).optional(),
+      skipCloud: z.string().trim().min(1).optional(),
     })
     .optional(),
 });

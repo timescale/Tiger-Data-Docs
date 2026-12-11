@@ -18,6 +18,8 @@ export interface TestPage {
   file: string; // absolute path
   rel: string; // relative to the repository root, with forward slashes
   vars: Record<string, string>;
+  products: string[]; // from the `products` frontmatter
+  skipCloud?: string; // why the cloud target does not run the page
   problems: Problem[];
 }
 
@@ -53,10 +55,24 @@ export function findTestPages(root: string): TestPage[] {
       Record<string, unknown> | undefined;
     if (!frontmatter || !("test" in frontmatter)) continue;
     const rel = relPath(root, file);
-    const { vars, problems } = readTestBlock(frontmatter.test, rel);
-    pages.push({ file, rel, vars, problems });
+    const products = Array.isArray(frontmatter.products)
+      ? frontmatter.products.map(String)
+      : [];
+    pages.push({
+      file,
+      rel,
+      products,
+      ...readTestBlock(frontmatter.test, rel),
+    });
   }
   return pages;
+}
+
+// Why the cloud target skips the page, or undefined when it runs the page.
+export function cloudSkipReason(page: TestPage): string | undefined {
+  if (!page.products.includes("cloud"))
+    return "the page is not for Tiger Cloud: its products do not include cloud";
+  return page.skipCloud;
 }
 
 // The same rules as the `test` schema in src/content.config.ts. The build applies that schema.
@@ -64,9 +80,10 @@ export function findTestPages(root: string): TestPage[] {
 export function readTestBlock(
   block: unknown,
   rel: string,
-): { vars: Record<string, string>; problems: Problem[] } {
+): { vars: Record<string, string>; skipCloud?: string; problems: Problem[] } {
   const problems: Problem[] = [];
   const vars: Record<string, string> = {};
+  let skipCloud: string | undefined;
   const problem = (message: string) =>
     problems.push({ file: rel, line: 1, message });
   if (block === null || typeof block !== "object" || Array.isArray(block)) {
@@ -74,6 +91,12 @@ export function readTestBlock(
     return { vars, problems };
   }
   for (const [key, value] of Object.entries(block)) {
+    if (key === "skipCloud") {
+      if (typeof value !== "string" || !value.trim())
+        problem("frontmatter `test.skipCloud` must be the reason, as text");
+      else skipCloud = value;
+      continue;
+    }
     if (key !== "vars") {
       problem(`frontmatter \`test\` has an unknown key "${key}"`);
       continue;
@@ -90,7 +113,7 @@ export function readTestBlock(
       else vars[name] = v;
     }
   }
-  return { vars, problems };
+  return { vars, skipCloud, problems };
 }
 
 // The file that an MDX import names, or null when the import is not an MDX file. The caller

@@ -37,6 +37,8 @@ for (const match of readFileSync(file, "utf8").matchAll(
   const [, name, classname, time, , body = ""] = match;
   if (classname !== "sql.spec.ts") continue;
   const failure = /<(?:error|failure) message="([^"]*)"/.exec(body);
+  // A page that the target does not run. The cloud target gives the reason.
+  const skipped = /<property name="skip" value="([^"]*)"/.exec(body);
   const skips = [
     ...body.matchAll(/<property name="skipped fence" value="([^"]*)"/g),
   ].map((m) => unescape(m[1]));
@@ -47,9 +49,11 @@ for (const match of readFileSync(file, "utf8").matchAll(
       : "passed";
   const detail = failure
     ? unescape(failure[1])
-    : skips.length
-      ? `skipped: ${skips.join("\n")}`
-      : "";
+    : skipped
+      ? unescape(skipped[1])
+      : skips.length
+        ? `skipped: ${skips.join("\n")}`
+        : "";
   rows.push(
     `| ${cell(unescape(name))} | ${result} | ${Number(time).toFixed(1)} s | ${cell(detail)} |`,
   );

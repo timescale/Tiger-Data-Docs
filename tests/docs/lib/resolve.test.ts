@@ -1,7 +1,12 @@
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { makeRepo } from "./fixture.ts";
-import { findTestPages, readTestBlock, resolveImport } from "./resolve.ts";
+import {
+  cloudSkipReason,
+  findTestPages,
+  readTestBlock,
+  resolveImport,
+} from "./resolve.ts";
 
 test("finds only the pages with test in the frontmatter, in path order", () => {
   const root = makeRepo({
@@ -32,6 +37,34 @@ test("reports an unknown key, a bad name and a value that is not a string", () =
     "test.vars.COUNT must be a string; put quotes around it",
     'frontmatter `test` has an unknown key "typo"',
   ]);
+});
+
+test("the cloud target runs a cloud page, and skips an opted-out page or a page that is not for cloud", () => {
+  const root = makeRepo({
+    "src/content/docs/both.mdx":
+      "---\ntitle: Both\nproducts: [cloud, self_hosted]\ntest: {}\n---\n",
+    "src/content/docs/out.mdx":
+      '---\ntitle: Out\nproducts: [cloud]\ntest:\n  skipCloud: "the error"\n---\n',
+    "src/content/docs/self.mdx":
+      "---\ntitle: Self\nproducts:\n  - self_hosted\ntest: {}\n---\n",
+  });
+  const [both, out, self] = findTestPages(root);
+  expect(cloudSkipReason(both)).toBeUndefined();
+  expect(cloudSkipReason(out)).toBe("the error");
+  expect(cloudSkipReason(self)).toBe(
+    "the page is not for Tiger Cloud: its products do not include cloud",
+  );
+  expect([both, out, self].flatMap((p) => p.problems)).toEqual([]);
+});
+
+test("skipCloud needs a reason", () => {
+  for (const value of ["", "  ", true, null]) {
+    expect(
+      readTestBlock({ skipCloud: value }, "p.mdx").problems.map(
+        (p) => p.message,
+      ),
+    ).toEqual(["frontmatter `test.skipCloud` must be the reason, as text"]);
+  }
 });
 
 test("reports a test block that is not an object", () => {
