@@ -3,7 +3,10 @@ name: Doc tests (nightly)
 # Runs the doc tests of doc-tests.yml against several TimescaleDB images, so a
 # new PostgreSQL or TimescaleDB release that breaks a documented statement
 # shows up within a day, not on the next pull request. It also runs them on a
-# new Tiger Cloud service, the product that most readers use. A scheduled run
+# new Tiger Cloud service, the product that most readers use, and it runs the
+# pages with shell fences on the slow machines: the install guides on Ubuntu,
+# Debian, Red Hat, Rocky Linux and Fedora containers, the Docker pages on the
+# Docker of the runner, and the Kubernetes pages on a kind cluster. A scheduled run
 # that fails opens a tracking issue, or updates the open one in place. A
 # scheduled run that passes closes the open issue. A manual run does not change
 # issues. This workflow is not part of the required gate in ci.yml.
@@ -15,8 +18,8 @@ on:
     inputs:
       target:
         description: >-
-          The tests to run: "local" runs the images, "cloud" runs Tiger Cloud,
-          "all" runs both. A scheduled run runs all.
+          The tests to run: "local" runs the images and the machines, "cloud"
+          runs Tiger Cloud, "all" runs both. A scheduled run runs all.
         type: choice
         options: [all, local, cloud]
         default: all
@@ -63,6 +66,69 @@ jobs:
       target: cloud
     secrets: inherit # zizmor: ignore[secrets-inherit]
 
+  # The pages with shell fences on the machines that do not run on pull
+  # requests (tests/docs/lib/machines.ts), one job for each machine. Each job
+  # runs every test on its machine. The RPM packages of TimescaleDB and the
+  # Fedora packages of PostgreSQL exist for x86_64 only, so the redhat, rocky
+  # and fedora machines run as amd64 under QEMU on these arm64 runners.
+  machines:
+    name: Doc tests (${{ matrix.machine }} machine)
+    if: ${{ inputs.target != 'cloud' }}
+    runs-on: runs-on/fleet=linux-2cpu/env=ue1
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu, debian, redhat, rocky, fedora, docker, kind]
+    steps:
+      - uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2.7.1
+
+      - name: Check out the docs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # kind and kubectl are for the kind machine. The terminal of the tests
+      # needs python3, which the runner has.
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          tools: node,pnpm,kind,kubectl
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Set up amd64 emulation
+        if: ${{ contains(fromJSON('["redhat", "rocky", "fedora"]'), matrix.machine) }}
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: amd64
+
+      # The Docker pages run psql on the runner, as the install guide says.
+      - name: Show the tools of the runner
+        if: ${{ matrix.machine == 'docker' }}
+        run: |
+          docker version --format 'Docker {{.Server.Version}}'
+          psql --version
+
+      - name: Run the tests
+        env:
+          MACHINE: ${{ matrix.machine }}
+          DOCS_TEST_MACHINES: ${{ matrix.machine }}
+          DOCS_TEST_GLOBAL_MINUTES: "80"
+        run: pnpm test:docs --project shell --grep "@machine:$MACHINE"
+
+      - name: Upload the JUnit file
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: doc-tests-machine-${{ matrix.machine }}-junit
+          path: tests/docs/test-results/junit.xml
+          if-no-files-found: warn
+
+      - name: Write the summary
+        if: ${{ !cancelled() }}
+        run: node tests/docs/junit-summary.mjs tests/docs/test-results/junit.xml >> "$GITHUB_STEP_SUMMARY"
+
   # A cancelled run cannot delete its service. This job deletes the doc-test
   # services (named docs-ci-...) that are older than three hours, and nothing
   # else. Then it lists the doc-test services that are left, by name. See
@@ -99,7 +165,7 @@ jobs:
   # Only a scheduled run changes the tracking issue. A manual run is skipped.
   tracking-issue:
     name: Update the tracking issue
-    needs: [doc-tests, doc-tests-cloud, cloud-cleanup]
+    needs: [doc-tests, doc-tests-cloud, cloud-cleanup, machines]
     if: ${{ always() && github.event_name == 'schedule' }}
     runs-on: runs-on/fleet=linux-2cpu/env=ue1
     timeout-minutes: 5
@@ -112,8 +178,8 @@ jobs:
       - name: Open, update or close the tracking issue
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
-          # The images, the Tiger Cloud service, and the cleanup of old services.
-          RESULTS: ${{ needs.doc-tests.result }} ${{ needs.doc-tests-cloud.result }} ${{ needs.cloud-cleanup.result }}
+          # The images, the Tiger Cloud service, the cleanup of old services, and the machines.
+          RESULTS: ${{ needs.doc-tests.result }} ${{ needs.doc-tests-cloud.result }} ${{ needs.cloud-cleanup.result }} ${{ needs.machines.result }}
         with:
           script: |
             const marker = "<!-- doc-tests-nightly -->";
@@ -137,7 +203,7 @@ jobs:
               }
               return;
             }
-            // The name of each failed job holds its image, or Tiger Cloud.
+            // The name of each failed job holds its image, Tiger Cloud, or its machine.
             const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, { ...repo, run_id: context.runId, per_page: 100 });
             const failed = jobs.filter((j) => j.conclusion === "failure").map((j) => `- [${j.name}](${j.html_url})`);
             const details = [`Failed jobs (${failed.length}):`, "", ...failed, "", "The summary of each job lists the failed pages, with the file and line of the fence that failed."].join("\n");

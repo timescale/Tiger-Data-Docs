@@ -31,7 +31,8 @@ export default defineConfig({
   // Stop the whole run before the 20-minute limit of the job in
   // .github/workflows/doc-tests.yml. Then Playwright writes junit.xml and the job
   // fails, so the nightly updates its tracking issue. A cancelled job does neither.
-  globalTimeout: 15 * 60_000,
+  // The nightly jobs of the slow machines set a longer limit.
+  globalTimeout: Number(process.env.DOCS_TEST_GLOBAL_MINUTES || 15) * 60_000,
   reporter,
   projects: [
     // Tests of the harness. They need no database.
