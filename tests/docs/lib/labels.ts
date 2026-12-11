@@ -16,6 +16,9 @@ import { relPath } from "./resolve.ts";
 
 const ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 
+// A JSX element with its attributes. A text attribute has a string value.
+type JsxNode = Node & { attributes?: { name?: string; value?: unknown }[] };
+
 // Each text in code font on the page and in the partials that it renders. A code fence does not
 // count. <TestOnly> and <TestPlan> render nothing, so their text does not count either.
 export function codeSpans(pageFile: string, root: string): Set<string> {
@@ -41,6 +44,16 @@ export function codeSpans(pageFile: string, root: string): Set<string> {
           node.type === "mdxJsxTextElement"
         ) {
           if (node.name === "TestPlan" || node.name === "TestOnly") continue;
+          // NumberedItem renders each backtick span of a text title as code. A title in braces is
+          // a JavaScript expression, and its backticks are not code.
+          if (node.name === "NumberedItem")
+            for (const attribute of (node as JsxNode).attributes ?? [])
+              if (
+                attribute.name === "title" &&
+                typeof attribute.value === "string"
+              )
+                for (const [, span] of attribute.value.matchAll(/`([^`]+)`/g))
+                  spans.add(span);
           const partial = node.name ? imports.get(node.name) : undefined;
           if (partial) {
             if (!existsSync(partial))

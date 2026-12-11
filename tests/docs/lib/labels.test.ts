@@ -64,6 +64,25 @@ test("collects the code spans of the page and of the partials that it renders", 
   );
 });
 
+test("collects the backtick spans of a NumberedItem title, which renders them as code", () => {
+  const root = makeRepo({
+    "src/content/docs/page.mdx": [
+      'import { NumberedList, NumberedItem } from "@components/NumberedList";',
+      "",
+      "<NumberedList>",
+      '<NumberedItem title="Click `Operations` > `Security`, then `Apply`">',
+      "</NumberedItem>",
+      "<NumberedItem title={`In ${C.CONSOLE}, select it`}>",
+      "</NumberedItem>",
+      '<Other title="Not `rendered as code`" />',
+      "</NumberedList>",
+      "",
+    ].join("\n"),
+  });
+  const spans = codeSpans(join(root, "src/content/docs/page.mdx"), root);
+  expect([...spans].sort()).toEqual(["Apply", "Operations", "Security"]);
+});
+
 test("fails when a partial that the page renders does not exist", () => {
   const root = makeRepo({
     "src/content/docs/page.mdx":
