@@ -240,19 +240,25 @@ function buildImage(machineName: string, spec: Spec): Promise<string> {
   const tag = `docs-tests/${machineName}`;
   let build = builds.get(tag);
   if (!build) {
-    build = check(
-      `docker build of ${spec.dockerfile}`,
-      run("docker", [
-        "build",
-        "--quiet",
-        ...(spec.platform ? ["--platform", spec.platform] : []),
-        "--tag",
-        tag,
-        "--file",
-        join(MACHINE_DIR, spec.dockerfile!),
-        MACHINE_DIR,
-      ]),
-    ).then(() => tag);
+    // A pull of the base image can fail for a moment at the registry, so a failed build gets a
+    // second try.
+    const once = () =>
+      check(
+        `docker build of ${spec.dockerfile}`,
+        run("docker", [
+          "build",
+          "--quiet",
+          ...(spec.platform ? ["--platform", spec.platform] : []),
+          "--tag",
+          tag,
+          "--file",
+          join(MACHINE_DIR, spec.dockerfile!),
+          MACHINE_DIR,
+        ]),
+      );
+    build = once()
+      .catch(() => sleep(10_000).then(once))
+      .then(() => tag);
     builds.set(tag, build);
   }
   return build;
@@ -285,10 +291,11 @@ async function startSystemd(machineName: string, spec: Spec, name: string): Prom
   );
   const machine = containerMachine(name, spec.description, "reader", "/home/reader");
   try {
-    // systemctl prints no state until systemd answers on its bus, a moment after the start.
+    // systemctl prints no state, or "offline", until systemd answers on its bus, a moment after
+    // the start. On a busy computer that moment can be long.
     const deadline = Date.now() + 120_000;
     let value = "";
-    while (!value && Date.now() < deadline) {
+    while ((!value || value === "offline") && Date.now() < deadline) {
       const state = await run("docker", [
         "exec",
         name,
@@ -299,7 +306,7 @@ async function startSystemd(machineName: string, spec: Spec, name: string): Prom
         "--wait",
       ]);
       value = state.stdout.trim();
-      if (!value) await sleep(500);
+      if (!value || value === "offline") await sleep(500);
     }
     if (value !== "running" && value !== "degraded") {
       const failed = await run("docker", ["exec", name, "systemctl", "--failed", "--no-legend"]);
