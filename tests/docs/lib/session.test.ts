@@ -1,7 +1,7 @@
 // The session on this computer, with bash and a small stand-in for psql, so the test needs no
 // Docker and no PostgreSQL. It needs python3, for lib/pty-bridge.py.
 
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
@@ -29,8 +29,14 @@ while true; do
 done
 `;
 
+const dirs: string[] = [];
+test.afterAll(() => {
+  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+});
+
 async function start() {
   const dir = mkdtempSync(join(tmpdir(), "docs-tests-session-"));
+  dirs.push(dir);
   writeFileSync(join(dir, "psql"), FAKE_PSQL);
   chmodSync(join(dir, "psql"), 0o755);
   return Session.start(["bash", "--noprofile", "--norc", "--noediting", "-i"], {
