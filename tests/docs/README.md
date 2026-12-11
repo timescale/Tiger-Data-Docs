@@ -219,6 +219,17 @@ sudo apt install postgresql-client-18
 A prompt that no answer covers stops the command, and the step fails after five minutes without
 output (`DOCS_TEST_IDLE_SECONDS`), with the last output in the message.
 
+A command that keeps running, such as a server in the foreground, needs `ready` with the text
+that it prints when it is ready. The step passes when the text appears, and the command runs on
+while the next fences with `user` check it. The next fence that needs the terminal stops it with
+Ctrl-C, as a reader does:
+
+````mdx
+```bash ready="listening on IPv4 address"
+docker run -i -t -e POSTGRES_PASSWORD=<PASSWORD> timescale/timescaledb:latest-pg18
+```
+````
+
 ### Shell fixtures
 
 A shell fence in `<TestOnly>` runs in the same terminal. These keys change that:

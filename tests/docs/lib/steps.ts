@@ -40,10 +40,11 @@ export interface MachineStep {
   answers: Answer[];
   user?: string; // a shell fence with `user` runs outside the session, as this user
   cleanup?: boolean; // a shell fence with `cleanup` runs at the end of the test
+  ready?: string; // the command keeps running after this text appears
 }
 
 // The keys that the test reads on a shell fence.
-const SHELL_KEYS = "notest, answer, user and cleanup";
+const SHELL_KEYS = "notest, answer, ready, user and cleanup";
 const USER_NAME = /^[a-z_][a-z0-9_-]*$/;
 
 // Keys that a reply can name instead of text.
@@ -77,7 +78,7 @@ function oddPlaceholders(
 
 type ShellMeta = Pick<
   MachineStep,
-  "kind" | "reason" | "answers" | "user" | "cleanup"
+  "kind" | "reason" | "answers" | "user" | "cleanup" | "ready"
 >;
 
 // Read the test keys of a shell fence. Report each problem, and return null when there is one.
@@ -89,6 +90,7 @@ export function readShellMeta(
   let notest: string | undefined;
   let user: string | undefined;
   let cleanup = false;
+  let ready: string | undefined;
   const answers: Answer[] = [];
   let ok = true;
   const fail = (message: string) => {
@@ -103,6 +105,7 @@ export function readShellMeta(
     if (key === "notest") notest = value;
     else if (key === "user") user = value;
     else if (key === "cleanup") cleanup = true;
+    else if (key === "ready") ready = value;
     else if (key === "answer") {
       const at = value.lastIndexOf("=>");
       const prompt = at < 0 ? "" : value.slice(0, at).trim();
@@ -129,8 +132,8 @@ export function readShellMeta(
       fail(
         'notest needs a reason: notest="why the test does not run this fence"',
       );
-    if (answers.length || user !== undefined || cleanup)
-      fail("notest excludes the fence; remove answer, user and cleanup");
+    if (answers.length || user !== undefined || cleanup || ready !== undefined)
+      fail("notest excludes the fence; remove answer, ready, user and cleanup");
     return ok ? { kind: "skip", reason: notest, answers: [] } : null;
   }
   if (user !== undefined && !USER_NAME.test(user))
@@ -139,12 +142,16 @@ export function readShellMeta(
     fail(
       "cleanup goes on a fence in <TestOnly> only: a reader runs a visible fence in page order",
     );
-  if (user !== undefined && answers.length)
+  if (user !== undefined && (answers.length || ready !== undefined))
     fail(
-      "a fence with user runs without a terminal, so it cannot answer prompts",
+      "a fence with user runs without a terminal, so it cannot answer prompts or keep running",
     );
+  if (ready !== undefined && !ready.trim())
+    fail('ready needs the text that the command prints when it is ready: ready="text"');
+  if (ready !== undefined && cleanup)
+    fail("a cleanup fence cannot keep running");
   if (!ok) return null;
-  return { kind: "run", answers, user, cleanup: cleanup || undefined };
+  return { kind: "run", answers, user, cleanup: cleanup || undefined, ready };
 }
 
 interface Attribute {

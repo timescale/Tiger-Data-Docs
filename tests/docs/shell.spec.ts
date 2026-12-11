@@ -35,7 +35,7 @@ async function runStep(machine: Machine, session: Session, step: MachineStep): P
         );
       return;
     }
-    await session.shell(step.text, step.answers);
+    await session.shell(step.text, step.answers, step.ready);
     return;
   }
   if (!step.hidden && session.inPsql && (step.kind === "run" || step.kind === "error")) {

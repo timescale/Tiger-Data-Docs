@@ -139,3 +139,17 @@ test("sends the rest of a fence to psql when a line of the fence opens it", asyn
     await session.close();
   }
 });
+
+test("leaves a command with ready running, and stops it before the next fence", async () => {
+  const session = await start();
+  try {
+    await session.shell('echo starting; echo "server is ready"; sleep 600', [], "server is ready");
+    // The next fence stops the command with Ctrl-C.
+    await session.shell("echo after", []);
+    await expect(session.shell("echo done", [], "never printed")).rejects.toThrow(
+      'the command finished, and "never printed" did not appear',
+    );
+  } finally {
+    await session.close();
+  }
+});

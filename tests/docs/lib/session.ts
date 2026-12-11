@@ -11,6 +11,9 @@
 //   test waits for it after each line. An `ERROR:` in the output fails the fence.
 // - A shell fence that starts with a backslash is a psql command (`\password postgres`), so it
 //   goes to psql too. Any other shell fence quits psql first, with `\q`, as a reader does.
+// - A fence with `ready` starts a command that keeps running, such as a server. The step passes
+//   when the text appears, and the command runs on. The next fence that needs the terminal stops
+//   it with Ctrl-C, as a reader does.
 
 import type { Answer } from "./steps.ts";
 import { tail, Terminal, TerminalError } from "./terminal.ts";
@@ -41,10 +44,12 @@ export interface SessionOptions {
 type Found =
   | { kind: "status"; status: number }
   | { kind: "more" }
-  | { kind: "psql"; continued: boolean };
+  | { kind: "psql"; continued: boolean }
+  | { kind: "ready" };
 
 export class Session {
-  private mode: "shell" | "psql" = "shell";
+  private mode: "shell" | "psql" | "running" = "shell";
+  private ready: string | undefined; // the text that the current fence waits for
   private cursor = 0; // the output before this index belongs to earlier steps
 
   private constructor(
@@ -85,6 +90,10 @@ export class Session {
         value: { kind: "status", status: Number(status[1]) },
         end: status.index + status[0].length,
       };
+    if (this.ready) {
+      const at = text.indexOf(this.ready);
+      if (at >= 0) return { value: { kind: "ready" }, end: at + this.ready.length };
+    }
     if (this.mode === "shell" && text.endsWith(MORE))
       return { value: { kind: "more" }, end: text.length };
     const prompt = PSQL_PROMPT.exec(text);
@@ -115,20 +124,33 @@ export class Session {
     return found;
   }
 
-  // Run a shell fence. Throws when a command fails.
-  async shell(text: string, answers: Answer[]): Promise<void> {
+  // Run a shell fence. Throws when a command fails. With `ready`, the fence passes when that text
+  // appears, and its command keeps running.
+  async shell(text: string, answers: Answer[], ready?: string): Promise<void> {
+    if (this.mode === "running") await this.interrupt();
     const start = this.cursor;
     const lines = text.replace(/\s+$/, "").split("\n");
     if (this.mode === "psql" && !lines[0].trimStart().startsWith("\\"))
       await this.quitPsql();
     let more = false;
-    for (const line of lines) {
+    for (const [i, line] of lines.entries()) {
       if (this.mode === "psql") {
         await this.psqlLine(line, answers);
         continue;
       }
       if (!more && !line.trim()) continue;
-      const found = await this.line(line, answers);
+      this.ready = ready;
+      const found = await this.line(line, answers).finally(() => {
+        this.ready = undefined;
+      });
+      if (found.kind === "ready") {
+        this.mode = "running";
+        if (i < lines.length - 1)
+          throw new TerminalError(
+            `"${ready}" appeared before the last line of the fence\n${tail(this.terminal.text().slice(start))}`,
+          );
+        return;
+      }
       more = found.kind === "more";
       if (found.kind === "status" && found.status !== 0)
         throw new TerminalError(
@@ -139,13 +161,28 @@ export class Session {
       throw new TerminalError(
         "the fence ends in the middle of a command: the shell waits for more input",
       );
+    if (ready !== undefined)
+      throw new TerminalError(
+        `the command finished, and "${ready}" did not appear\n${tail(this.terminal.text().slice(start))}`,
+      );
     if (this.mode === "psql") this.checkPsql(start);
+  }
+
+  // Stop the command that keeps running, with Ctrl-C.
+  async interrupt(): Promise<void> {
+    if (this.mode !== "running") return;
+    this.terminal.write("\x03");
+    const found = await this.wait([]);
+    if (found.kind !== "status")
+      throw new TerminalError(`the command did not stop after Ctrl-C\n${this.output()}`);
+    this.mode = "shell";
   }
 
   // Type a sql fence into the open psql. Throws when psql reports an error, or when it waits for
   // the end of a statement after the last line. With `error`, it throws unless psql reports an
   // error that contains that text.
   async sql(text: string, error?: string): Promise<void> {
+    if (this.mode !== "psql") throw new TerminalError("no psql is open in the terminal");
     const start = this.cursor;
     let last: Found | undefined;
     for (const line of text.replace(/\s+$/, "").split("\n")) {

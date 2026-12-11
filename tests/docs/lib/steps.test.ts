@@ -89,13 +89,13 @@ test("reports bad shell meta, odd placeholders and a missing value", () => {
     ),
   });
   expect(problems.map((p) => [p.line, p.message])).toEqual([
-    [12, 'unknown fence meta "typo"; the test knows notest, answer, user and cleanup on a shell fence'],
+    [12, 'unknown fence meta "typo"; the test knows notest, answer, ready, user and cleanup on a shell fence'],
     [16, 'answer needs a prompt and a reply: answer="Do you want to continue? [Y/n] => Y" (use <Enter> for an empty reply)'],
     [20, 'notest needs a reason: notest="why the test does not run this fence"'],
-    [24, "notest excludes the fence; remove answer, user and cleanup"],
+    [24, "notest excludes the fence; remove answer, ready, user and cleanup"],
     [28, "cleanup goes on a fence in <TestOnly> only: a reader runs a visible fence in page order"],
     [32, 'user "Root" is not a user name'],
-    [36, "a fence with user runs without a terminal, so it cannot answer prompts"],
+    [36, "a fence with user runs without a terminal, so it cannot answer prompts or keep running"],
     [40, "</a/local/data/folder> is not a placeholder that the test can fill; write it as <A_LOCAL_DATA_FOLDER> and give it a value in test.vars"],
     [41, "<source host> is not a placeholder that the test can fill; write it as <SOURCE_HOST> and give it a value in test.vars"],
     [45, "placeholder <MISSING> has no value in test.vars"],
