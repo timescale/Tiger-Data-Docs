@@ -14,7 +14,14 @@
 // - A fence with `ready` starts a command that keeps running, such as a server. The step passes
 //   when the text appears, and the command runs on. The next fence that needs the terminal stops
 //   it with Ctrl-C, as a reader does.
+//
+// The test presses Ctrl-C only when the command owns the terminal. The ready text can come before
+// that moment, for example from an `echo` before the command. A Ctrl-C in that moment goes to
+// bash, not to the command. bash then stops the list and prints its status line, or waits for the
+// command, and the command keeps the terminal. Then the shell cannot read the next line, and the
+// session hangs. A reader presses Ctrl-C much later, when the command owns the terminal.
 
+import { spawn } from "node:child_process";
 import { errorMessage } from "./psql-error.ts";
 import type { Answer } from "./steps.ts";
 import { tail as lastLines, Terminal, TerminalError } from "./terminal.ts";
@@ -40,17 +47,81 @@ const PROMPT_START = /^[^\s=]*[=^!\-'"$(*][*!?]?[#>] /gm;
 const PSQL_ERROR =
   /(?:^|[#>] )(?:(?:ERROR|FATAL|PANIC): {2}|psql:.*\berror\b|invalid command \\)/m;
 
-// The line that sets up the shell. `stty -echo` keeps the typed lines out of the output.
+// The line that sets up the shell. `stty -echo` keeps the typed lines out of the output. The shell
+// prints its process ID once, for the check of the terminal.
 const SETUP = [
   "stty -echo",
   "unset HISTFILE",
   "PS1=''",
   `PS2='${MORE}'`,
+  `printf "@@doctest:pid:%s@@\\n" "$$"`,
   `PROMPT_COMMAND='printf "@@doctest:status:%s@@\\n" "$?"'`,
 ].join("; ");
+const PID = /@@doctest:pid:(\d+)@@/;
+
+// Who owns the terminal of the shell. `pgrp` is the process group of the shell, and `shell` is its
+// program. `foreground` is the process group that owns the terminal, and `job` is the program of
+// its first process.
+export interface TerminalOwner {
+  pgrp: number;
+  shell: string;
+  foreground: number;
+  job?: string;
+}
+
+// True when a command that the shell started owns the terminal, so that a Ctrl-C goes to it. Just
+// after the fork, the new process owns the terminal, but it still runs the program of the shell,
+// and it still catches SIGINT as the shell does. A Ctrl-C in that moment gets lost. After the
+// exec, the process runs the program of the command.
+export function commandOwnsTerminal(owner: TerminalOwner): boolean {
+  return owner.foreground !== owner.pgrp && owner.job !== undefined && owner.job !== owner.shell;
+}
+
+function output(command: string, args: string[]): Promise<string> {
+  return new Promise((resolve) => {
+    const child = spawn(command, args);
+    let text = "";
+    child.stdout.on("data", (chunk) => (text += chunk));
+    child.on("error", () => resolve(""));
+    child.on("close", () => resolve(text));
+  });
+}
+
+// Read the owner of the terminal with ps, on this computer. Returns undefined when ps cannot tell.
+export async function hostTerminalOwner(pid: number): Promise<TerminalOwner | undefined> {
+  const shell = (await output("ps", ["-o", "tpgid=,pgid=,comm=", "-p", String(pid)])).trim();
+  const [foreground, pgrp] = shell.split(/\s+/, 2).map(Number);
+  if (!Number.isInteger(foreground) || !Number.isInteger(pgrp)) return undefined;
+  const program = shell.replace(/^\s*\S+\s+\S+\s+/, "");
+  const job = (await output("ps", ["-o", "comm=", "-p", String(foreground)])).trim();
+  return { pgrp, shell: program, foreground, job: job || undefined };
+}
+
+// Read the owner of the terminal from /proc/<pid>/stat of the shell, and from /proc/<pgid>/stat of
+// the process group that owns the terminal, one line each, on Linux. The program is in
+// parentheses. The fields after it are: state, parent, process group, session, terminal, and the
+// process group that owns the terminal.
+export function parseProcStat(text: string): TerminalOwner | undefined {
+  const [shellLine, jobLine = ""] = text.split("\n");
+  const fields = shellLine.slice(shellLine.lastIndexOf(")") + 1).trim().split(/\s+/);
+  const [pgrp, foreground] = [Number(fields[2]), Number(fields[5])];
+  const program = (line: string) => /\((.*)\)/.exec(line)?.[1];
+  const shell = program(shellLine);
+  if (shell === undefined || !Number.isInteger(pgrp) || !Number.isInteger(foreground))
+    return undefined;
+  return { pgrp, shell, foreground, job: program(jobLine) };
+}
+
+// The script that prints the two lines for parseProcStat. Every Linux image has sh and /proc.
+export function procStatScript(pid: number): string {
+  return `read -r s < /proc/${pid}/stat && echo "$s" && set -- \${s##*)} && cat /proc/$6/stat 2>/dev/null`;
+}
 
 export interface SessionOptions {
   idleMs: number; // the longest silence while a command runs
+  // Reads which process group owns the terminal of the shell with this process ID. The default
+  // reads it with ps on this computer.
+  terminalOwner?: (pid: number) => Promise<TerminalOwner | undefined>;
 }
 
 type Found =
@@ -63,6 +134,7 @@ export class Session {
   private mode: "shell" | "psql" | "running" = "shell";
   private ready: string | undefined; // the text that the current fence waits for
   private cursor = 0; // the output before this index belongs to earlier steps
+  private pid = 0; // the process ID of the shell
 
   private constructor(
     private terminal: Terminal,
@@ -81,8 +153,10 @@ export class Session {
     // new PROMPT_COMMAND.
     session.terminal.write(`${SETUP}\r`);
     const found = await session.wait([], 60_000);
-    if (found.kind !== "status")
+    const pid = PID.exec(session.terminal.text());
+    if (found.kind !== "status" || !pid)
       throw new Error(`the shell did not start:\n${session.output()}`);
+    session.pid = Number(pid[1]);
     return session;
   }
 
@@ -196,22 +270,39 @@ export class Session {
     if (this.mode === "psql") this.checkPsql(start);
   }
 
-  // Stop the command that keeps running, with Ctrl-C. A Ctrl-C that comes while the shell starts
-  // the command can get lost, so the test presses it again after two quiet seconds.
+  // A status line in the output after the cursor, or undefined. It does not wait.
+  private statusNow(): { status: number; end: number } | undefined {
+    const match = STATUS.exec(this.terminal.text().slice(this.cursor));
+    return match
+      ? { status: Number(match[1]), end: this.cursor + match.index + match[0].length }
+      : undefined;
+  }
+
+  // Stop the command that keeps running, with Ctrl-C, as a reader does. The test presses Ctrl-C
+  // when the command owns the terminal (see the top of the file), and the status line of the
+  // shell confirms the stop.
   async interrupt(): Promise<void> {
     if (this.mode !== "running") return;
-    for (let attempt = 1; ; attempt++) {
-      this.terminal.write("\x03");
-      try {
-        const found = await this.wait([], 2000);
-        if (found.kind !== "status") continue;
+    const owner = this.options.terminalOwner ?? hostTerminalOwner;
+    const deadline = Date.now() + this.options.idleMs;
+    for (;;) {
+      // The command can end by itself. Then the shell printed its status line already.
+      const done = this.statusNow();
+      if (done) {
+        this.cursor = done.end;
         this.mode = "shell";
         return;
-      } catch (error) {
-        if (attempt >= 5)
-          throw new TerminalError(`the command did not stop after Ctrl-C\n${this.output()}`);
       }
+      const groups = await owner(this.pid);
+      // The command owns the terminal. When the test cannot tell, it presses Ctrl-C now.
+      if (!groups || commandOwnsTerminal(groups) || Date.now() > deadline) break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
     }
+    this.terminal.write("\x03");
+    const found = await this.wait([]);
+    if (found.kind !== "status")
+      throw new TerminalError(`the command did not stop after Ctrl-C\n${this.output()}`);
+    this.mode = "shell";
   }
 
   // Type a sql fence into the open psql. Throws when psql reports an error, or when it waits for

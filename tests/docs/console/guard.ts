@@ -20,12 +20,22 @@ const SQL_EDITOR_CALLS = new Set([
 // names. It may run on the run's own service only.
 const QUERY_CALLS = new Set(["/api/executeQuery"]);
 
-// What one spec may change: the mutations that it names, and only on the services with these IDs.
-// The IDs are the run's own service and the read replica sets of that service.
+// What one spec may change: the mutations that it names, only on the run's own service and on the
+// read replica sets of that service. A mutation in replicaSetOnly may act on a read replica set
+// only, never on the service itself: DeleteService, for example.
 export interface Allowance {
   mutations: string[];
-  serviceIds: string[];
+  replicaSetOnly: string[];
+  serviceId: string;
+  replicaSetIds: string[];
 }
+
+const NOTHING: Allowance = {
+  mutations: [],
+  replicaSetOnly: [],
+  serviceId: "",
+  replicaSetIds: [],
+};
 
 interface Operation {
   operationName?: string;
@@ -49,8 +59,11 @@ export function refusal(
   method: string,
   url: string,
   body: string | null,
-  allowance: Allowance = { mutations: [], serviceIds: [] },
+  allowance: Allowance = NOTHING,
 ): string | undefined {
+  const ownIds = [allowance.serviceId, ...allowance.replicaSetIds].filter(
+    Boolean,
+  );
   if (method === "GET") return undefined;
   const path = new URL(url).pathname;
   if (SQL_EDITOR_CALLS.has(path)) return undefined;
@@ -61,8 +74,7 @@ export function refusal(
     } catch {
       return `${method} ${path} that is not JSON`;
     }
-    return typeof serviceId === "string" &&
-      allowance.serviceIds.includes(serviceId)
+    return typeof serviceId === "string" && ownIds.includes(serviceId)
       ? undefined
       : `${method} ${path} for a service that is not the run's own`;
   }
@@ -86,8 +98,16 @@ export function refusal(
     if (!allowance.mutations.includes(name)) return `mutation ${name}`;
     // The spec may send this mutation, but only for the run's own service: the variables must
     // name it, and each value of a key such as serviceId must be one of the allowed IDs.
+    const allowed = allowance.replicaSetOnly.includes(name)
+      ? allowance.replicaSetIds
+      : ownIds;
     const values = strings(operation.variables);
-    const ours = (id: string) => allowance.serviceIds.includes(id);
+    if (
+      allowance.replicaSetOnly.includes(name) &&
+      values.some(([, value]) => value === allowance.serviceId)
+    )
+      return `mutation ${name} for the run's service itself, which the spec allows for a read replica set only`;
+    const ours = (id: string) => allowed.includes(id);
     if (
       !values.some(([, value]) => ours(value)) ||
       values.some(([key, value]) => /service_?ids?$/i.test(key) && !ours(value))
