@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { test } from "@playwright/test";
 import { pageDatabase, psql, releaseDatabase, target } from "./lib/db.ts";
 import { extractSteps, type Step } from "./lib/extract.ts";
+import { errorMessage } from "./lib/psql-error.ts";
 import { cloudSkipReason, findTestPages } from "./lib/resolve.ts";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
@@ -58,9 +59,11 @@ async function runStep(database: string, step: Step): Promise<void> {
       throw new Error(
         `${where}: the statement succeeded, but an error with "${step.error}" was expected`,
       );
-    if (!result.stderr.includes(step.error!)) {
+    // Read only the error message. The rest of stderr can contain the text by accident.
+    // The failure shows all of stderr, because DETAIL and HINT help to find the cause.
+    if (!errorMessage(result.stderr)?.includes(step.error!)) {
       throw new Error(
-        `${where}: the error does not contain "${step.error}"${output(result.stderr)}`,
+        `${where}: the error message does not contain "${step.error}"${output(result.stderr)}`,
       );
     }
   }
@@ -69,6 +72,8 @@ async function runStep(database: string, step: Step): Promise<void> {
 const cloud = target() === "cloud";
 
 for (const page of findTestPages(ROOT)) {
+  // A page with a machine runs its sql fences with its shell fences, in shell.spec.ts.
+  if (page.machine || page.variants) continue;
   test(page.rel, async () => {
     const notOnCloud = cloud ? cloudSkipReason(page) : undefined;
     // The reason goes to the console and to the JUnit file, as the "skip" annotation.
@@ -95,12 +100,15 @@ for (const page of findTestPages(ROOT)) {
         line: step.line,
         column: 1,
       };
-      if (step.kind === "skip") {
+      // A fence with skipCloud is a skip on the cloud target only.
+      const reason =
+        step.kind === "skip" ? step.reason : cloud ? step.skipCloud : undefined;
+      if (reason) {
         // The annotation goes to the JUnit file. The log line goes to the console.
-        const skip = `${where}: ${step.reason}`;
+        const skip = `${where}: ${reason}`;
         test.info().annotations.push({ type: "skipped fence", description: skip });
         console.log(`skipped ${skip}`);
-        await test.step(where, (info) => info.skip(true, step.reason), {
+        await test.step(where, (info) => info.skip(true, reason), {
           location,
         });
         continue;

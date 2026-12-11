@@ -1,7 +1,7 @@
 # Doc tests
 
-These tests run the SQL that a page shows to readers. The code fences on the page are the test, so
-the test and the page cannot drift apart.
+These tests run the SQL and the shell commands that a page shows to readers. The code fences on
+the page are the test, so the test and the page cannot drift apart.
 
 ## Run the tests
 
@@ -11,6 +11,7 @@ You need Docker and the dependencies of the repository (`pnpm install`).
 pnpm test:docs                       # all tests
 pnpm test:docs -g real-time          # only the pages with "real-time" in the path
 pnpm test:docs --project unit        # only the tests of the harness, no Docker needed
+pnpm test:docs --project shell       # only the pages with shell fences
 ```
 
 The run starts a `timescale/timescaledb-ha` container, gives each page a new database with the
@@ -22,7 +23,9 @@ DOCS_TEST_IMAGE=timescale/timescaledb-ha:pg18 pnpm test:docs
 ```
 
 Each weekday, `.github/workflows/doc-tests-nightly.yml` runs the tests against several images, so a
-new release that breaks a page shows up in a tracking issue with the `doc-tests` label.
+new release that breaks a page shows up in a tracking issue with the `doc-tests` label. It also
+runs the pages with shell fences on each machine that does not run by default (see
+[Pages with shell fences](#pages-with-shell-fences)).
 
 To use a server of your own, set `DOCS_TEST_PGURL` to a `postgres://` URL. The tests then use the
 `psql` on your machine and create one database for each page on that server, and they ignore
@@ -45,24 +48,32 @@ DOCS_TEST_TARGET=cloud TIGER_PUBLIC_KEY=<PUBLIC_KEY> TIGER_SECRET_KEY=<SECRET_KE
   `DOCS_TEST_CLOUD_PASSWORD`, or a random one. The teardown deletes the service.
 - The project can hold other services. `lib/cloud.ts` deletes a service only when its name starts
   with `docs-ci-`, and the run deletes only the service that it created.
+- After a network error, HTTP 429 or HTTP 5xx, the setup and the teardown send the API request
+  again, for up to two minutes, or until the service is ready. They send the create only once,
+  because a second create can make a second service.
 - The admin role of a service cannot create a database ("tsdb_admin: database ... is not an
   allowed database name"), so the pages take turns in `tsdb`, one at a time. The setup records what
   `tsdb` holds. Before each page, a reset removes everything that is not in that record: jobs,
   continuous aggregates, schemas, extensions, the objects in `public`, and database settings.
   Roles stay, as they do in the container, so give each role on a page a name of its own.
+  The reset first stops the other sessions of the admin role in `tsdb`: a page that hits the time
+  limit can leave a statement running there, with its locks. `reset.spec.ts` tests the reset. The
+  local target runs it too, in a new database.
 - A schema for each page does not work: pages grant on `public` by name, and two pages create the
   same extension.
 - The admin role is not a superuser. A hidden fixture must work without one: for example, it
   cannot create an event trigger.
 - A run takes about four minutes, one of them to create the service.
-- The output of psql shows `<host>` for the host name of the service, because the host name holds
-  the ID of the project.
+- The output of psql shows `<host>` for the host name of the service, which changes in each run.
+- `DOCTEST_PROJECT_ID` is not a secret. In CI it is a configuration variable of the environment,
+  and the public log of the job shows it.
 - The target runs each opted-in page whose `products` include `cloud`, and skips the others.
 
 Each weekday, the nightly workflow also runs the cloud target, with the keys of the GitHub
 environment `doc-tests-cloud`. A cancelled run cannot delete its service, so the workflow then runs
 `cloud-cleanup.ts`, which deletes the `docs-ci-` services that are older than three hours and lists
-the `docs-ci-` services that are left. To run only the cloud tests by hand, start the workflow with
+the `docs-ci-` services that are left. When it cannot delete a service, it tries the others, lists
+the service with the error, and fails. To run only the cloud tests by hand, start the workflow with
 `target` set to `cloud`:
 
 ```bash
@@ -82,6 +93,16 @@ test:
 
 A hidden fixture that fails on Tiger Cloud is not a reason. Change the fixture so that it works on
 both targets.
+
+When only some fences cannot run there, and the page says so, give each of them `skipCloud` with
+the reason and the error. The cloud target reports the fence as skipped. A check that reads what
+such a fence did needs `skipCloud` too:
+
+````mdx
+```sql skipCloud='COPY from a file on the server: "permission denied to COPY from a file"'
+COPY conditions FROM '/path/to/data.csv' WITH (FORMAT CSV, HEADER);
+```
+````
 
 ## Opt a page in
 
@@ -142,6 +163,9 @@ SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_name = 'readi
 | `expect=no-rows`            | the last statement returns no rows                     |
 | `expect=error error="text"` | the fence fails, and the error message contains `text` |
 
+The error message is the text after `ERROR:` in the output of psql. The `DETAIL`, `HINT` and
+`CONTEXT` lines, the notices, and the `LINE` echo of the statement are not part of it.
+
 `expect` can also go on a visible fence, for example on an example that the page says fails. An
 unknown `expect` value or an unknown meta key fails the test before any SQL runs. The meta that
 Expressive Code reads (`title`, `mark`, `ins`, `del`, `wrap`, and so on) is allowed and ignored.
@@ -157,6 +181,134 @@ The site build removes each `<TestOnly>` with the remark plugin
   carry over from one fence to the next.
 - With `DOCS_TEST_PGURL`, a failed page keeps its database until the next run, so you can look at
   it. The container is removed at the end of every run.
+
+## Pages with shell fences
+
+A `bash`, `shell` or `sh` fence on an opted-in page runs too, as the page shows it, in page order
+with the `sql` fences. It runs on a machine: a container that the test starts with Docker, and
+removes at the end. Each test gets a machine of its own. The test never starts a virtual machine
+or a cloud instance. Name the machine in the frontmatter:
+
+```yaml
+test:
+  machine: timescaledb
+  vars: { PASSWORD: password }
+```
+
+A page without a machine fails when it has a shell fence that runs. A shell fence that is not a
+command to run, such as output, needs `notest` with a reason, as a `sql` fence does.
+
+| Machine       | What it is                                                                 | Runs by default |
+| ------------- | -------------------------------------------------------------------------- | --------------- |
+| `timescaledb` | The TimescaleDB image (`IMAGE` in `lib/db.ts`), as the user `postgres`     | yes             |
+| `ubuntu`      | Ubuntu 24.04 with systemd, `sudo` and the user `reader`                    | no              |
+| `debian`      | Debian 13 with systemd, `sudo` and the user `reader`                       | no              |
+| `redhat`      | Red Hat UBI 9 with systemd, `sudo` and the user `reader`, as amd64         | no              |
+| `rocky`       | Rocky Linux 9 with systemd, `sudo` and the user `reader`, as amd64         | no              |
+| `fedora`      | Fedora 44 with systemd, `sudo` and the user `reader`, as amd64             | no              |
+| `arch`        | Arch Linux with systemd, `sudo` and the user `reader`, as amd64            | no              |
+| `docker`      | This computer, with its Docker, in a new empty folder                      | no              |
+| `kind`        | This computer, with a new local Kubernetes cluster in `KUBECONFIG`         | no              |
+
+`lib/machines.ts` defines the machines, and `machines/` holds the Dockerfiles. The machines that
+do not run by default are slower, or use the Docker of this computer. Name them in
+`DOCS_TEST_MACHINES`, separated by commas, or give `all`:
+
+```bash
+DOCS_TEST_MACHINES=ubuntu,debian pnpm test:docs --project shell
+```
+
+The `timescaledb` machine runs the server beside the main process of the container, so a page
+can stop, start and restart it with `pg_ctl`. An install machine has the operating system, an
+init system, `sudo` and a time zone, and nothing else: the guide must install each package that it
+uses. The RPM packages of TimescaleDB, the Fedora packages of PostgreSQL and the image of Arch
+Linux exist for x86_64 only, so the `redhat`, `rocky`, `fedora` and `arch` machines run as amd64:
+on an x64 runner in the nightly workflow, and under Rosetta on Apple silicon. The `arch` machine
+does not boot under Rosetta, because its systemd exits at start there.
+
+The `docker` machine uses the Docker of this computer, so its pages take a lock and run one at a
+time. A page there must stop when the container name that it uses is taken, and remove only the
+containers that it created. The `kind` machine needs `kind` and `kubectl`, which `mise.toml` pins.
+
+### The terminal of the reader
+
+The shell fences of a test run in one interactive bash on a pseudo-terminal, so the working
+directory and the exported variables carry over from one fence to the next. The test types each
+line, and waits until the line is done. A command that exits with a status other than 0 fails the
+step. The test needs `python3` on this computer for the terminal (`lib/pty-bridge.py`).
+
+When a command opens `psql`, the next `sql` fences go to that psql, as a reader types them, until
+a shell fence comes. A shell fence that starts with a backslash (`\password postgres`) goes to
+psql too. Any other shell fence quits psql first. A `sql` fence when no psql is open runs in a
+psql of its own, on the `postgres` database of the machine.
+
+A command that asks a question waits for an answer. Give the answers in the fence meta. The test
+types the reply each time the prompt text appears. `<Enter>`, `<Ctrl-C>` and `<Ctrl-D>` are keys.
+A placeholder in a reply comes from `test.vars`:
+
+````mdx
+```bash answer="Do you want to continue? [Y/n] => Y" answer="Password: => <PASSWORD>"
+sudo apt install postgresql-client-18
+```
+````
+
+A prompt that no answer covers stops the command, and the step fails after five minutes without
+output (`DOCS_TEST_IDLE_SECONDS`), with the last output in the message.
+
+A command that the page says fails, or that reports errors that the page says to ignore, needs
+`expect=error error="text"`, as a `sql` fence does: the step passes when a command of the fence
+exits with a status other than 0, and the output of the fence contains the text.
+
+A command that keeps running, such as a server in the foreground, needs `ready` with the text
+that it prints when it is ready. The step passes when the text appears, and the command runs on
+while the next fences with `user` check it. The next fence that needs the terminal stops it with
+Ctrl-C, as a reader does:
+
+````mdx
+```bash ready="listening on IPv4 address"
+docker run -i -t -e POSTGRES_PASSWORD=<PASSWORD> timescale/timescaledb:latest-pg18
+```
+````
+
+### Shell fixtures
+
+A shell fence in `<TestOnly>` runs in the same terminal. These keys change that:
+
+| Fence meta  | The fence                                                                        |
+| ----------- | -------------------------------------------------------------------------------- |
+| `outside`   | runs in a shell of its own, beside the terminal, with no answers                 |
+| `user=root` | runs beside the terminal, as that user                                           |
+| `cleanup`   | runs beside the terminal at the end of the test, also after a failure, if the test got to it |
+
+A fence beside the terminal leaves the psql of the reader open, and a command with `ready`
+running, so use it for a check in the middle of a procedure. It starts in the folder where the
+terminal started, without the variables that the terminal exported.
+
+A `sql` fence in `<TestOnly>` never goes to the psql of the terminal, so a check does not change
+what the reader's psql shows. To check a database that the reader's psql connected to, use a shell
+fence, or connect in the fence with `\c`.
+
+### Pages with tabs
+
+A page whose tabs give different commands, such as an install guide, has one test for each path
+through the tabs. Give each path in `variants`: join the tab labels with ` > `, and give the
+machine, or the reason why the test does not run that path:
+
+```yaml
+test:
+  variants:
+    Linux > Ubuntu: ubuntu
+    Docker > TimescaleDB-HA: docker
+    macOS > Homebrew: { skip: "the machines are Linux containers" }
+```
+
+A variant takes one tab in each `<Tabs>` that it reaches, also in partials, and runs the fences
+outside the tabs. A variant that takes no tab of a `<Tabs>` it reaches fails, so a new tab cannot
+go untested without a word.
+
+On the cloud target there is no machine. A page with a machine and `cloud` in its products runs its
+`sql` fences on the Tiger Cloud service, each in a psql of its own, and skips its shell fences,
+with the reason. A page with variants runs on its machines only.
 
 ## Console tests
 

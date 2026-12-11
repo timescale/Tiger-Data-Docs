@@ -1,5 +1,6 @@
 import * as C from "@constants";
 import { NumberedList, NumberedItem } from "@components/NumberedList";
+import TestOnly from "@components/TestOnly.astro";
 
 Running {C.TIMESCALE_DB} on Kubernetes is similar to running {C.PG}. This procedure outlines the steps for a non-distributed system. 
 
@@ -45,6 +46,21 @@ EOF
 ```
 
 </NumberedItem>
+
+<TestOnly>
+The Docker of this computer pulls the images of the manifests below, through its registry cache
+when it has one, and loads them into the kind cluster. Then the nodes do not pull them from
+Docker Hub.
+
+```bash
+for image in timescale/timescaledb-ha:pg18 postgres:latest; do
+  docker pull -q "$image" > /dev/null
+  docker save --platform "linux/$(docker version -f '{{.Server.Arch}}')" -o image.tar "$image"
+  kind load image-archive image.tar > /dev/null
+done
+rm image.tar
+```
+</TestOnly>
 
 <NumberedItem title={`Deploy ${C.TIMESCALE_DB} as a StatefulSet`}>
 
@@ -116,6 +132,17 @@ EOF
 
 </NumberedItem>
 
+<TestOnly>
+The pod of the StatefulSet is ready when its container starts. The server in it takes some seconds
+more, so the test waits until the server accepts connections.
+
+```bash
+kubectl wait --for=condition=Ready pod/timescaledb-0 --timeout=600s
+for i in $(seq 1 180); do kubectl exec timescaledb-0 -- pg_isready -q -h 127.0.0.1 && break; sleep 1; done
+kubectl exec timescaledb-0 -- pg_isready -q -h 127.0.0.1 || { kubectl logs --tail 20 timescaledb-0; false; }
+```
+</TestOnly>
+
 <NumberedItem title="Create a Kubernetes secret to store the database credentials">
 
 ```shell
@@ -172,6 +199,16 @@ EOF
       --env="PGPASSWORD=$(kubectl get secret tigerdata-secret -o=jsonpath='{.data.PGPASSWORD}' | base64 --decode)" \
       -- sleep infinity
       ```
+
+      <TestOnly>
+      The test pod is ready, and it reaches the server through the service.
+
+      ```bash
+      kubectl wait --for=condition=Ready pod/test-pod --timeout=300s
+      for i in $(seq 1 180); do kubectl exec test-pod -- pg_isready -q -h timescaledb && break; sleep 1; done
+      kubectl exec test-pod -- pg_isready -q -h timescaledb || { kubectl logs --tail 20 timescaledb-0; false; }
+      ```
+      </TestOnly>
 
  1. Launch the {C.PG} interactive shell within the created `test-pod`:
 

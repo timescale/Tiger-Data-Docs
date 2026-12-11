@@ -1,9 +1,9 @@
 // Turn a page into the ordered list of SQL steps that its test runs.
 //
-// The page is parsed as MDX (remark with remark-mdx), so fence meta comes from the code node, and
-// imported partials are expanded at the place where the page uses them. The fence meta is read
-// with the parser of Expressive Code, which renders the fences, so the test and the page agree on
-// what the meta says.
+// remark and remark-mdx parse the page as MDX. So the fence meta comes from the code node.
+// This module expands each imported partial at the place where the page uses it.
+// The parser of Expressive Code reads the fence meta. Expressive Code also renders the fences.
+// So the test and the page agree on what the meta says.
 
 import { existsSync, readFileSync } from "node:fs";
 import { MetaOptions } from "@expressive-code/core";
@@ -23,6 +23,7 @@ export interface Step {
   hidden: boolean; // true for a fence inside <TestOnly>
   error?: string; // for kind "error": text that the error message must contain
   reason?: string; // for kind "skip"
+  skipCloud?: string; // why the cloud target does not run this fence
 }
 
 export interface Node {
@@ -43,7 +44,7 @@ interface EstreeNode {
 }
 
 // Meta keys that Expressive Code reads to render a fence. The test ignores them.
-const RENDER_KEYS = new Set([
+export const RENDER_KEYS = new Set([
   "title",
   "frame",
   "mark",
@@ -61,7 +62,7 @@ const RENDER_KEYS = new Set([
 const EXPECT_VALUES = new Set(["rows", "no-rows", "error"]);
 
 // A word in angle brackets. The test replaces the upper snake case ones and reports the others.
-const PLACEHOLDER = /<([A-Za-z][A-Za-z0-9_-]*)>/g;
+export const PLACEHOLDER = /<([A-Za-z][A-Za-z0-9_-]*)>/g;
 const UPPER_SNAKE = /^[A-Z][A-Z0-9_]*$/;
 
 export function parse(file: string): Node {
@@ -92,16 +93,22 @@ export function mdxImports(
   return imports;
 }
 
-type Meta = { kind: StepKind; error?: string; reason?: string };
+export type Meta = {
+  kind: StepKind;
+  error?: string;
+  reason?: string;
+  skipCloud?: string;
+};
 
 // Read the test keys from the fence meta. Report each problem, and return null when there is one.
-function readMeta(
+export function readMeta(
   meta: string,
   problem: (message: string) => void,
 ): Meta | null {
   let notest: string | undefined;
   let expect: string | undefined;
   let error: string | undefined;
+  let skipCloud: string | undefined;
   let ok = true;
   const fail = (message: string) => {
     problem(message);
@@ -117,9 +124,10 @@ function readMeta(
     if (key === "notest") notest = value;
     else if (key === "expect") expect = value;
     else if (key === "error") error = value;
+    else if (key === "skipcloud") skipCloud = value;
     else
       fail(
-        `unknown fence meta "${option.key}"; the test knows notest, expect and error`,
+        `unknown fence meta "${option.key}"; the test knows notest, expect, error and skipCloud`,
       );
   }
   if (notest !== undefined) {
@@ -129,8 +137,14 @@ function readMeta(
       );
     if (expect !== undefined || error !== undefined)
       fail("notest excludes the fence; remove expect and error");
+    if (skipCloud !== undefined)
+      fail("notest excludes the fence on every target; remove skipCloud");
     return ok ? { kind: "skip", reason: notest } : null;
   }
+  if (skipCloud !== undefined && !skipCloud.trim())
+    fail(
+      'skipCloud needs the reason, with the error: skipCloud="why Tiger Cloud cannot run this fence"',
+    );
   if (expect !== undefined && !EXPECT_VALUES.has(expect)) {
     fail(`unknown expect value "${expect}"; use rows, no-rows or error`);
   }
@@ -140,13 +154,13 @@ function readMeta(
     fail("error needs expect=error");
   if (!ok) return null;
   return expect === "error"
-    ? { kind: "error", error }
-    : { kind: (expect as StepKind) ?? "run" };
+    ? { kind: "error", error, skipCloud }
+    : { kind: (expect as StepKind) ?? "run", skipCloud };
 }
 
 // Replace the placeholders in a fence. Report a placeholder with no value, and a word in angle
 // brackets that is not upper snake case: the test cannot know if it is a placeholder.
-function fill(
+export function fill(
   sql: string,
   vars: Record<string, string>,
   problem: (offset: number, message: string) => void,
@@ -221,6 +235,7 @@ export function extractSteps(
         sql,
         hidden,
         error: meta.error,
+        skipCloud: meta.skipCloud,
       });
     };
 

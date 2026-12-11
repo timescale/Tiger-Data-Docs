@@ -3,11 +3,14 @@ title: Configuration with Docker
 description: Configure a TimescaleDB instance running in a Docker container
 products: [self_hosted]
 keywords: [configuration, settings, Docker]
+test:
+  machine: docker
+  vars: { PASSWORD: password }
 ---
 
 import * as C from "@constants";
 import { NumberedList, NumberedItem } from "@components/NumberedList";
-import TestPlan from "@components/TestPlan.astro";
+import TestOnly from "@components/TestOnly.astro";
 
 If you are running {C.TIMESCALE_DB} in a Docker container, there are two
 different ways to modify your {C.PG} configuration. You can edit the
@@ -21,6 +24,30 @@ You can start the Docker container, and then use a text editor to edit the
 parameter per line. Blank lines are ignored, and you can use a `#` symbol at the
 beginning of a line to denote a comment.
 
+<TestOnly>
+The container that the page starts, as the install guide creates it, stopped. The test runs on the
+Docker of this computer, so it stops when this computer has a container with that name, and it
+removes only the container that it created.
+
+```bash
+if docker container inspect timescaledb > /dev/null 2>&1; then
+  echo "this computer has a container named timescaledb, and the test does not touch it" >&2
+  false
+fi
+docker run -d --name timescaledb -e POSTGRES_PASSWORD=<PASSWORD> timescale/timescaledb:latest-pg18 > /dev/null
+```
+
+```bash cleanup
+docker rm -f timescaledb > /dev/null
+```
+
+```bash
+for i in $(seq 1 180); do docker exec timescaledb pg_isready -q -h 127.0.0.1 && break; sleep 1; done
+docker exec timescaledb pg_isready -q -h 127.0.0.1 || { docker logs --tail 20 timescaledb; false; }
+docker stop timescaledb > /dev/null
+```
+</TestOnly>
+
 <NumberedList>
 <NumberedItem title="Start your Docker instance">
 ```bash
@@ -28,19 +55,35 @@ docker start timescaledb
 ```
 </NumberedItem>
 <NumberedItem title="Open a shell">
-```bash
+```bash answer="# => exit"
 docker exec -i -t timescaledb /bin/bash
 ```
 </NumberedItem>
 <NumberedItem title="Open the configuration file in your preferred text editor">
-```bash
+```bash notest="opens an editor in the shell of the container; the hidden step after it makes an edit"
 vi $PGDATA/postgresql.conf
 ```
+
+<TestOnly>
+The edit, in the file of the container:
+
+```bash
+docker exec timescaledb sh -c 'echo "max_wal_size = 2GB" >> "$PGDATA/postgresql.conf"'
+```
+</TestOnly>
 </NumberedItem>
 <NumberedItem title="Restart the container to reload the configuration">
 ```bash
 docker restart timescaledb
 ```
+
+<TestOnly>
+```bash
+for i in $(seq 1 180); do docker exec timescaledb pg_isready -q -h 127.0.0.1 && break; sleep 1; done
+docker exec timescaledb pg_isready -q -h 127.0.0.1 || { docker logs --tail 20 timescaledb; false; }
+test "$(docker exec timescaledb psql -U postgres -tAc 'SHOW max_wal_size')" = 2GB
+```
+</TestOnly>
 </NumberedItem>
 </NumberedList>
 
@@ -50,30 +93,36 @@ If you don't want to open the configuration file to make changes, you can also
 set parameters directly from the command prompt inside your Docker container,
 using the `-c` option. For example:
 
+<TestOnly>
+The command below creates a container without a name. The test records the containers of the
+image first, so it can find the new one, and remove it at the end.
+
 ```bash
-docker run -i -t timescale/timescaledb:latest-pg18 postgres -c max_wal_size=2GB
+docker ps -aq --no-trunc --filter ancestor=timescale/timescaledb:latest-pg18 | sort > before.txt
 ```
 
-<TestPlan>
-target: self-hosted
+```bash cleanup
+for id in $(docker ps -aq --no-trunc --filter ancestor=timescale/timescaledb:latest-pg18 | sort | comm -13 before.txt -); do
+  docker rm -f "$id" > /dev/null
+done
+```
+</TestOnly>
 
-1. fork the service
-2. run command: `apt-get install -y docker.io`
-3. run command: `docker run -d --name timescaledb -p 5433:5432 -e POSTGRES_PASSWORD=<PASSWORD> timescale/timescaledb:latest-pg18`
-4. run command: `docker start timescaledb`
-5. run command: `for i in $(seq 1 30); do docker exec timescaledb pg_isready -U postgres && break; sleep 2; done; docker exec timescaledb pg_isready -U postgres`
-6. run command: `docker exec timescaledb sh -c 'echo PGDATA=$PGDATA; ls -l $PGDATA/postgresql.conf'`
-7. run command: `docker exec timescaledb sh -c 'sed -i "s/^#*max_wal_size = .*/max_wal_size = 2GB/" $PGDATA/postgresql.conf'`
-8. run command: `docker exec timescaledb sh -c 'grep -c "^max_wal_size = 2GB" $PGDATA/postgresql.conf'`
-9. run command: `docker restart timescaledb`
-10. run command: `for i in $(seq 1 30); do docker exec timescaledb pg_isready -U postgres && break; sleep 2; done; docker exec timescaledb pg_isready -U postgres`
-11. run command: `test "$(docker exec timescaledb psql -U postgres -tAc 'SHOW max_wal_size')" = 2GB`
-12. run command: `docker run -d --name timescaledb_flag -e POSTGRES_PASSWORD=<PASSWORD> timescale/timescaledb:latest-pg18 postgres -c max_wal_size=2GB`
-13. run command: `for i in $(seq 1 30); do docker exec timescaledb_flag pg_isready -U postgres && break; sleep 2; done; docker exec timescaledb_flag pg_isready -U postgres`
-14. run command: `test "$(docker exec timescaledb_flag psql -U postgres -tAc 'SHOW max_wal_size')" = 2GB`
+```bash ready="listening on IPv4 address"
+docker run -i -t -e POSTGRES_PASSWORD=<PASSWORD> timescale/timescaledb:latest-pg18 postgres -c max_wal_size=2GB
+```
 
-Not scripted:
-- Edit the PostgreSQL configuration file inside Docker: `docker exec -i -t timescaledb /bin/bash` and `vi` need a terminal; the plan makes the same edit with `docker exec … sed` and checks the file.
-- Setting parameters at the command prompt: `docker run -i -t` holds the foreground; the plan runs it detached and named, then reads the setting back.
+<TestOnly>
+The server in the new container has the setting. Then Ctrl-C stops it.
 
-</TestPlan>
+```bash outside
+id=$(docker ps -q --no-trunc --filter ancestor=timescale/timescaledb:latest-pg18 | sort | comm -13 before.txt -)
+for i in $(seq 1 180); do docker exec "$id" pg_isready -q -h 127.0.0.1 && break; sleep 1; done
+docker exec "$id" pg_isready -q -h 127.0.0.1 || { docker logs --tail 20 "$id"; false; }
+test "$(docker exec "$id" psql -U postgres -tAc 'SHOW max_wal_size')" = 2GB
+```
+
+```bash
+test -z "$(docker ps -q --no-trunc --filter ancestor=timescale/timescaledb:latest-pg18 | sort | comm -13 before.txt -)"
+```
+</TestOnly>

@@ -3,13 +3,31 @@ title: Install, update, and uninstall TimescaleDB Toolkit
 description: Install, update, and uninstall the TimescaleDB Toolkit extension to access more hyperfunctions and function pipelines
 products: [self_hosted]
 keywords: [Toolkit, installation, uninstallation, hyperfunctions, function pipelines]
+test:
+  vars:
+    USERNAME: postgres
+    PASSWORD: password
+    HOST: localhost
+    PORT: "5432"
+    DATABASE_NAME: postgres
+    NEW_VERSION: pg18.7-ts2.32.3
+  variants:
+    Docker: docker
+    Kubernetes: kind
+    Linux > Debian: debian
+    Linux > Ubuntu: ubuntu
+    Linux > Red Hat: redhat
+    Linux > Fedora: fedora
+    Linux > RockyLinux: rocky
+    macOS: { skip: "needs macOS and Homebrew; the machines are Linux containers" }
+    Source: { skip: "the build step links to the Toolkit repository and gives no command, so the machine has no Toolkit to create" }
 ---
 
 import * as C from "@constants";
 import { Callout } from "@stainless-api/docs/components";
 import { Tabs, TabItem } from "@astrojs/starlight/components";
 import { NumberedList, NumberedItem } from "@components/NumberedList";
-import TestPlan from "@components/TestPlan.astro";
+import TestOnly from "@components/TestOnly.astro";
 
 Some hyperfunctions are included by default in {C.TIMESCALE_DB}. For additional
 hyperfunctions, you need to install the {C.TOOLKIT_LONG} {C.PG}
@@ -47,11 +65,36 @@ To get the latest version of {C.TOOLKIT_SHORT}, update the {C.TIMESCALE_DB} HA d
 
 To remove the extension from a specific database without removing the container:
 
+<TestOnly>
+The container of the install guide, on the Docker of this computer. The test stops when this
+computer has a container named `timescaledb`, so it removes only the container that it created.
+
+```bash
+if docker container inspect timescaledb > /dev/null 2>&1; then
+  echo "this computer has a container named timescaledb, and the test does not touch it" >&2
+  false
+fi
+docker run -d --name timescaledb -e POSTGRES_PASSWORD=<PASSWORD> timescale/timescaledb-ha:pg18 > /dev/null
+```
+
+```bash cleanup
+docker rm -f timescaledb > /dev/null
+```
+
+The Toolkit is there and active, as the text says.
+
+```bash
+for i in $(seq 1 180); do docker exec timescaledb pg_isready -q -h 127.0.0.1 && break; sleep 1; done
+docker exec timescaledb pg_isready -q -h 127.0.0.1 || { docker logs --tail 20 timescaledb; false; }
+test "$(docker exec timescaledb psql -U postgres -tAc "SELECT count(*) FROM pg_extension WHERE extname = 'timescaledb_toolkit'")" = 1
+```
+</TestOnly>
+
 <NumberedList>
 <NumberedItem title="Connect to your database">
 
 ```bash
-docker exec -it timescaledb psql -U postgres -d <database_name>
+docker exec -it timescaledb psql -U postgres -d <DATABASE_NAME>
 ```
 </NumberedItem>
 <NumberedItem title={`Drop the ${C.TOOLKIT_SHORT} extension`}>
@@ -59,6 +102,12 @@ docker exec -it timescaledb psql -U postgres -d <database_name>
 ```sql
 DROP EXTENSION IF EXISTS timescaledb_toolkit CASCADE;
 ```
+
+<TestOnly>
+```bash outside
+test "$(docker exec timescaledb psql -U postgres -tAc "SELECT count(*) FROM pg_extension WHERE extname = 'timescaledb_toolkit'")" = 0
+```
+</TestOnly>
 
 <Callout variant="warning">
 Using `CASCADE` drops all objects that depend on the {C.TOOLKIT_SHORT} extension. Ensure you have backed up any
@@ -81,14 +130,96 @@ active in your database and ready to use. No additional installation steps are r
 
 To get the latest version of {C.TOOLKIT_SHORT}, update the {C.TIMESCALE_DB} HA Docker image used by your Kubernetes StatefulSet:
 
+<TestOnly>
+The deployment of the install guide, on a new kind cluster: the StatefulSet, its service, and the
+test pod with the connection in its environment. The Docker of this computer pulls the images,
+also the one of the update below, and loads them into the cluster.
+
+```bash
+for image in timescale/timescaledb-ha:pg18 timescale/timescaledb-ha:<NEW_VERSION> postgres:latest; do
+  docker pull -q "$image" > /dev/null
+  docker save --platform "linux/$(docker version -f '{{.Server.Arch}}')" -o image.tar "$image"
+  kind load image-archive image.tar > /dev/null
+done
+rm image.tar
+```
+
+```bash
+kubectl create namespace tigerdata > /dev/null
+kubectl config set-context --current --namespace=tigerdata > /dev/null
+kubectl apply -f - > /dev/null <<EOF
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: tigerdata-pvc
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: { requests: { storage: 10Gi } }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: timescaledb
+spec:
+  serviceName: timescaledb
+  replicas: 1
+  selector: { matchLabels: { app: timescaledb } }
+  template:
+    metadata: { labels: { app: timescaledb } }
+    spec:
+      containers:
+        - name: timescaledb
+          image: 'timescale/timescaledb-ha:pg18'
+          env:
+            - { name: POSTGRES_USER, value: postgres }
+            - { name: POSTGRES_PASSWORD, value: postgres }
+            - { name: POSTGRES_DB, value: postgres }
+            - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
+          ports: [{ containerPort: 5432 }]
+          volumeMounts: [{ mountPath: /var/lib/postgresql/data, name: tigerdata-storage }]
+      volumes:
+        - { name: tigerdata-storage, persistentVolumeClaim: { claimName: tigerdata-pvc } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: timescaledb
+spec:
+  selector: { app: timescaledb }
+  ports: [{ protocol: TCP, port: 5432, targetPort: 5432 }]
+  type: ClusterIP
+EOF
+kubectl run test-pod --image=postgres --restart=Never --env=PGHOST=timescaledb --env=PGPORT=5432 \
+  --env=PGDATABASE=postgres --env=PGUSER=postgres --env=PGPASSWORD=postgres -- sleep infinity > /dev/null
+kubectl wait --for=condition=Ready pod/timescaledb-0 pod/test-pod --timeout=600s
+for i in $(seq 1 180); do kubectl exec test-pod -- pg_isready -q -h timescaledb && break; sleep 1; done
+kubectl exec test-pod -- pg_isready -q -h timescaledb || { kubectl logs --tail 20 timescaledb-0; false; }
+```
+</TestOnly>
+
 <NumberedList>
 <NumberedItem title="Update the StatefulSet to use the latest image">
-Replace `<new-version>` with the desired version tag. For example, `pg18`. You find the available tags on
+Replace `<NEW_VERSION>` with the desired version tag. For example, `pg18`. You find the available tags on
 the [{C.TIMESCALE_DB} HA Docker Hub page](https://hub.docker.com/r/timescale/timescaledb-ha/tags).
 
 ```shell
-kubectl set image statefulset/timescaledb timescaledb=timescale/timescaledb-ha:<new-version> -n tigerdata
+kubectl set image statefulset/timescaledb timescaledb=timescale/timescaledb-ha:<NEW_VERSION> -n tigerdata
 ```
+
+<TestOnly>
+The rolling update replaces the pod. The test waits until the new pod runs the new image, and the
+test pod reaches its server through the service.
+
+```bash
+kubectl rollout status statefulset/timescaledb -n tigerdata --timeout=600s
+new_pod_ready() {
+  [ "$(kubectl get pod timescaledb-0 -o jsonpath='{.spec.containers[0].image}')" = timescale/timescaledb-ha:<NEW_VERSION> ] &&
+    kubectl exec test-pod -- pg_isready -q -h timescaledb
+}
+for i in $(seq 1 300); do new_pod_ready && break; sleep 1; done
+new_pod_ready || { kubectl logs --tail 20 timescaledb-0; false; }
+```
+</TestOnly>
 
 Kubernetes performs a rolling update, replacing the pod with the new image version.
 </NumberedItem>
@@ -97,6 +228,12 @@ Kubernetes performs a rolling update, replacing the pod with the new image versi
 ```shell
 kubectl get statefulset timescaledb -n tigerdata -o jsonpath='{.spec.template.spec.containers[0].image}'
 ```
+
+<TestOnly>
+```bash
+test "$(kubectl get statefulset timescaledb -n tigerdata -o jsonpath='{.spec.template.spec.containers[0].image}')" = timescale/timescaledb-ha:<NEW_VERSION>
+```
+</TestOnly>
 </NumberedItem>
 <NumberedItem title={`Connect to your ${C.TIMESCALE_DB} pod and verify the extension versions`}>
 
@@ -104,6 +241,12 @@ kubectl get statefulset timescaledb -n tigerdata -o jsonpath='{.spec.template.sp
 kubectl exec -it test-pod -- bash -c "psql -h \$PGHOST -U \$PGUSER -d \$PGDATABASE"
 \dx
 ```
+
+<TestOnly>
+```bash outside
+test "$(kubectl exec test-pod -- psql -h timescaledb -U postgres -d postgres -tAc "SELECT count(*) FROM pg_extension WHERE extname = 'timescaledb_toolkit'")" = 1
+```
+</TestOnly>
 </NumberedItem>
 </NumberedList>
 
@@ -127,6 +270,12 @@ At the `psql` prompt:
 DROP EXTENSION timescaledb_toolkit;
 ```
 
+<TestOnly>
+```bash outside
+test "$(kubectl exec test-pod -- psql -h timescaledb -U postgres -d postgres -tAc "SELECT count(*) FROM pg_extension WHERE extname = 'timescaledb_toolkit'")" = 0
+```
+</TestOnly>
+
 <Callout variant="warning">
 Using `CASCADE` drops all objects that depend on the {C.TOOLKIT_SHORT} extension. Ensure you have backed up any data
 you want to keep.
@@ -142,6 +291,29 @@ you want to keep.
 
 <TabItem label="Debian">
 
+<TestOnly>
+TimescaleDB, installed as the install guide does it, without the packages that it recommends, so
+the Toolkit is not there yet. The server runs, and the user postgres has a password.
+
+```bash
+sudo apt-get update -qq
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq gnupg postgresql-common apt-transport-https lsb-release wget > /dev/null
+sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y > /dev/null
+. /etc/os-release
+echo "deb https://packagecloud.io/timescale/timescaledb/$ID/ $(lsb_release -c -s) main" | sudo tee /etc/apt/sources.list.d/timescaledb.list > /dev/null
+wget --quiet -O - https://packagecloud.io/timescale/timescaledb/gpgkey | sudo gpg --dearmor -o /etc/apt/trusted.gpg.d/timescaledb.gpg
+sudo apt-get update -qq
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends timescaledb-2-postgresql-18 postgresql-client-18 > /dev/null
+echo "shared_preload_libraries = 'timescaledb'" | sudo tee -a /etc/postgresql/18/main/postgresql.conf > /dev/null
+sudo systemctl restart postgresql
+sudo -u postgres psql -X -q -c "ALTER USER postgres PASSWORD '<PASSWORD>'"
+```
+
+```sql expect=no-rows
+SELECT 1 FROM pg_available_extensions WHERE name = 'timescaledb_toolkit'
+```
+</TestOnly>
+
 ## Install {C.TOOLKIT_LONG}
 
 These instructions use the `apt` package manager.
@@ -155,14 +327,14 @@ sudo apt update
 </NumberedItem>
 <NumberedItem title="Install TimescaleDB Toolkit">
 
-```bash
+```bash answer="[Y/n] => Y"
 sudo apt install timescaledb-toolkit-postgresql-18
 ```
 </NumberedItem>
 <NumberedItem title={`Connect to the database where you want to use ${C.TOOLKIT_SHORT}`}>
 
 ```bash
-psql -d "postgres://<username>:<password>@<host>:<port>/<database-name>"
+psql -d "postgres://<USERNAME>:<PASSWORD>@<HOST>:<PORT>/<DATABASE_NAME>"
 ```
 </NumberedItem>
 <NumberedItem title={`Create the ${C.TOOLKIT_SHORT} extension in the database`}>
@@ -170,6 +342,12 @@ psql -d "postgres://<username>:<password>@<host>:<port>/<database-name>"
 ```sql
 CREATE EXTENSION timescaledb_toolkit;
 ```
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM pg_extension WHERE extname = 'timescaledb_toolkit'
+```
+</TestOnly>
 </NumberedItem>
 </NumberedList>
 
@@ -181,19 +359,19 @@ Update {C.TOOLKIT_SHORT} by installing the latest version and running `ALTER EXT
 <NumberedItem title="Update your local repository list">
 
 ```bash
-apt update
+sudo apt update
 ```
 </NumberedItem>
 <NumberedItem title={`Install the latest version of ${C.TOOLKIT_LONG}`}>
 
-```bash
-apt install timescaledb-toolkit-postgresql-18
+```bash answer="[Y/n] => Y"
+sudo apt install timescaledb-toolkit-postgresql-18
 ```
 </NumberedItem>
 <NumberedItem title={`Connect to the database where you want to use ${C.TOOLKIT_SHORT}`}>
 
 ```bash
-psql -d "postgres://<username>:<password>@<host>:<port>/<database-name>"
+psql -d "postgres://<USERNAME>:<PASSWORD>@<HOST>:<PORT>/<DATABASE_NAME>"
 ```
 </NumberedItem>
 <NumberedItem title={`Update the ${C.TOOLKIT_SHORT} extension in the database`}>
@@ -201,6 +379,13 @@ psql -d "postgres://<username>:<password>@<host>:<port>/<database-name>"
 ```sql
 ALTER EXTENSION timescaledb_toolkit UPDATE;
 ```
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM pg_extension e JOIN pg_available_extensions a ON a.name = e.extname
+WHERE e.extname = 'timescaledb_toolkit' AND e.extversion = a.default_version
+```
+</TestOnly>
 
 <Callout variant="note">
 For some {C.TOOLKIT_SHORT} versions, you might need to disconnect and reconnect active
@@ -218,7 +403,7 @@ If you no longer need {C.TOOLKIT_SHORT}, you can remove it without uninstalling 
 Connect to each database where {C.TOOLKIT_SHORT} is enabled and remove the extension:
 
 ```bash
-psql -d "postgres://<username>:<password>@<host>:<port>/<database-name>"
+psql -d "postgres://<USERNAME>:<PASSWORD>@<HOST>:<PORT>/<DATABASE_NAME>"
 ```
 
 At the `psql` prompt:
@@ -226,6 +411,12 @@ At the `psql` prompt:
 ```sql
 DROP EXTENSION IF EXISTS timescaledb_toolkit CASCADE;
 ```
+
+<TestOnly>
+```sql expect=no-rows
+SELECT 1 FROM pg_extension WHERE extname = 'timescaledb_toolkit'
+```
+</TestOnly>
 
 Repeat this for all databases with {C.TOOLKIT_SHORT} enabled. To exit psql, type `\q`.
 
@@ -235,7 +426,7 @@ Using `CASCADE` will drop all objects that depend on the {C.TOOLKIT_SHORT} exten
 </NumberedItem>
 <NumberedItem title={`Uninstall the ${C.TOOLKIT_SHORT} package`}>
 
-```bash
+```bash answer="[Y/n] => Y"
 sudo apt remove timescaledb-toolkit-postgresql-18
 ```
 
@@ -244,9 +435,15 @@ Replace `18` with your {C.PG} version if different.
 <NumberedItem title="(Optional) Remove dependencies">
 To also remove unused dependencies:
 
-```bash
+```bash answer="[Y/n] => Y"
 sudo apt autoremove
 ```
+
+<TestOnly>
+```sql expect=no-rows
+SELECT 1 FROM pg_available_extensions WHERE name = 'timescaledb_toolkit'
+```
+</TestOnly>
 </NumberedItem>
 </NumberedList>
 
@@ -254,6 +451,29 @@ sudo apt autoremove
 
 <TabItem label="Ubuntu">
 
+<TestOnly>
+TimescaleDB, installed as the install guide does it, without the packages that it recommends, so
+the Toolkit is not there yet. The server runs, and the user postgres has a password.
+
+```bash
+sudo apt-get update -qq
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq gnupg postgresql-common apt-transport-https lsb-release wget > /dev/null
+sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y > /dev/null
+. /etc/os-release
+echo "deb https://packagecloud.io/timescale/timescaledb/$ID/ $(lsb_release -c -s) main" | sudo tee /etc/apt/sources.list.d/timescaledb.list > /dev/null
+wget --quiet -O - https://packagecloud.io/timescale/timescaledb/gpgkey | sudo gpg --dearmor -o /etc/apt/trusted.gpg.d/timescaledb.gpg
+sudo apt-get update -qq
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends timescaledb-2-postgresql-18 postgresql-client-18 > /dev/null
+echo "shared_preload_libraries = 'timescaledb'" | sudo tee -a /etc/postgresql/18/main/postgresql.conf > /dev/null
+sudo systemctl restart postgresql
+sudo -u postgres psql -X -q -c "ALTER USER postgres PASSWORD '<PASSWORD>'"
+```
+
+```sql expect=no-rows
+SELECT 1 FROM pg_available_extensions WHERE name = 'timescaledb_toolkit'
+```
+</TestOnly>
+
 ## Install {C.TOOLKIT_LONG}
 
 These instructions use the `apt` package manager.
@@ -267,14 +487,14 @@ sudo apt update
 </NumberedItem>
 <NumberedItem title="Install TimescaleDB Toolkit">
 
-```bash
+```bash answer="[Y/n] => Y"
 sudo apt install timescaledb-toolkit-postgresql-18
 ```
 </NumberedItem>
 <NumberedItem title={`Connect to the database where you want to use ${C.TOOLKIT_SHORT}`}>
 
 ```bash
-psql -d "postgres://<username>:<password>@<host>:<port>/<database-name>"
+psql -d "postgres://<USERNAME>:<PASSWORD>@<HOST>:<PORT>/<DATABASE_NAME>"
 ```
 </NumberedItem>
 <NumberedItem title={`Create the ${C.TOOLKIT_SHORT} extension in the database`}>
@@ -282,6 +502,12 @@ psql -d "postgres://<username>:<password>@<host>:<port>/<database-name>"
 ```sql
 CREATE EXTENSION timescaledb_toolkit;
 ```
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM pg_extension WHERE extname = 'timescaledb_toolkit'
+```
+</TestOnly>
 </NumberedItem>
 </NumberedList>
 
@@ -293,19 +519,19 @@ Update {C.TOOLKIT_SHORT} by installing the latest version and running `ALTER EXT
 <NumberedItem title="Update your local repository list">
 
 ```bash
-apt update
+sudo apt update
 ```
 </NumberedItem>
 <NumberedItem title={`Install the latest version of ${C.TOOLKIT_LONG}`}>
 
-```bash
-apt install timescaledb-toolkit-postgresql-18
+```bash answer="[Y/n] => Y"
+sudo apt install timescaledb-toolkit-postgresql-18
 ```
 </NumberedItem>
 <NumberedItem title={`Connect to the database where you want to use ${C.TOOLKIT_SHORT}`}>
 
 ```bash
-psql -d "postgres://<username>:<password>@<host>:<port>/<database-name>"
+psql -d "postgres://<USERNAME>:<PASSWORD>@<HOST>:<PORT>/<DATABASE_NAME>"
 ```
 </NumberedItem>
 <NumberedItem title={`Update the ${C.TOOLKIT_SHORT} extension in the database`}>
@@ -313,6 +539,13 @@ psql -d "postgres://<username>:<password>@<host>:<port>/<database-name>"
 ```sql
 ALTER EXTENSION timescaledb_toolkit UPDATE;
 ```
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM pg_extension e JOIN pg_available_extensions a ON a.name = e.extname
+WHERE e.extname = 'timescaledb_toolkit' AND e.extversion = a.default_version
+```
+</TestOnly>
 
 <Callout variant="note">
 For some {C.TOOLKIT_SHORT} versions, you might need to disconnect and reconnect active
@@ -330,7 +563,7 @@ If you no longer need {C.TOOLKIT_SHORT}, you can remove it without uninstalling 
 Connect to each database where {C.TOOLKIT_SHORT} is enabled and remove the extension:
 
 ```bash
-psql -d "postgres://<username>:<password>@<host>:<port>/<database-name>"
+psql -d "postgres://<USERNAME>:<PASSWORD>@<HOST>:<PORT>/<DATABASE_NAME>"
 ```
 
 At the `psql` prompt:
@@ -338,6 +571,12 @@ At the `psql` prompt:
 ```sql
 DROP EXTENSION IF EXISTS timescaledb_toolkit CASCADE;
 ```
+
+<TestOnly>
+```sql expect=no-rows
+SELECT 1 FROM pg_extension WHERE extname = 'timescaledb_toolkit'
+```
+</TestOnly>
 
 Repeat this for all databases with {C.TOOLKIT_SHORT} enabled. To exit psql, type `\q`.
 
@@ -347,7 +586,7 @@ Using `CASCADE` will drop all objects that depend on the {C.TOOLKIT_SHORT} exten
 </NumberedItem>
 <NumberedItem title={`Uninstall the ${C.TOOLKIT_SHORT} package`}>
 
-```bash
+```bash answer="[Y/n] => Y"
 sudo apt remove timescaledb-toolkit-postgresql-18
 ```
 
@@ -356,9 +595,15 @@ Replace `18` with your {C.PG} version if different.
 <NumberedItem title="(Optional) Remove dependencies">
 To also remove unused dependencies:
 
-```bash
+```bash answer="[Y/n] => Y"
 sudo apt autoremove
 ```
+
+<TestOnly>
+```sql expect=no-rows
+SELECT 1 FROM pg_available_extensions WHERE name = 'timescaledb_toolkit'
+```
+</TestOnly>
 </NumberedItem>
 </NumberedList>
 
@@ -366,6 +611,35 @@ sudo apt autoremove
 
 <TabItem label="Red Hat">
 
+<TestOnly>
+TimescaleDB, installed as the install guide does it. The server runs, and the user postgres has a
+password.
+
+```bash
+sudo dnf install -y -q https://download.postgresql.org/pub/repos/yum/reporpms/EL-$(rpm -E %{rhel})-x86_64/pgdg-redhat-repo-latest.noarch.rpm > /dev/null
+sudo tee /etc/yum.repos.d/timescale_timescaledb.repo > /dev/null <<EOL
+[timescale_timescaledb]
+name=timescale_timescaledb
+baseurl=https://packagecloud.io/timescale/timescaledb/el/$(rpm -E %{rhel})/\$basearch
+repo_gpgcheck=1
+gpgcheck=0
+enabled=1
+gpgkey=https://packagecloud.io/timescale/timescaledb/gpgkey
+sslverify=1
+metadata_expire=300
+EOL
+sudo dnf install -y -q timescaledb-2-postgresql-18 postgresql18-server > /dev/null
+sudo /usr/pgsql-18/bin/postgresql-18-setup initdb > /dev/null
+echo "shared_preload_libraries = 'timescaledb'" | sudo tee -a /var/lib/pgsql/18/data/postgresql.conf > /dev/null
+sudo systemctl enable --now postgresql-18 2> /dev/null
+sudo -u postgres psql -X -q -c "ALTER USER postgres PASSWORD '<PASSWORD>'"
+```
+
+```sql expect=no-rows
+SELECT 1 FROM pg_extension WHERE extname = 'timescaledb_toolkit'
+```
+</TestOnly>
+
 ## Install {C.TOOLKIT_LONG}
 
 These instructions use the `yum` package manager.
@@ -373,20 +647,20 @@ These instructions use the `yum` package manager.
 <NumberedList>
 <NumberedItem title="Update your local repository list">
 
-```bash
+```bash answer="Is this ok [y/N]: => y"
 sudo yum update
 ```
 </NumberedItem>
 <NumberedItem title={`Install ${C.TOOLKIT_LONG}`}>
 
-```bash
+```bash answer="Is this ok [y/N]: => y"
 sudo yum install timescaledb-toolkit-postgresql-18
 ```
 </NumberedItem>
 <NumberedItem title={`Connect to the database where you want to use ${C.TOOLKIT_SHORT}`}>
 
 ```bash
-psql -d "postgres://<username>:<password>@<host>:<port>/<database-name>"
+psql -d "postgres://<USERNAME>:<PASSWORD>@<HOST>:<PORT>/<DATABASE_NAME>"
 ```
 </NumberedItem>
 <NumberedItem title={`Create the ${C.TOOLKIT_SHORT} extension in the database`}>
@@ -394,6 +668,12 @@ psql -d "postgres://<username>:<password>@<host>:<port>/<database-name>"
 ```sql
 CREATE EXTENSION timescaledb_toolkit;
 ```
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM pg_extension WHERE extname = 'timescaledb_toolkit'
+```
+</TestOnly>
 </NumberedItem>
 </NumberedList>
 
@@ -404,20 +684,20 @@ Update {C.TOOLKIT_SHORT} by installing the latest version and running `ALTER EXT
 <NumberedList>
 <NumberedItem title="Update your local repository list">
 
-```bash
-yum update
+```bash answer="Is this ok [y/N]: => y"
+sudo yum update
 ```
 </NumberedItem>
 <NumberedItem title={`Install the latest version of ${C.TOOLKIT_LONG}`}>
 
-```bash
-yum install timescaledb-toolkit-postgresql-18
+```bash answer="Is this ok [y/N]: => y"
+sudo yum install timescaledb-toolkit-postgresql-18
 ```
 </NumberedItem>
 <NumberedItem title={`Connect to the database where you want to use ${C.TOOLKIT_SHORT}`}>
 
 ```bash
-psql -d "postgres://<username>:<password>@<host>:<port>/<database-name>"
+psql -d "postgres://<USERNAME>:<PASSWORD>@<HOST>:<PORT>/<DATABASE_NAME>"
 ```
 </NumberedItem>
 <NumberedItem title={`Update the ${C.TOOLKIT_SHORT} extension in the database`}>
@@ -425,6 +705,13 @@ psql -d "postgres://<username>:<password>@<host>:<port>/<database-name>"
 ```sql
 ALTER EXTENSION timescaledb_toolkit UPDATE;
 ```
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM pg_extension e JOIN pg_available_extensions a ON a.name = e.extname
+WHERE e.extname = 'timescaledb_toolkit' AND e.extversion = a.default_version
+```
+</TestOnly>
 
 <Callout variant="note">
 For some {C.TOOLKIT_SHORT} versions, you might need to disconnect and reconnect active
@@ -442,7 +729,7 @@ If you no longer need {C.TOOLKIT_SHORT}, you can remove it without uninstalling 
 Connect to each database where {C.TOOLKIT_SHORT} is enabled and remove the extension:
 
 ```bash
-psql -d "postgres://<username>:<password>@<host>:<port>/<database-name>"
+psql -d "postgres://<USERNAME>:<PASSWORD>@<HOST>:<PORT>/<DATABASE_NAME>"
 ```
 
 At the `psql` prompt:
@@ -450,6 +737,12 @@ At the `psql` prompt:
 ```sql
 DROP EXTENSION IF EXISTS timescaledb_toolkit CASCADE;
 ```
+
+<TestOnly>
+```sql expect=no-rows
+SELECT 1 FROM pg_extension WHERE extname = 'timescaledb_toolkit'
+```
+</TestOnly>
 
 Repeat this for all databases with {C.TOOLKIT_SHORT} enabled. To exit psql, type `\q`.
 
@@ -459,7 +752,7 @@ Using `CASCADE` will drop all objects that depend on the {C.TOOLKIT_SHORT} exten
 </NumberedItem>
 <NumberedItem title={`Uninstall the ${C.TOOLKIT_SHORT} package`}>
 
-```bash
+```bash answer="Is this ok [y/N]: => y"
 sudo yum remove timescaledb-toolkit-postgresql-18
 ```
 
@@ -468,9 +761,15 @@ Replace `18` with your {C.PG} version if different.
 <NumberedItem title="(Optional) Remove dependencies">
 To also remove unused dependencies:
 
-```bash
+```bash answer="Is this ok [y/N]: => y"
 sudo yum autoremove
 ```
+
+<TestOnly>
+```sql expect=no-rows
+SELECT 1 FROM pg_available_extensions WHERE name = 'timescaledb_toolkit'
+```
+</TestOnly>
 </NumberedItem>
 </NumberedList>
 
@@ -478,6 +777,35 @@ sudo yum autoremove
 
 <TabItem label="Fedora">
 
+<TestOnly>
+TimescaleDB, installed as the install guide does it. The server runs, and the user postgres has a
+password.
+
+```bash
+sudo dnf install -y -q https://download.postgresql.org/pub/repos/yum/reporpms/F-$(rpm -E %{fedora})-x86_64/pgdg-fedora-repo-latest.noarch.rpm > /dev/null
+sudo tee /etc/yum.repos.d/timescale_timescaledb.repo > /dev/null <<EOL
+[timescale_timescaledb]
+name=timescale_timescaledb
+baseurl=https://packagecloud.io/timescale/timescaledb/el/9/\$basearch
+repo_gpgcheck=1
+gpgcheck=0
+enabled=1
+gpgkey=https://packagecloud.io/timescale/timescaledb/gpgkey
+sslverify=1
+metadata_expire=300
+EOL
+sudo dnf install -y -q timescaledb-2-postgresql-18 postgresql18-server > /dev/null
+sudo /usr/pgsql-18/bin/postgresql-18-setup initdb > /dev/null
+echo "shared_preload_libraries = 'timescaledb'" | sudo tee -a /var/lib/pgsql/18/data/postgresql.conf > /dev/null
+sudo systemctl enable --now postgresql-18 2> /dev/null
+sudo -u postgres psql -X -q -c "ALTER USER postgres PASSWORD '<PASSWORD>'"
+```
+
+```sql expect=no-rows
+SELECT 1 FROM pg_extension WHERE extname = 'timescaledb_toolkit'
+```
+</TestOnly>
+
 ## Install {C.TOOLKIT_LONG}
 
 These instructions use the `yum` package manager.
@@ -485,20 +813,20 @@ These instructions use the `yum` package manager.
 <NumberedList>
 <NumberedItem title="Update your local repository list">
 
-```bash
+```bash answer="Is this ok [y/N]: => y"
 sudo yum update
 ```
 </NumberedItem>
 <NumberedItem title={`Install ${C.TOOLKIT_LONG}`}>
 
-```bash
+```bash answer="Is this ok [y/N]: => y"
 sudo yum install timescaledb-toolkit-postgresql-18
 ```
 </NumberedItem>
 <NumberedItem title={`Connect to the database where you want to use ${C.TOOLKIT_SHORT}`}>
 
 ```bash
-psql -d "postgres://<username>:<password>@<host>:<port>/<database-name>"
+psql -d "postgres://<USERNAME>:<PASSWORD>@<HOST>:<PORT>/<DATABASE_NAME>"
 ```
 </NumberedItem>
 <NumberedItem title={`Create the ${C.TOOLKIT_SHORT} extension in the database`}>
@@ -506,6 +834,12 @@ psql -d "postgres://<username>:<password>@<host>:<port>/<database-name>"
 ```sql
 CREATE EXTENSION timescaledb_toolkit;
 ```
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM pg_extension WHERE extname = 'timescaledb_toolkit'
+```
+</TestOnly>
 </NumberedItem>
 </NumberedList>
 
@@ -516,20 +850,20 @@ Update {C.TOOLKIT_SHORT} by installing the latest version and running `ALTER EXT
 <NumberedList>
 <NumberedItem title="Update your local repository list">
 
-```bash
-yum update
+```bash answer="Is this ok [y/N]: => y"
+sudo yum update
 ```
 </NumberedItem>
 <NumberedItem title={`Install the latest version of ${C.TOOLKIT_LONG}`}>
 
-```bash
-yum install timescaledb-toolkit-postgresql-18
+```bash answer="Is this ok [y/N]: => y"
+sudo yum install timescaledb-toolkit-postgresql-18
 ```
 </NumberedItem>
 <NumberedItem title={`Connect to the database where you want to use ${C.TOOLKIT_SHORT}`}>
 
 ```bash
-psql -d "postgres://<username>:<password>@<host>:<port>/<database-name>"
+psql -d "postgres://<USERNAME>:<PASSWORD>@<HOST>:<PORT>/<DATABASE_NAME>"
 ```
 </NumberedItem>
 <NumberedItem title={`Update the ${C.TOOLKIT_SHORT} extension in the database`}>
@@ -537,6 +871,13 @@ psql -d "postgres://<username>:<password>@<host>:<port>/<database-name>"
 ```sql
 ALTER EXTENSION timescaledb_toolkit UPDATE;
 ```
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM pg_extension e JOIN pg_available_extensions a ON a.name = e.extname
+WHERE e.extname = 'timescaledb_toolkit' AND e.extversion = a.default_version
+```
+</TestOnly>
 
 <Callout variant="note">
 For some {C.TOOLKIT_SHORT} versions, you might need to disconnect and reconnect active
@@ -554,7 +895,7 @@ If you no longer need {C.TOOLKIT_SHORT}, you can remove it without uninstalling 
 Connect to each database where {C.TOOLKIT_SHORT} is enabled and remove the extension:
 
 ```bash
-psql -d "postgres://<username>:<password>@<host>:<port>/<database-name>"
+psql -d "postgres://<USERNAME>:<PASSWORD>@<HOST>:<PORT>/<DATABASE_NAME>"
 ```
 
 At the `psql` prompt:
@@ -562,6 +903,12 @@ At the `psql` prompt:
 ```sql
 DROP EXTENSION IF EXISTS timescaledb_toolkit CASCADE;
 ```
+
+<TestOnly>
+```sql expect=no-rows
+SELECT 1 FROM pg_extension WHERE extname = 'timescaledb_toolkit'
+```
+</TestOnly>
 
 Repeat this for all databases with {C.TOOLKIT_SHORT} enabled. To exit psql, type `\q`.
 
@@ -571,7 +918,7 @@ Using `CASCADE` will drop all objects that depend on the {C.TOOLKIT_SHORT} exten
 </NumberedItem>
 <NumberedItem title={`Uninstall the ${C.TOOLKIT_SHORT} package`}>
 
-```bash
+```bash answer="Is this ok [y/N]: => y"
 sudo yum remove timescaledb-toolkit-postgresql-18
 ```
 
@@ -580,15 +927,52 @@ Replace `18` with your {C.PG} version if different.
 <NumberedItem title="(Optional) Remove dependencies">
 To also remove unused dependencies:
 
-```bash
+```bash answer="Is this ok [y/N]: => y"
 sudo yum autoremove
 ```
+
+<TestOnly>
+```sql expect=no-rows
+SELECT 1 FROM pg_available_extensions WHERE name = 'timescaledb_toolkit'
+```
+</TestOnly>
 </NumberedItem>
 </NumberedList>
 
 </TabItem>
 
 <TabItem label="RockyLinux">
+
+<TestOnly>
+TimescaleDB, installed as the install guide does it. The server runs, and the user postgres has a
+password.
+
+```bash
+sudo dnf install -y -q epel-release > /dev/null
+sudo dnf module disable postgresql -y -q
+sudo dnf install -y -q https://download.postgresql.org/pub/repos/yum/reporpms/EL-$(rpm -E %{rhel})-x86_64/pgdg-redhat-repo-latest.noarch.rpm > /dev/null
+sudo tee /etc/yum.repos.d/timescale_timescaledb.repo > /dev/null <<EOL
+[timescale_timescaledb]
+name=timescale_timescaledb
+baseurl=https://packagecloud.io/timescale/timescaledb/el/$(rpm -E %{rhel})/\$basearch
+repo_gpgcheck=1
+gpgcheck=0
+enabled=1
+gpgkey=https://packagecloud.io/timescale/timescaledb/gpgkey
+sslverify=1
+metadata_expire=300
+EOL
+sudo dnf install -y -q timescaledb-2-postgresql-18 postgresql18-server > /dev/null
+sudo /usr/pgsql-18/bin/postgresql-18-setup initdb > /dev/null
+echo "shared_preload_libraries = 'timescaledb'" | sudo tee -a /var/lib/pgsql/18/data/postgresql.conf > /dev/null
+sudo systemctl enable --now postgresql-18 2> /dev/null
+sudo -u postgres psql -X -q -c "ALTER USER postgres PASSWORD '<PASSWORD>'"
+```
+
+```sql expect=no-rows
+SELECT 1 FROM pg_extension WHERE extname = 'timescaledb_toolkit'
+```
+</TestOnly>
 
 ## Install {C.TOOLKIT_LONG}
 
@@ -597,20 +981,20 @@ These instructions use the `dnf` package manager.
 <NumberedList>
 <NumberedItem title="Update your local repository list">
 
-```bash
+```bash answer="Is this ok [y/N]: => y"
 sudo dnf update
 ```
 </NumberedItem>
 <NumberedItem title={`Install ${C.TOOLKIT_LONG}`}>
 
-```bash
+```bash answer="Is this ok [y/N]: => y"
 sudo dnf install timescaledb-toolkit-postgresql-18
 ```
 </NumberedItem>
 <NumberedItem title={`Connect to the database where you want to use ${C.TOOLKIT_SHORT}`}>
 
 ```bash
-psql -d "postgres://<username>:<password>@<host>:<port>/<database-name>"
+psql -d "postgres://<USERNAME>:<PASSWORD>@<HOST>:<PORT>/<DATABASE_NAME>"
 ```
 </NumberedItem>
 <NumberedItem title={`Create the ${C.TOOLKIT_SHORT} extension in the database`}>
@@ -618,6 +1002,12 @@ psql -d "postgres://<username>:<password>@<host>:<port>/<database-name>"
 ```sql
 CREATE EXTENSION timescaledb_toolkit;
 ```
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM pg_extension WHERE extname = 'timescaledb_toolkit'
+```
+</TestOnly>
 </NumberedItem>
 </NumberedList>
 
@@ -628,20 +1018,20 @@ Update {C.TOOLKIT_SHORT} by installing the latest version and running `ALTER EXT
 <NumberedList>
 <NumberedItem title="Update your local repository list">
 
-```bash
+```bash answer="Is this ok [y/N]: => y"
 sudo dnf update
 ```
 </NumberedItem>
 <NumberedItem title={`Install the latest version of ${C.TOOLKIT_LONG}`}>
 
-```bash
+```bash answer="Is this ok [y/N]: => y"
 sudo dnf install timescaledb-toolkit-postgresql-18
 ```
 </NumberedItem>
 <NumberedItem title={`Connect to the database where you want to use ${C.TOOLKIT_SHORT}`}>
 
 ```bash
-psql -d "postgres://<username>:<password>@<host>:<port>/<database-name>"
+psql -d "postgres://<USERNAME>:<PASSWORD>@<HOST>:<PORT>/<DATABASE_NAME>"
 ```
 </NumberedItem>
 <NumberedItem title={`Update the ${C.TOOLKIT_SHORT} extension in the database`}>
@@ -649,6 +1039,13 @@ psql -d "postgres://<username>:<password>@<host>:<port>/<database-name>"
 ```sql
 ALTER EXTENSION timescaledb_toolkit UPDATE;
 ```
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM pg_extension e JOIN pg_available_extensions a ON a.name = e.extname
+WHERE e.extname = 'timescaledb_toolkit' AND e.extversion = a.default_version
+```
+</TestOnly>
 
 <Callout variant="note">
 For some {C.TOOLKIT_SHORT} versions, you might need to disconnect and reconnect active
@@ -666,7 +1063,7 @@ If you no longer need {C.TOOLKIT_SHORT}, you can remove it without uninstalling 
 Connect to each database where {C.TOOLKIT_SHORT} is enabled and remove the extension:
 
 ```bash
-psql -d "postgres://<username>:<password>@<host>:<port>/<database-name>"
+psql -d "postgres://<USERNAME>:<PASSWORD>@<HOST>:<PORT>/<DATABASE_NAME>"
 ```
 
 At the `psql` prompt:
@@ -674,6 +1071,12 @@ At the `psql` prompt:
 ```sql
 DROP EXTENSION IF EXISTS timescaledb_toolkit CASCADE;
 ```
+
+<TestOnly>
+```sql expect=no-rows
+SELECT 1 FROM pg_extension WHERE extname = 'timescaledb_toolkit'
+```
+</TestOnly>
 
 Repeat this for all databases with {C.TOOLKIT_SHORT} enabled. To exit psql, type `\q`.
 
@@ -683,7 +1086,7 @@ Using `CASCADE` will drop all objects that depend on the {C.TOOLKIT_SHORT} exten
 </NumberedItem>
 <NumberedItem title={`Uninstall the ${C.TOOLKIT_SHORT} package`}>
 
-```bash
+```bash answer="Is this ok [y/N]: => y"
 sudo dnf remove timescaledb-toolkit-postgresql-18
 ```
 
@@ -692,9 +1095,15 @@ Replace `18` with your {C.PG} version if different.
 <NumberedItem title="(Optional) Remove dependencies">
 To also remove unused dependencies:
 
-```bash
+```bash answer="Is this ok [y/N]: => y"
 sudo dnf autoremove
 ```
+
+<TestOnly>
+```sql expect=no-rows
+SELECT 1 FROM pg_available_extensions WHERE name = 'timescaledb_toolkit'
+```
+</TestOnly>
 </NumberedItem>
 </NumberedList>
 
@@ -786,6 +1195,13 @@ psql postgres
 ALTER EXTENSION timescaledb_toolkit UPDATE;
 ```
 
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM pg_extension e JOIN pg_available_extensions a ON a.name = e.extname
+WHERE e.extname = 'timescaledb_toolkit' AND e.extversion = a.default_version
+```
+</TestOnly>
+
 <Callout variant="note">
 For some {C.TOOLKIT_SHORT} versions, you might need to disconnect and reconnect active
 sessions.
@@ -802,7 +1218,7 @@ If you no longer need {C.TOOLKIT_SHORT}, you can remove it without uninstalling 
 Connect to each database where {C.TOOLKIT_SHORT} is enabled and remove the extension:
 
 ```bash
-psql -d "postgres://<username>:<password>@<host>:<port>/<database-name>"
+psql -d "postgres://<USERNAME>:<PASSWORD>@<HOST>:<PORT>/<DATABASE_NAME>"
 ```
 
 At the `psql` prompt:
@@ -810,6 +1226,12 @@ At the `psql` prompt:
 ```sql
 DROP EXTENSION IF EXISTS timescaledb_toolkit CASCADE;
 ```
+
+<TestOnly>
+```sql expect=no-rows
+SELECT 1 FROM pg_extension WHERE extname = 'timescaledb_toolkit'
+```
+</TestOnly>
 
 Repeat this for all databases with {C.TOOLKIT_SHORT} enabled. To exit psql, type `\q`.
 
@@ -848,7 +1270,7 @@ build the latest version.
 <NumberedItem title="Connect to your database">
 
 ```bash
-psql -d "postgres://<username>:<password>@<host>:<port>/<database-name>"
+psql -d "postgres://<USERNAME>:<PASSWORD>@<HOST>:<PORT>/<DATABASE_NAME>"
 ```
 </NumberedItem>
 <NumberedItem title={`Create the ${C.TOOLKIT_SHORT} extension in the database`}>
@@ -856,6 +1278,12 @@ psql -d "postgres://<username>:<password>@<host>:<port>/<database-name>"
 ```sql
 CREATE EXTENSION timescaledb_toolkit;
 ```
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM pg_extension WHERE extname = 'timescaledb_toolkit'
+```
+</TestOnly>
 </NumberedItem>
 </NumberedList>
 
@@ -871,7 +1299,7 @@ build the latest version.
 <NumberedItem title="Connect to your database">
 
 ```bash
-psql -d "postgres://<username>:<password>@<host>:<port>/<database-name>"
+psql -d "postgres://<USERNAME>:<PASSWORD>@<HOST>:<PORT>/<DATABASE_NAME>"
 ```
 </NumberedItem>
 <NumberedItem title="Update the Toolkit extension in the database">
@@ -891,7 +1319,7 @@ If you installed {C.TOOLKIT_SHORT} by building from source, you can uninstall it
 Connect to each database where {C.TOOLKIT_SHORT} is enabled and remove the extension:
 
 ```bash
-psql -d "postgres://<username>:<password>@<host>:<port>/<database-name>"
+psql -d "postgres://<USERNAME>:<PASSWORD>@<HOST>:<PORT>/<DATABASE_NAME>"
 ```
 
 At the `psql` prompt:
@@ -899,6 +1327,12 @@ At the `psql` prompt:
 ```sql
 DROP EXTENSION IF EXISTS timescaledb_toolkit CASCADE;
 ```
+
+<TestOnly>
+```sql expect=no-rows
+SELECT 1 FROM pg_extension WHERE extname = 'timescaledb_toolkit'
+```
+</TestOnly>
 
 Repeat this for all databases with {C.TOOLKIT_SHORT} enabled. To exit psql, type `\q`.
 
@@ -911,45 +1345,3 @@ Using `CASCADE` will drop all objects that depend on the {C.TOOLKIT_SHORT} exten
 </TabItem>
 
 </Tabs>
-
-<TestPlan>
-target: self-hosted
-
-1. fork the service
-2. run command: `echo 'APT::Get::Assume-Yes "true";' > /etc/apt/apt.conf.d/90doctest`
-3. run SQL: `CREATE EXTENSION IF NOT EXISTS timescaledb;`
-4. run command: `sudo apt update`
-5. run command: `sudo apt install timescaledb-toolkit-postgresql-18`
-6. run SQL: `CREATE EXTENSION timescaledb_toolkit;`
-7. expect rows: `SELECT 1 FROM pg_extension WHERE extname = 'timescaledb_toolkit'`
-8. run command: `apt update`
-9. run command: `apt install timescaledb-toolkit-postgresql-18`
-10. run SQL: `ALTER EXTENSION timescaledb_toolkit UPDATE;`
-11. expect rows: `SELECT 1 FROM pg_extension e JOIN pg_available_extensions a ON a.name = e.extname WHERE e.extname = 'timescaledb_toolkit' AND e.extversion = a.default_version`
-12. run SQL: `DROP EXTENSION IF EXISTS timescaledb_toolkit CASCADE;`
-13. expect no rows: `SELECT 1 FROM pg_extension WHERE extname = 'timescaledb_toolkit'`
-14. run command: `sudo apt remove timescaledb-toolkit-postgresql-18`
-15. run command: `sudo apt autoremove`
-16. expect no rows: `SELECT 1 FROM pg_available_extensions WHERE name = 'timescaledb_toolkit'`
-17. run command: `apt-get install -y docker.io`
-18. run command: `docker run -d --name timescaledb -p 5433:5432 -e POSTGRES_PASSWORD=<PASSWORD> timescale/timescaledb-ha:pg18`
-19. run command: `for i in $(seq 1 90); do docker exec timescaledb pg_isready -U postgres && break; sleep 2; done; docker exec timescaledb pg_isready -U postgres`
-20. run command: `test "$(docker exec timescaledb psql -U postgres -tAc "SELECT count(*) FROM pg_extension WHERE extname = 'timescaledb_toolkit'")" = 1`
-21. run command: `docker pull timescale/timescaledb-ha:pg18`
-22. run command: `docker exec -i timescaledb psql -U postgres -d postgres -c "DROP EXTENSION IF EXISTS timescaledb_toolkit CASCADE;"`
-23. run command: `test "$(docker exec timescaledb psql -U postgres -tAc "SELECT count(*) FROM pg_extension WHERE extname = 'timescaledb_toolkit'")" = 0`
-
-Steps 1 to 16 are the Ubuntu tab. Steps 17 to 23 are the Docker tab on the same box: the HA image is
-started on port 5433, step 20 checks the Toolkit is already enabled as the page says, step 21 is the
-update, and steps 22 and 23 are the uninstall from one database.
-
-Not scripted:
-- Debian tab: the target is Ubuntu; Debian, Red Hat, Fedora and Rocky Linux each need their own image.
-- Red Hat tab: the same.
-- Fedora tab: the same.
-- RockyLinux tab: the same.
-- Kubernetes tab: needs a cluster.
-- macOS tab: needs a Mac.
-- Source tab: builds the extension with a Rust toolchain, which is not what a small box is for.
-
-</TestPlan>

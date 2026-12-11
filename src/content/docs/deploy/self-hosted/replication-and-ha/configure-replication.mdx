@@ -3,12 +3,15 @@ title: Configure replication
 description: Set up asynchronous streaming replication on one or more database replicas in your self-hosted TimescaleDB installation
 products: [self_hosted]
 keywords: [replicas, replication, streaming]
+test:
+  machine: timescaledb
+  vars: { PASSWORD: repuser_password, PRIMARY_IP: $MACHINE_IP, DATA_DIRECTORY: /home/postgres/replica }
 ---
 
 import * as C from "@constants";
 import { Callout } from "@stainless-api/docs/components";
 import { NumberedList, NumberedItem } from "@components/NumberedList";
-import TestPlan from "@components/TestPlan.astro";
+import TestOnly from "@components/TestOnly.astro";
 
 This section outlines how to set up asynchronous streaming replication on one or
 more database replicas.
@@ -36,6 +39,27 @@ To configure the primary database, you need a {C.PG} user with a role that
 allows it to initialize streaming replication. This is the user each replica
 uses to stream from the primary database.
 
+<TestOnly>
+The primary is the server of the machine, with a hypertable. The replica is a second data directory
+on the same machine, on port 5433. The machine connects to its own address, not to localhost, so
+the `pg_hba.conf` line below decides the authentication.
+
+```sql
+CREATE TABLE sensor_readings (time timestamptz NOT NULL, sensor_id int NOT NULL, reading double precision)
+  WITH (tsdb.hypertable, tsdb.partition_column = 'time');
+INSERT INTO sensor_readings
+  SELECT t, (i % 3)::int, random() FROM generate_series(now() - INTERVAL '2 days', now(), INTERVAL '1 hour') WITH ORDINALITY AS g(t, i);
+```
+
+The first address of the machine, and a psql session for the two statements below, as a reader
+runs them:
+
+```bash
+export MACHINE_IP="$(hostname -I | cut -d ' ' -f 1)"
+psql
+```
+</TestOnly>
+
 <NumberedList>
 <NumberedItem title="Set the password encryption level">
 On the primary database, as a user with superuser privileges, such as the
@@ -50,6 +74,12 @@ SET password_encryption = 'scram-sha-256';
 ```sql
 CREATE ROLE repuser WITH REPLICATION PASSWORD '<PASSWORD>' LOGIN;
 ```
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM pg_authid WHERE rolname = 'repuser' AND rolreplication AND rolpassword LIKE 'SCRAM-SHA-256$%'
+```
+</TestOnly>
 
 <Callout variant="note">
 The [scram-sha-256](https://www.postgresql.org/docs/current/sasl-authentication.html#SASL-SCRAM-SHA-256) encryption level is the most secure
@@ -110,6 +140,22 @@ max_replication_slots = 2
 synchronous_commit = off
 ```
 
+<TestOnly>
+The configuration above, and the restart:
+
+```bash
+printf '%s\n' "listen_addresses = '*'" 'wal_level = replica' 'max_wal_senders = 2' \
+  'max_replication_slots = 2' 'synchronous_commit = off' >> "$PGDATA/postgresql.conf"
+pg_ctl restart -D "$PGDATA" -m fast -w -l /tmp/postgres.log > /dev/null
+```
+
+```sql expect=rows
+SELECT 1 WHERE current_setting('listen_addresses') = '*' AND current_setting('wal_level') = 'replica'
+  AND current_setting('max_wal_senders') = '2' AND current_setting('max_replication_slots') = '2'
+  AND current_setting('synchronous_commit') = 'off'
+```
+</TestOnly>
+
 If you need stronger consistency on the replicas, or if your query load is heavy
 enough to cause significant lag between the primary and replica nodes in
 asynchronous mode, consider a synchronous replication configuration instead. For
@@ -135,6 +181,12 @@ is arbitrary. In this example, it is called `replica_1_slot`:
 ```sql
 SELECT * FROM pg_create_physical_replication_slot('replica_1_slot', true);
 ```
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM pg_replication_slots WHERE slot_name = 'replica_1_slot' AND slot_type = 'physical'
+```
+</TestOnly>
 </NumberedItem>
 <NumberedItem title="Repeat for each required replication slot">
 </NumberedItem>
@@ -161,6 +213,15 @@ Add or edit this line:
 TYPE  DATABASE    USER    ADDRESS METHOD            AUTH_METHOD
 host  replication repuser <REPLICATION_HOST_IP>/32  scram-sha-256
 ```
+
+<TestOnly>
+The line, for the address of the machine, and the restart:
+
+```bash
+echo "host  replication repuser $MACHINE_IP/32  scram-sha-256" >> "$PGDATA/pg_hba.conf"
+pg_ctl restart -D "$PGDATA" -m fast -w -l /tmp/postgres.log > /dev/null
+```
+</TestOnly>
 </NumberedItem>
 <NumberedItem title={`Restart ${C.PG} to pick up the changes`}>
 </NumberedItem>
@@ -180,6 +241,15 @@ from a base backup of the primary instance.
 If the replica database already contains data, delete it before you run the
 backup, by removing the {C.PG} data directory:
 
+<TestOnly>
+The data directory of the replica, with a file in it:
+
+```bash
+mkdir -m 700 <DATA_DIRECTORY>
+touch <DATA_DIRECTORY>/old_file
+```
+</TestOnly>
+
 ```bash
 rm -rf <DATA_DIRECTORY>/*
 ```
@@ -191,11 +261,18 @@ If you don't know the location of the data directory, find it with the
 Use the IP address of the primary database
 and the replication username:
 
-```bash
+```bash answer="Password: => <PASSWORD>"
 pg_basebackup -h <PRIMARY_IP> \
 -D <DATA_DIRECTORY> \
 -U repuser -vP -W
 ```
+
+<TestOnly>
+```bash
+test -f <DATA_DIRECTORY>/PG_VERSION
+test ! -e <DATA_DIRECTORY>/old_file
+```
+</TestOnly>
 
 The -W flag prompts you for a password. If you are using this command in an
 automated setup, you might need to use a [pgpass file](https://www.postgresql.org/docs/current/libpq-pgpass.html).
@@ -225,10 +302,20 @@ primary server. If you are using streaming replication, the
 in the primary's `synchronous_standby_names` settings:
 
 ```yaml
-primary_conninfo = 'host=<PRIMARY_IP> port=5432 user=repuser
-password=<POSTGRES_USER_PASSWORD> application_name=r1'
+primary_conninfo = 'host=<PRIMARY_IP> port=5432 user=repuser password=<PASSWORD> application_name=r1'
 primary_slot_name = 'replica_1_slot'
 ```
+
+<TestOnly>
+The lines above, in the configuration file of the replica. The backup copied the configuration of
+the primary, so the replica also gets a port of its own, and writes its log to the file that
+`pg_ctl` names.
+
+```bash
+printf '%s\n' "primary_conninfo = 'host=$MACHINE_IP port=5432 user=repuser password=<PASSWORD> application_name=r1'" \
+  "primary_slot_name = 'replica_1_slot'" 'port = 5433' 'logging_collector = off' >> <DATA_DIRECTORY>/postgresql.conf
+```
+</TestOnly>
 </NumberedItem>
 <NumberedItem title="Mirror the configuration of the primary database">
 If you are
@@ -250,8 +337,23 @@ Also set `max_connections`, `max_worker_processes`, `max_locks_per_transaction`,
 `shared_preload_libraries = 'timescaledb'`. A replica refuses to start when any of the first
 four is lower than on the primary, and `timescaledb-tune` raises `max_connections` and
 `max_worker_processes` on the primary.
+
+<TestOnly>
+The settings above. The other values came with the configuration of the primary.
+
+```bash
+printf '%s\n' 'hot_standby = on' 'wal_level = replica' 'max_wal_senders = 2' 'max_replication_slots = 2' \
+  'synchronous_commit = off' >> <DATA_DIRECTORY>/postgresql.conf
+grep -q "^shared_preload_libraries = '.*timescaledb" <DATA_DIRECTORY>/postgresql.conf
+```
+</TestOnly>
 </NumberedItem>
 <NumberedItem title={`Restart ${C.PG} to pick up the changes`}>
+<TestOnly>
+```bash
+pg_ctl start -D <DATA_DIRECTORY> -w -l /tmp/replica.log > /dev/null
+```
+</TestOnly>
 </NumberedItem>
 </NumberedList>
 
@@ -260,6 +362,16 @@ four is lower than on the primary, and `timescaledb-tune` raises `max_connection
 At this point, your replica should be fully synchronized with the primary
 database and prepared to stream from it. You can verify that it is working
 properly by checking the logs on the replica, which should look like this:
+
+<TestOnly>
+The log of the replica has the lines that the text names.
+
+```bash
+for i in $(seq 1 30); do grep -q 'started streaming WAL from primary' /tmp/replica.log && break; sleep 1; done
+grep -q 'started streaming WAL from primary' /tmp/replica.log
+grep -q 'database system is ready to accept read-only connections' /tmp/replica.log
+```
+</TestOnly>
 
 ```txt
 LOG:  database system was shut down in recovery at 2018-03-09 18:36:23 UTC
@@ -273,6 +385,17 @@ LOG:  started streaming WAL from primary at 0/3000000 on timeline 1
 Any client can perform reads on the replica. You can verify this by running
 inserts, updates, or other modifications to your data on the primary database,
 and then querying the replica to ensure they have been properly copied over.
+
+<TestOnly>
+```sql
+INSERT INTO sensor_readings VALUES (now(), 99, 1.5);
+```
+
+```bash
+for i in $(seq 1 30); do test "$(psql -X -p 5433 -tAc "SELECT count(*) FROM sensor_readings WHERE sensor_id = 99")" = 1 && break; sleep 1; done
+test "$(psql -X -p 5433 -tAc "SELECT count(*) FROM sensor_readings")" = "$(psql -X -p 5432 -tAc "SELECT count(*) FROM sensor_readings")"
+```
+</TestOnly>
 
 ## Replication modes
 
@@ -372,9 +495,15 @@ To see the data, on the primary database, run this command:
 SELECT * FROM pg_stat_replication;
 ```
 
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM pg_stat_replication WHERE usename = 'repuser' AND application_name = 'r1' AND state = 'streaming'
+```
+</TestOnly>
+
 The output looks like this:
 
-```sql
+```sql notest="psql output"
 -[ RECORD 1 ]----+------------------------------
 pid              | 52343
 usesysid         | 16384
@@ -426,44 +555,3 @@ not provide support for automatic failover. For more information, see the
 [{C.PG} failover documentation](https://www.postgresql.org/docs/current/static/warm-standby-failover.html). If you require a
 configurable high availability solution with automatic failover functionality,
 check out [Patroni](https://github.com/zalando/patroni).
-
-<TestPlan>
-target: self-hosted
-
-1. fork the service
-2. run SQL: `CREATE EXTENSION IF NOT EXISTS timescaledb;`
-3. run SQL: `CREATE TABLE sensor_readings (time timestamptz NOT NULL, sensor_id int NOT NULL, reading double precision) WITH (tsdb.hypertable, tsdb.partition_column = 'time');`
-4. run SQL: `INSERT INTO sensor_readings SELECT t, (i % 3)::int, random() FROM generate_series(now() - INTERVAL '2 days', now(), INTERVAL '1 hour') WITH ORDINALITY AS g(t, i);`
-5. run SQL: `SET password_encryption = 'scram-sha-256';`
-6. run command: `sudo -u postgres psql -c "CREATE ROLE repuser WITH REPLICATION PASSWORD '<PASSWORD>' LOGIN;"`
-7. expect rows: `SELECT 1 FROM pg_authid WHERE rolname = 'repuser' AND rolreplication AND rolpassword LIKE 'SCRAM-SHA-256$%'`
-8. run command: `printf "listen_addresses = '*'\nwal_level = replica\nmax_wal_senders = 2\nmax_replication_slots = 2\nsynchronous_commit = off\n" >> /etc/postgresql/18/main/postgresql.conf`
-9. run command: `systemctl restart postgresql@18-main`
-10. expect rows: `SELECT 1 WHERE (SELECT setting FROM pg_settings WHERE name = 'listen_addresses') = '*' AND (SELECT setting FROM pg_settings WHERE name = 'wal_level') = 'replica' AND (SELECT setting FROM pg_settings WHERE name = 'max_wal_senders') = '2' AND (SELECT setting FROM pg_settings WHERE name = 'max_replication_slots') = '2' AND (SELECT setting FROM pg_settings WHERE name = 'synchronous_commit') = 'off'`
-11. run SQL: `SELECT * FROM pg_create_physical_replication_slot('replica_1_slot', true);`
-12. expect rows: `SELECT 1 FROM pg_replication_slots WHERE slot_name = 'replica_1_slot' AND slot_type = 'physical'`
-13. run command: `printf "host  replication repuser 127.0.0.1/32  scram-sha-256\n" >> /etc/postgresql/18/main/pg_hba.conf`
-14. run command: `systemctl restart postgresql@18-main`
-15. run command: `pg_createcluster 18 replica -p 5433`
-16. run command: `pg_ctlcluster 18 replica stop || true`
-17. run SQL: `show data_directory;`
-18. run command: `rm -rf /var/lib/postgresql/18/replica/*`
-19. run command: `sudo -u postgres sh -c 'printf "127.0.0.1:5432:replication:repuser:<PASSWORD>\n" > ~/.pgpass && chmod 600 ~/.pgpass'`
-20. run command: `sudo -u postgres pg_basebackup -h 127.0.0.1 -D /var/lib/postgresql/18/replica -U repuser -vP -W`
-21. run command: `test -f /var/lib/postgresql/18/replica/PG_VERSION`
-22. run command: `sudo -u postgres touch /var/lib/postgresql/18/replica/standby.signal`
-23. run command: `printf "primary_conninfo = 'host=127.0.0.1 port=5432 user=repuser password=<PASSWORD> application_name=r1'\nprimary_slot_name = 'replica_1_slot'\n" >> /etc/postgresql/18/replica/postgresql.conf`
-24. run command: `printf "hot_standby = on\nwal_level = replica\nmax_wal_senders = 2\nmax_replication_slots = 2\nsynchronous_commit = off\n" >> /etc/postgresql/18/replica/postgresql.conf`
-25. run command: `grep -E '^(max_connections|max_worker_processes|max_locks_per_transaction|max_prepared_transactions|shared_preload_libraries) ' /etc/postgresql/18/main/postgresql.conf >> /etc/postgresql/18/replica/postgresql.conf`
-26. run command: `pg_ctlcluster 18 replica start`
-27. run command: `for i in $(seq 1 30); do grep -q 'started streaming WAL from primary' /var/log/postgresql/postgresql-18-replica.log && break; sleep 2; done; grep -c 'started streaming WAL from primary' /var/log/postgresql/postgresql-18-replica.log`
-28. run command: `grep -c 'database system is ready to accept read-only connections' /var/log/postgresql/postgresql-18-replica.log`
-29. run SQL: `INSERT INTO sensor_readings VALUES (now(), 99, 1.5);`
-30. run command: `for i in $(seq 1 30); do test "$(sudo -u postgres psql -p 5433 -tAc "SELECT count(*) FROM sensor_readings WHERE sensor_id = 99")" = 1 && break; sleep 1; done; test "$(sudo -u postgres psql -p 5433 -tAc "SELECT count(*) FROM sensor_readings")" = "$(sudo -u postgres psql -p 5432 -tAc "SELECT count(*) FROM sensor_readings")"`
-31. run SQL: `SELECT * FROM pg_stat_replication;`
-32. expect rows: `SELECT 1 FROM pg_stat_replication WHERE usename = 'repuser' AND application_name = 'r1' AND state = 'streaming'`
-
-Not scripted:
-- Failover: the page describes the option and links out; it gives nothing to run.
-
-</TestPlan>

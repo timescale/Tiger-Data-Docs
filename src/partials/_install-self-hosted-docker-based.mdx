@@ -2,6 +2,7 @@ import * as C from "@constants";
 import { Callout } from "@stainless-api/docs/components";
 import { NumberedList, NumberedItem } from "@components/NumberedList";
 import { Tabs, TabItem } from "@astrojs/starlight/components";
+import TestOnly from "@components/TestOnly.astro";
 
 <Tabs>
 
@@ -27,17 +28,49 @@ docker pull timescale/timescaledb-ha:pg18
 
 <NumberedItem title="Run the container">
 
-Create a folder to keep your data in. If the folder does not exist, Docker creates it as `root` and the container cannot write to it. Replace `</a/local/data/folder>` with the path to that folder:
+Create a folder to keep your data in. If the folder does not exist, Docker creates it as `root` and the container cannot write to it. Replace `<LOCAL_DATA_FOLDER>` with the path to that folder:
 
 ```bash
-mkdir -p </a/local/data/folder>
+mkdir -p <LOCAL_DATA_FOLDER>
 ```
 
-Then run the container:
+<TestOnly>
+The server in the container writes the folder as its own user, which the user of this computer
+cannot remove on Linux. A container removes the files at the end of the test.
+
+```bash cleanup
+docker run --rm --user root --entrypoint sh -v <LOCAL_DATA_FOLDER>:/pgdata timescale/timescaledb-ha:pg18 -c 'rm -rf /pgdata/* /pgdata/.[!.]*'
+```
+</TestOnly>
+
+Then run the container. The {C.TIMESCALE_DB} HA image runs as a non-root user, so `--user "$(id -u):$(id -g)"` runs the container as your own user, which can write to your data folder:
+
+<TestOnly>
+The test runs on the Docker of this computer. It stops when this computer has a container named
+`timescaledb`, so it removes only the container that it created.
 
 ```bash
-docker run -d --name timescaledb -p 5432:5432  -v </a/local/data/folder>:/pgdata -e PGDATA=/pgdata -e POSTGRES_PASSWORD=password timescale/timescaledb-ha:pg18
+if docker container inspect timescaledb > /dev/null 2>&1; then
+  echo "this computer has a container named timescaledb, and the test does not touch it" >&2
+  false
+fi
 ```
+
+```bash cleanup
+docker rm -f timescaledb > /dev/null
+```
+</TestOnly>
+
+```bash
+docker run -d --name timescaledb -p 5432:5432 --user "$(id -u):$(id -g)" -v <LOCAL_DATA_FOLDER>:/pgdata -e PGDATA=/pgdata -e POSTGRES_PASSWORD=password timescale/timescaledb-ha:pg18
+```
+
+<TestOnly>
+```bash
+for i in $(seq 1 180); do docker exec timescaledb pg_isready -q -U postgres -h 127.0.0.1 && break; sleep 1; done
+docker exec timescaledb pg_isready -q -U postgres -h 127.0.0.1 || { docker logs --tail 20 timescaledb; false; }
+```
+</TestOnly>
 
 If you are running multiple container instances, change the port each Docker instance runs on.
 
@@ -68,9 +101,15 @@ If you changed the port mapping in step 2 (e.g., to 5433), update the port in th
 \dx
 ```
 
+<TestOnly>
+```bash outside
+test "$(docker exec timescaledb psql -U postgres -tAc "SELECT count(*) FROM pg_extension WHERE extname = 'timescaledb'")" = 1
+```
+</TestOnly>
+
 You see the list of installed extensions:
 
- ```sql
+ ```sql notest="psql output"
          Name         | Version | Default version |   Schema   |                                      Description
  ---------------------+---------+-----------------+------------+---------------------------------------------------------------------------------------
   plpgsql             | 1.0     | 1.0             | pg_catalog | PL/pgSQL procedural language
@@ -90,10 +129,25 @@ Press `q` to exit the list of extensions.
 If you want to access the container from the host but avoid exposing it to the
 outside world, you can bind to `127.0.0.1` instead of the public interface, using this command:
 
+<TestOnly>
+The command below is another way to start the same container, so the test removes the first one.
+
 ```bash
-docker run -d --name timescaledb -p 127.0.0.1:5432:5432 \
--v </a/local/data/folder>:/pgdata -e PGDATA=/pgdata -e POSTGRES_PASSWORD=password timescale/timescaledb-ha:pg18
+docker rm -f timescaledb > /dev/null
 ```
+</TestOnly>
+
+```bash
+docker run -d --name timescaledb -p 127.0.0.1:5432:5432 --user "$(id -u):$(id -g)" \
+-v <LOCAL_DATA_FOLDER>:/pgdata -e PGDATA=/pgdata -e POSTGRES_PASSWORD=password timescale/timescaledb-ha:pg18
+```
+
+<TestOnly>
+```bash
+for i in $(seq 1 180); do docker exec timescaledb pg_isready -q -U postgres -h 127.0.0.1 && break; sleep 1; done
+docker exec timescaledb pg_isready -q -U postgres -h 127.0.0.1 || { docker logs --tail 20 timescaledb; false; }
+```
+</TestOnly>
 
 If you don't want to install `psql` and other {C.PG} client tools locally,
 or if you are using a Microsoft Windows host system, you can connect using the
@@ -140,18 +194,50 @@ docker pull timescale/timescaledb:latest-pg18
 
 <NumberedItem title="Run the container">
 
-Create a folder to keep your data in. If the folder does not exist, Docker creates it as `root` and the container cannot write to it. Replace `</a/local/data/folder>` with the path to that folder:
+Create a folder to keep your data in. If the folder does not exist, Docker creates it as `root` and the container cannot write to it. Replace `<LOCAL_DATA_FOLDER>` with the path to that folder:
 
 ```bash
-mkdir -p </a/local/data/folder>
+mkdir -p <LOCAL_DATA_FOLDER>
 ```
+
+<TestOnly>
+The server in the container writes the folder as its own user, which the user of this computer
+cannot remove on Linux. A container removes the files at the end of the test.
+
+```bash cleanup
+docker run --rm --user root --entrypoint sh -v <LOCAL_DATA_FOLDER>:/pgdata timescale/timescaledb:latest-pg18 -c 'rm -rf /pgdata/* /pgdata/.[!.]*'
+```
+</TestOnly>
 
 Then run the container:
 
+<TestOnly>
+The test runs on the Docker of this computer. It stops when this computer has a container named
+`timescaledb`, so it removes only the container that it created.
+
 ```bash
-docker run -v </a/local/data/folder>:/pgdata -e PGDATA=/pgdata \
+if docker container inspect timescaledb > /dev/null 2>&1; then
+  echo "this computer has a container named timescaledb, and the test does not touch it" >&2
+  false
+fi
+```
+
+```bash cleanup
+docker rm -f timescaledb > /dev/null
+```
+</TestOnly>
+
+```bash
+docker run -v <LOCAL_DATA_FOLDER>:/pgdata -e PGDATA=/pgdata \
     -d --name timescaledb -p 5432:5432 -e POSTGRES_PASSWORD=password timescale/timescaledb:latest-pg18
 ```
+
+<TestOnly>
+```bash
+for i in $(seq 1 180); do docker exec timescaledb pg_isready -q -h 127.0.0.1 && break; sleep 1; done
+docker exec timescaledb pg_isready -q -h 127.0.0.1 || { docker logs --tail 20 timescaledb; false; }
+```
+</TestOnly>
 
 If you are running multiple container instances, change the port each Docker instance runs on.
 
@@ -181,9 +267,15 @@ If you changed the port mapping in step 2 (e.g., to 5433), update the port in th
 \dx
 ```
 
+<TestOnly>
+```bash outside
+test "$(docker exec timescaledb psql -U postgres -tAc "SELECT count(*) FROM pg_extension WHERE extname = 'timescaledb'")" = 1
+```
+</TestOnly>
+
 You see the list of installed extensions:
 
-```sql
+```sql notest="psql output"
                                                          List of installed extensionsh
     Name     | Version | Default version |   Schema   |                                      Description
 -------------+---------+-----------------+------------+---------------------------------------------------------------------------------------
@@ -198,11 +290,26 @@ Press `q` to exit the list of extensions.
 If you want to access the container from the host but avoid exposing it to the
 outside world, you can bind to `127.0.0.1` instead of the public interface, using this command:
 
+<TestOnly>
+The command below is another way to start the same container, so the test removes the first one.
+
 ```bash
-docker run -v </a/local/data/folder>:/pgdata -e PGDATA=/pgdata \
+docker rm -f timescaledb > /dev/null
+```
+</TestOnly>
+
+```bash
+docker run -v <LOCAL_DATA_FOLDER>:/pgdata -e PGDATA=/pgdata \
 -d --name timescaledb -p 127.0.0.1:5432:5432 \
 -e POSTGRES_PASSWORD=password timescale/timescaledb:latest-pg18
 ```
+
+<TestOnly>
+```bash
+for i in $(seq 1 180); do docker exec timescaledb pg_isready -q -h 127.0.0.1 && break; sleep 1; done
+docker exec timescaledb pg_isready -q -h 127.0.0.1 || { docker logs --tail 20 timescaledb; false; }
+```
+</TestOnly>
 
 If you don't want to install `psql` and other {C.PG} client tools locally,
 or if you are using a Microsoft Windows host system, you can connect using the
@@ -222,11 +329,26 @@ your Docker container in a host directory, or you want to run the Docker image
 on top of an existing data directory, you can specify the directory to mount a
 data volume using the `-v` flag:
 
+<TestOnly>
+The command below is another way to start the same container, so the test removes the first one.
+
+```bash
+docker rm -f timescaledb > /dev/null
+```
+</TestOnly>
+
 ```bash
 docker run -d --name timescaledb -p 5432:5432 \
--v </your/data/dir>:/pgdata -e PGDATA=/pgdata \
+-v <YOUR_DATA_DIR>:/pgdata -e PGDATA=/pgdata \
 -e POSTGRES_PASSWORD=password timescale/timescaledb:latest-pg18
 ```
+
+<TestOnly>
+```bash
+for i in $(seq 1 180); do docker exec timescaledb pg_isready -q -h 127.0.0.1 && break; sleep 1; done
+docker exec timescaledb pg_isready -q -h 127.0.0.1 || { docker logs --tail 20 timescaledb; false; }
+```
+</TestOnly>
 
 When you install {C.TIMESCALE_DB} using a Docker container, the {C.PG} settings
 are inherited from the container. In most cases, you do not need to adjust them.

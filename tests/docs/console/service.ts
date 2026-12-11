@@ -49,7 +49,7 @@ function serviceFile(key: ServiceKey): string {
 function checked(service: TestService): TestService {
   if (!isTestService(service.name))
     throw new Error(
-      `refused to use service "${service.name}": its name does not start with "${PREFIX}"`,
+      `refused to use service ${service.id}: its name does not start with "${PREFIX}"`,
     );
   return service;
 }

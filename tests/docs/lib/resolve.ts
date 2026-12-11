@@ -20,11 +20,23 @@ export interface TestPage {
   vars: Record<string, string>;
   products: string[]; // from the `products` frontmatter
   skipCloud?: string; // why the cloud target does not run the page
+  machine?: string; // the machine that the shell fences run on (lib/machines.ts)
+  variants?: Variant[]; // one test for each, when the page has tabs
   problems: Problem[];
+}
+
+// A variant of a page with tabs: the tabs that it takes, and the machine that it runs on, or the
+// reason why the test does not run it.
+export interface Variant {
+  name: string; // the key in the frontmatter, for example "Linux > Ubuntu"
+  tabs: string[]; // the labels of the tabs, for example ["Linux", "Ubuntu"]
+  machine?: string;
+  skip?: string;
 }
 
 const CONTENT = join("src", "content", "docs");
 const PLACEHOLDER_NAME = /^[A-Z][A-Z0-9_]*$/;
+const MACHINE_NAME = /^[a-z][a-z0-9-]*$/;
 
 export function relPath(root: string, file: string): string {
   return relative(root, file).split(sep).join("/");
@@ -80,10 +92,18 @@ export function cloudSkipReason(page: TestPage): string | undefined {
 export function readTestBlock(
   block: unknown,
   rel: string,
-): { vars: Record<string, string>; skipCloud?: string; problems: Problem[] } {
+): {
+  vars: Record<string, string>;
+  skipCloud?: string;
+  machine?: string;
+  variants?: Variant[];
+  problems: Problem[];
+} {
   const problems: Problem[] = [];
   const vars: Record<string, string> = {};
   let skipCloud: string | undefined;
+  let machine: string | undefined;
+  let variants: Variant[] | undefined;
   const problem = (message: string) =>
     problems.push({ file: rel, line: 1, message });
   if (block === null || typeof block !== "object" || Array.isArray(block)) {
@@ -95,6 +115,16 @@ export function readTestBlock(
       if (typeof value !== "string" || !value.trim())
         problem("frontmatter `test.skipCloud` must be the reason, as text");
       else skipCloud = value;
+      continue;
+    }
+    if (key === "machine") {
+      if (typeof value !== "string" || !MACHINE_NAME.test(value))
+        problem("frontmatter `test.machine` must be the name of a machine");
+      else machine = value;
+      continue;
+    }
+    if (key === "variants") {
+      variants = readVariants(value, problem);
       continue;
     }
     if (key !== "vars") {
@@ -113,7 +143,53 @@ export function readTestBlock(
       else vars[name] = v;
     }
   }
-  return { vars, skipCloud, problems };
+  if (machine && variants)
+    problem("frontmatter `test` takes `machine` or `variants`, not both");
+  return { vars, skipCloud, machine, variants, problems };
+}
+
+// Each key is a path of tab labels, joined with " > ". Each value is the name of a machine, or
+// `{ skip: reason }`.
+function readVariants(
+  value: unknown,
+  problem: (message: string) => void,
+): Variant[] {
+  const variants: Variant[] = [];
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    problem(
+      "frontmatter `test.variants` must map tab paths to machines, for example `Linux > Ubuntu: ubuntu`",
+    );
+    return variants;
+  }
+  for (const [name, target] of Object.entries(value)) {
+    const tabs = name.split(">").map((label) => label.trim());
+    if (tabs.some((label) => !label)) {
+      problem(`test.variants key "${name}" has an empty tab label`);
+      continue;
+    }
+    if (typeof target === "string" && MACHINE_NAME.test(target)) {
+      variants.push({ name, tabs, machine: target });
+      continue;
+    }
+    const skip =
+      target !== null && typeof target === "object" && !Array.isArray(target)
+        ? (target as Record<string, unknown>)
+        : undefined;
+    if (
+      skip &&
+      Object.keys(skip).length === 1 &&
+      typeof skip.skip === "string" &&
+      skip.skip.trim()
+    ) {
+      variants.push({ name, tabs, skip: skip.skip });
+      continue;
+    }
+    problem(
+      `test.variants."${name}" must be the name of a machine, or { skip: "the reason" }`,
+    );
+  }
+  if (!variants.length) problem("frontmatter `test.variants` is empty");
+  return variants;
 }
 
 // The file that an MDX import names, or null when the import is not an MDX file. The caller
