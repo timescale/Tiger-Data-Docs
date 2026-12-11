@@ -1,0 +1,45 @@
+import { bindPage } from "../lib/labels.ts";
+import {
+  expect,
+  expectPath,
+  openProject,
+  selectService,
+  test,
+} from "./console.ts";
+
+const doc = bindPage("src/content/docs/integrate/find-connection-details.mdx");
+const CONNECT = doc.label("Connect");
+const CONNECTION_GUIDE = doc.label("Connection guide");
+const FORGOT_PASSWORD = doc.label("Forgot your password?");
+const SETTINGS = doc.label("Settings");
+const CREATE_CREDENTIALS = doc.label("Create credentials");
+
+test("the connection guide of a service shows its connection details", async ({
+  page,
+  service,
+}) => {
+  await openProject(page);
+  await selectService(page, service);
+  await expect(page.getByText(CONNECT, { exact: true })).toBeVisible();
+  await page
+    .getByRole("button", { name: CONNECTION_GUIDE, exact: true })
+    .click();
+  const guide = page.getByRole("dialog", { name: CONNECT });
+  await expect(
+    guide.getByRole("link", { name: FORGOT_PASSWORD, exact: true }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(guide).toBeHidden();
+});
+
+// A click on the button creates a key in the project, so the test stops before it.
+test("the project settings have the control that creates client credentials", async ({
+  page,
+}) => {
+  await openProject(page);
+  await page.getByRole("tab", { name: SETTINGS, exact: true }).click();
+  await expectPath(page, /^\/projects\/<project>\/settings$/);
+  await expect(
+    page.getByRole("button", { name: CREATE_CREDENTIALS, exact: true }),
+  ).toBeEnabled();
+});

@@ -48,24 +48,32 @@ DOCS_TEST_TARGET=cloud TIGER_PUBLIC_KEY=<PUBLIC_KEY> TIGER_SECRET_KEY=<SECRET_KE
   `DOCS_TEST_CLOUD_PASSWORD`, or a random one. The teardown deletes the service.
 - The project can hold other services. `lib/cloud.ts` deletes a service only when its name starts
   with `docs-ci-`, and the run deletes only the service that it created.
+- After a network error, HTTP 429 or HTTP 5xx, the setup and the teardown send the API request
+  again, for up to two minutes, or until the service is ready. They send the create only once,
+  because a second create can make a second service.
 - The admin role of a service cannot create a database ("tsdb_admin: database ... is not an
   allowed database name"), so the pages take turns in `tsdb`, one at a time. The setup records what
   `tsdb` holds. Before each page, a reset removes everything that is not in that record: jobs,
   continuous aggregates, schemas, extensions, the objects in `public`, and database settings.
   Roles stay, as they do in the container, so give each role on a page a name of its own.
+  The reset first stops the other sessions of the admin role in `tsdb`: a page that hits the time
+  limit can leave a statement running there, with its locks. `reset.spec.ts` tests the reset. The
+  local target runs it too, in a new database.
 - A schema for each page does not work: pages grant on `public` by name, and two pages create the
   same extension.
 - The admin role is not a superuser. A hidden fixture must work without one: for example, it
   cannot create an event trigger.
 - A run takes about four minutes, one of them to create the service.
-- The output of psql shows `<host>` for the host name of the service, because the host name holds
-  the ID of the project.
+- The output of psql shows `<host>` for the host name of the service, which changes in each run.
+- `DOCTEST_PROJECT_ID` is not a secret. In CI it is a configuration variable of the environment,
+  and the public log of the job shows it.
 - The target runs each opted-in page whose `products` include `cloud`, and skips the others.
 
 Each weekday, the nightly workflow also runs the cloud target, with the keys of the GitHub
 environment `doc-tests-cloud`. A cancelled run cannot delete its service, so the workflow then runs
 `cloud-cleanup.ts`, which deletes the `docs-ci-` services that are older than three hours and lists
-the `docs-ci-` services that are left. To run only the cloud tests by hand, start the workflow with
+the `docs-ci-` services that are left. When it cannot delete a service, it tries the others, lists
+the service with the error, and fails. To run only the cloud tests by hand, start the workflow with
 `target` set to `cloud`:
 
 ```bash
@@ -144,6 +152,9 @@ SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_name = 'readi
 | `expect=rows`               | the last statement returns one row or more             |
 | `expect=no-rows`            | the last statement returns no rows                     |
 | `expect=error error="text"` | the fence fails, and the error message contains `text` |
+
+The error message is the text after `ERROR:` in the output of psql. The `DETAIL`, `HINT` and
+`CONTEXT` lines, the notices, and the `LINE` echo of the statement are not part of it.
 
 `expect` can also go on a visible fence, for example on an example that the page says fails. An
 unknown `expect` value or an unknown meta key fails the test before any SQL runs. The meta that
@@ -285,3 +296,96 @@ outside the tabs. A variant that takes no tab of a `<Tabs>` it reaches fails, so
 go untested without a word.
 
 The cloud target skips each page with a machine, with the reason.
+
+## Console tests
+
+A procedure in Tiger Cloud Console is prose ("Click `Settings`"), not a code fence, so its test is a
+Playwright spec in `tests/docs/console/`: one spec for each page or partial. `pnpm test:docs` does not
+run these specs and starts no browser.
+
+### Run the Console tests
+
+You need the Console account of the doc tests, which logs in with a password (an account with SSO
+cannot), and an API key of its project. Put the values in `tests/docs/.auth/console.env`, which git
+ignores. The docs team fills the file from its password manager, for example with
+`op inject -i <TEMPLATE> -o tests/docs/.auth/console.env --file-mode 0600`.
+
+```bash
+CONSOLE_EMAIL=<EMAIL>
+CONSOLE_PASSWORD=<PASSWORD>
+TIGER_PUBLIC_KEY=<PUBLIC_KEY>
+TIGER_SECRET_KEY=<SECRET_KEY>
+DOCTEST_PROJECT_ID=<PROJECT_ID>
+```
+
+A variable in the environment wins over the file. Then:
+
+```bash
+pnpm exec playwright install chromium   # once, the browser of the pinned Playwright
+pnpm test:console                       # all specs
+pnpm test:console -g privatelink        # only the specs with "privatelink" in the name
+pnpm test:console --headed              # show the browser
+pnpm test:console --list                # load the specs and check their labels, with no browser
+```
+
+- The first run logs in with the password and saves the session to `tests/docs/.auth/state.json`.
+  A later run uses the saved session while Console accepts it, and logs in again when it does not.
+- Each run creates a service through the API: the smallest size, in `us-east-1`, named `docs-ci-`
+  and eight random characters. It takes about one minute. The teardown deletes it. A spec selects the
+  service by its exact name, and the run refuses a service whose name does not start with `docs-ci-`:
+  the project holds services that other people use.
+- To keep one service while you write a spec, create a `docs-ci-` service and set
+  `DOCS_TEST_CONSOLE_SERVICE` to its name. The run uses it and does not delete it. Delete it when you
+  finish.
+- `DOCS_TEST_CONSOLE_TRACE=on` records a trace of each test in `tests/docs/test-results/console/`.
+  Open one with `pnpm exec playwright show-trace <TRACE_ZIP>`. A trace holds the session cookies, the
+  request headers and the text of each page: do not share it or commit it. CI refuses the variable.
+
+### Write a Console spec
+
+Bind the spec to its page. `doc.label()` returns the label, for a locator. It fails the spec when
+Playwright loads it, before a browser starts, if the page and the partials that it renders do not
+show that exact text in code font. So when the page renames a control, the spec fails until it uses
+the new name, and when Console renames the control, the locator fails. Call `doc.label()` at the top
+of the spec: in a test body, it fails.
+
+```ts
+import { bindPage } from "../lib/labels.ts";
+import { expect, expectPath, openProject, test } from "./console.ts";
+
+const doc = bindPage("src/content/docs/integrate/find-connection-details.mdx");
+const SETTINGS = doc.label("Settings");
+const CREATE_CREDENTIALS = doc.label("Create credentials");
+
+test("the project settings have the control that creates client credentials", async ({ page }) => {
+  await openProject(page);
+  await page.getByRole("tab", { name: SETTINGS, exact: true }).click();
+  await expectPath(page, /^\/projects\/<project>\/settings$/);
+  await expect(page.getByRole("button", { name: CREATE_CREDENTIALS, exact: true })).toBeEnabled();
+});
+```
+
+- Use `test` and the helpers of `console.ts`: `openProject`, `selectService` (the run's service, by
+  its exact name), `openSqlEditor` (it checks that the editor runs on the run's service) and
+  `expectPath`.
+- Find controls by role and accessible name, and use web-first assertions. Do not use fixed waits
+  such as `waitForTimeout`.
+- The repository and the logs of CI are public, and Console shows emails, connection strings and
+  keys. Assert with `toBeVisible`, `toBeEnabled` or `toBeChecked` on a locator that names the expected
+  text: these print the locator, not the page. Do not use `toHaveText` or `toContainText` on text
+  that Console shows. Check a query by its row count, with a query that returns a row only when the
+  check passes.
+- The specs change no state of the project. The page fixture refuses each Console API call that
+  writes, before it leaves the browser, and fails the test with the name of the call. Two kinds of
+  call are allowed (`guard.ts`): the layout preference of the user, and the statements of the SQL
+  editor.
+- When the spec covers everything that the old `<TestPlan>` of the page checked, delete the plan and
+  its import in the same commit.
+
+Each weekday, the nightly workflow runs the Console tests in the job `console`, with the secrets of
+the GitHub environment `doc-tests-cloud`. The job uploads no trace, screenshot or video. To run only
+the Console tests by hand:
+
+```bash
+gh workflow run doc-tests-nightly.yml -f target=console
+```

@@ -4,9 +4,10 @@ name: Doc tests (nightly)
 # new PostgreSQL or TimescaleDB release that breaks a documented statement
 # shows up within a day, not on the next pull request. It also runs them on a
 # new Tiger Cloud service, the product that most readers use, and it runs the
-# pages with shell fences on the slow machines: the install guides on Ubuntu,
-# Debian, Red Hat, Rocky Linux and Fedora containers, the Docker pages on the
-# Docker of the runner, and the Kubernetes pages on a kind cluster. A scheduled run
+# Console tests of tests/docs/console/. It also runs the pages with shell
+# fences on the slow machines: the install guides on Ubuntu, Debian, Red Hat,
+# Rocky Linux, Fedora and Arch Linux containers, the Docker pages on the Docker
+# of the runner, and the Kubernetes pages on a kind cluster. A scheduled run
 # that fails opens a tracking issue, or updates the open one in place. A
 # scheduled run that passes closes the open issue. A manual run does not change
 # issues. This workflow is not part of the required gate in ci.yml.
@@ -18,10 +19,12 @@ on:
     inputs:
       target:
         description: >-
-          The tests to run: "local" runs the images and the machines, "cloud"
-          runs Tiger Cloud, "all" runs both. A scheduled run runs all.
+          The tests to run: "local" runs the images and the machines,
+          "machines" runs the machines alone, "cloud" runs Tiger Cloud,
+          "console" runs the Console tests, "all" runs all of them. A
+          scheduled run runs all. Only "local" and "machines" use no secret.
         type: choice
-        options: [all, local, cloud]
+        options: [all, local, machines, cloud, console]
         default: all
 
 permissions:
@@ -31,7 +34,7 @@ jobs:
   # A scheduled run has no inputs, so `inputs.target` is empty there.
   doc-tests:
     name: Doc tests (${{ matrix.image || 'pinned image' }})
-    if: ${{ inputs.target != 'cloud' }}
+    if: ${{ inputs.target != 'cloud' && inputs.target != 'console' && inputs.target != 'machines' }}
     strategy:
       fail-fast: false
       matrix:
@@ -60,26 +63,78 @@ jobs:
   # `secrets: inherit`. A job that names no environment gets none of them.
   doc-tests-cloud:
     name: Doc tests (Tiger Cloud)
-    if: ${{ inputs.target != 'local' }}
+    if: ${{ inputs.target != 'local' && inputs.target != 'console' && inputs.target != 'machines' }}
     uses: ./.github/workflows/doc-tests.yml
     with:
       target: cloud
     secrets: inherit # zizmor: ignore[secrets-inherit]
 
+  # The Console tests (tests/docs/console/): one browser logs in to Tiger
+  # Cloud Console with a password and walks the procedures of the pages, on a
+  # new docs-ci- service that the run creates and deletes. The logs are public,
+  # so the job uploads no trace, screenshot or video, and the tests print no
+  # text of the page.
+  console:
+    name: Console tests (Tiger Cloud)
+    if: ${{ inputs.target != 'local' && inputs.target != 'cloud' && inputs.target != 'machines' }}
+    runs-on: runs-on/fleet=linux-2cpu/env=ue1
+    environment: doc-tests-cloud
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2.7.1
+
+      - name: Check out the docs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          tools: node,pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # The browser of the Playwright version in package.json.
+      - name: Install Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Run the Console tests
+        env:
+          CONSOLE_EMAIL: ${{ secrets.CONSOLE_EMAIL }}
+          CONSOLE_PASSWORD: ${{ secrets.CONSOLE_PASSWORD }}
+          TIGER_PUBLIC_KEY: ${{ secrets.TIGER_PUBLIC_KEY }}
+          TIGER_SECRET_KEY: ${{ secrets.TIGER_SECRET_KEY }}
+          DOCTEST_PROJECT_ID: ${{ vars.DOCTEST_PROJECT_ID }}
+        # The URLs of Console hold the ID of the project. The secrets are
+        # masked already.
+        run: |
+          echo "::add-mask::$DOCTEST_PROJECT_ID"
+          pnpm test:console
+
   # The pages with shell fences on the machines that do not run on pull
   # requests (tests/docs/lib/machines.ts), one job for each machine. Each job
-  # runs every test on its machine. The RPM packages of TimescaleDB and the
-  # Fedora packages of PostgreSQL exist for x86_64 only, so the redhat, rocky
-  # and fedora machines run as amd64 under QEMU on these arm64 runners.
+  # runs every test on its machine. The RPM packages of TimescaleDB, the Fedora
+  # packages of PostgreSQL and the image of Arch Linux exist for x86_64 only, so
+  # those machines run on an x64 runner. The others run on an arm64 runner.
   machines:
     name: Doc tests (${{ matrix.machine }} machine)
-    if: ${{ inputs.target != 'cloud' }}
-    runs-on: runs-on/fleet=linux-2cpu/env=ue1
-    timeout-minutes: 90
+    if: ${{ inputs.target != 'cloud' && inputs.target != 'console' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        machine: [ubuntu, debian, redhat, rocky, fedora, docker, kind]
+        include:
+          - { machine: ubuntu, runner: runs-on/fleet=linux-2cpu/env=ue1 }
+          - { machine: debian, runner: runs-on/fleet=linux-2cpu/env=ue1 }
+          - { machine: redhat, runner: runs-on/fleet=linux-2cpu-x64-ondemand/env=ue1 }
+          - { machine: rocky, runner: runs-on/fleet=linux-2cpu-x64-ondemand/env=ue1 }
+          - { machine: fedora, runner: runs-on/fleet=linux-2cpu-x64-ondemand/env=ue1 }
+          - { machine: docker, runner: runs-on/fleet=linux-2cpu/env=ue1 }
+          - { machine: kind, runner: runs-on/fleet=linux-2cpu/env=ue1 }
     steps:
       - uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2.7.1
 
@@ -97,12 +152,6 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Set up amd64 emulation
-        if: ${{ contains(fromJSON('["redhat", "rocky", "fedora"]'), matrix.machine) }}
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-        with:
-          platforms: amd64
-
       # The Docker pages run psql on the runner, as the install guide says.
       - name: Show the tools of the runner
         if: ${{ matrix.machine == 'docker' }}
@@ -114,7 +163,7 @@ jobs:
         env:
           MACHINE: ${{ matrix.machine }}
           DOCS_TEST_MACHINES: ${{ matrix.machine }}
-          DOCS_TEST_GLOBAL_MINUTES: "80"
+          DOCS_TEST_GLOBAL_MINUTES: "50"
         run: pnpm test:docs --project shell --grep "@machine:$MACHINE"
 
       - name: Upload the JUnit file
@@ -135,10 +184,13 @@ jobs:
   # tests/docs/cloud-cleanup.ts.
   cloud-cleanup:
     name: Delete stale Tiger Cloud test services
-    needs: doc-tests-cloud
-    if: ${{ always() && inputs.target != 'local' }}
+    needs: [doc-tests-cloud, console]
+    if: ${{ always() && inputs.target != 'local' && inputs.target != 'machines' }}
     runs-on: runs-on/fleet=linux-2cpu/env=ue1
-    environment: doc-tests-cloud
+    # Only for the secrets: no deployment, as in doc-tests.yml.
+    environment:
+      name: doc-tests-cloud
+      deployment: false
     timeout-minutes: 5
     steps:
       - uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2.7.1
@@ -157,15 +209,13 @@ jobs:
           TIGER_PUBLIC_KEY: ${{ secrets.TIGER_PUBLIC_KEY }}
           TIGER_SECRET_KEY: ${{ secrets.TIGER_SECRET_KEY }}
           DOCTEST_PROJECT_ID: ${{ vars.DOCTEST_PROJECT_ID }}
-        # The logs are public. The ID of the project stays out of them.
-        run: |
-          echo "::add-mask::$DOCTEST_PROJECT_ID"
-          node tests/docs/cloud-cleanup.ts
+        # DOCTEST_PROJECT_ID is a configuration variable, not a secret.
+        run: node tests/docs/cloud-cleanup.ts
 
   # Only a scheduled run changes the tracking issue. A manual run is skipped.
   tracking-issue:
     name: Update the tracking issue
-    needs: [doc-tests, doc-tests-cloud, cloud-cleanup, machines]
+    needs: [doc-tests, doc-tests-cloud, console, cloud-cleanup, machines]
     if: ${{ always() && github.event_name == 'schedule' }}
     runs-on: runs-on/fleet=linux-2cpu/env=ue1
     timeout-minutes: 5
@@ -178,8 +228,9 @@ jobs:
       - name: Open, update or close the tracking issue
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
-          # The images, the Tiger Cloud service, the cleanup of old services, and the machines.
-          RESULTS: ${{ needs.doc-tests.result }} ${{ needs.doc-tests-cloud.result }} ${{ needs.cloud-cleanup.result }} ${{ needs.machines.result }}
+          # The images, the Tiger Cloud service, the Console tests, the
+          # cleanup of old services, and the machines.
+          RESULTS: ${{ needs.doc-tests.result }} ${{ needs.doc-tests-cloud.result }} ${{ needs.console.result }} ${{ needs.cloud-cleanup.result }} ${{ needs.machines.result }}
         with:
           script: |
             const marker = "<!-- doc-tests-nightly -->";

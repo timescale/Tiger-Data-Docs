@@ -1,0 +1,156 @@
+// The fixtures and helpers of the Console specs.
+//
+// Rules for a spec, because the repository and its CI logs are public:
+// - Assert with toBeVisible, toBeEnabled, toBeChecked and toHaveCount on locators that name the
+//   expected text. These matchers print the locator, not the text of the page. Do not use
+//   toHaveText or toContainText on text that Console shows: they print what they received.
+// - Never print a value that Console shows: no cell, no connection string, no key.
+// - Check a query result by its row count, with a query that returns rows only when the check
+//   passes (see SqlEditor.run).
+
+import {
+  expect,
+  test as base,
+  type Locator,
+  type Page,
+} from "@playwright/test";
+import { CONSOLE_URL, projectId } from "./auth.ts";
+import { refusal } from "./guard.ts";
+import { readService, type TestService } from "./service.ts";
+
+export const test = base.extend<{ service: TestService }>({
+  // The service of the run. readService() refuses a name that does not start with docs-ci-.
+  service: async ({}, use) => use(readService()),
+
+  page: async ({ page }, use, testInfo) => {
+    const refused: string[] = [];
+    // The specs change no state of the project: refuse each Console call that writes (guard.ts).
+    await page.route(`${CONSOLE_URL}/api/**`, (route) => {
+      const request = route.request();
+      const why = refusal(request.method(), request.url(), request.postData());
+      if (!why) return route.continue();
+      refused.push(why);
+      return route.abort();
+    });
+    // The cookie banner can cover a control at any time. Close it when it shows.
+    await page.addLocatorHandler(
+      page.getByRole("dialog", { name: "Cookie Consent Banner" }),
+      (banner) =>
+        banner.getByRole("button", { name: "Close this dialog" }).click(),
+    );
+    await use(page);
+    // When a locator finds no element, Playwright adds a snapshot of the whole page to the error,
+    // with all its text, and writes it to error-context.md. No option turns this off, so remove the
+    // snapshot here, after the test records the error and before Playwright writes the file.
+    for (const error of testInfo.errors)
+      delete (error as { errorContext?: string }).errorContext;
+    expect(
+      refused,
+      "Console calls that change state, refused by the run",
+    ).toEqual([]);
+  },
+});
+
+export { expect };
+
+// The path of the page with the ID of the project replaced, for messages: the logs are public.
+export function pathOf(page: Page): string {
+  return new URL(page.url()).pathname.replace(
+    /^\/projects\/[^/]+/,
+    "/projects/<project>",
+  );
+}
+
+// Wait until the path of the page matches. A failure prints the path, without the project ID.
+export async function expectPath(page: Page, expected: RegExp): Promise<void> {
+  await expect
+    .poll(() => pathOf(page), { message: "path of the page" })
+    .toMatch(expected);
+}
+
+export const escapeRegExp = (text: string) =>
+  text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// The services list of the test project, where each project-level tab shows.
+export async function openProject(page: Page): Promise<void> {
+  await page.goto(`/projects/${projectId()}/services`);
+  await expectPath(page, /^\/projects\/<project>\/services$/);
+}
+
+// Click the test service in the services list, by its exact name, as a reader selects a service.
+// Then the URL must hold the ID of that service.
+export async function selectService(
+  page: Page,
+  service: TestService,
+): Promise<void> {
+  await page.getByText(service.name, { exact: true }).click();
+  await expectPath(
+    page,
+    new RegExp(`^/projects/<project>/services/${service.id}/overview$`),
+  );
+}
+
+export interface SqlEditor {
+  // Type the statement, press the run button and wait for the result. The run passes when the
+  // statement succeeds and returns `rows` rows. The text of the result is never read.
+  run(sql: string, rows: number, runLabel?: string): Promise<void>;
+}
+
+// Open the SQL editor at the foot of a service page with the control that the page names, and
+// check that it runs on the test service. The page must be a page of the test service.
+export async function openSqlEditor(
+  page: Page,
+  label: string,
+  service: TestService,
+): Promise<SqlEditor> {
+  // The accessible name of the bar starts with its label. "Expand SQL editor" does not.
+  const bar = page.getByRole("button", {
+    name: new RegExp(`^${escapeRegExp(label)}\\b`),
+  });
+  await expect(bar).toBeVisible();
+  // Console keeps the editor open or closed for each user. Close it first, so that the label is
+  // what opens it.
+  if ((await bar.getAttribute("aria-expanded")) === "true")
+    await page
+      .getByRole("button", { name: "Collapse SQL editor", exact: true })
+      .click();
+  await expect(bar).not.toHaveAttribute("aria-expanded", "true");
+  await page.getByText(label, { exact: true }).click();
+  await expect(bar).toHaveAttribute("aria-expanded", "true");
+
+  // The panel has no name of its own: it is the smallest box with the bar and the run button.
+  const panel: Locator = page
+    .locator("div")
+    .filter({ has: bar })
+    .filter({ has: page.getByRole("button", { name: "Run", exact: true }) })
+    .last();
+  // The editor names the service that it runs on. It must be the test service.
+  await expect(
+    panel.getByText(`Service: ${service.name}`, { exact: true }),
+  ).toBeVisible();
+
+  return {
+    async run(sql, rows, runLabel = "Run") {
+      const editor = panel.getByRole("code");
+      await editor.click();
+      await page.keyboard.press("ControlOrMeta+A");
+      await page.keyboard.press("Delete");
+      await page.keyboard.insertText(sql);
+      // A write that misses leaves the last statement in the editor. Then it must not run.
+      await expect(editor).toContainText(sql);
+      await panel.getByRole("button", { name: runLabel, exact: true }).click();
+      // The click replaces the last result with "Querying...", so the result below is new.
+      await expect(panel.getByText(/^(Success|Failed)$/)).toBeVisible({
+        timeout: 60_000,
+      });
+      await expect(
+        panel.getByText("Success", { exact: true }),
+        `the statement failed: ${sql}`,
+      ).toBeVisible();
+      await expect(
+        panel.getByText(rows === 1 ? "(1 row)" : `(${rows} rows)`),
+        `the statement returned a different number of rows: ${sql}`,
+      ).toBeVisible();
+    },
+  };
+}

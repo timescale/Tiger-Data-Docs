@@ -7,10 +7,11 @@ const credentials = {
   projectId: "test-project",
 };
 
-type Reply = { status: number; body?: unknown };
+type Reply = { status: number; body?: unknown } | "network error";
 
-// A fetch that answers from a table of "METHOD /path" keys and records each request.
-function stubFetch(replies: Record<string, Reply>) {
+// A fetch that answers from a table of "METHOD /path" keys and records each request. A list of
+// replies answers the requests in turn, and its last reply answers all later requests.
+function stubFetch(replies: Record<string, Reply | Reply[]>) {
   const calls: string[] = [];
   const fetchImpl = (async (url: string | URL, init?: RequestInit) => {
     const path = new URL(String(url)).pathname.replace(
@@ -18,9 +19,14 @@ function stubFetch(replies: Record<string, Reply>) {
       "",
     );
     const key = `${init?.method} ${path || "/"}`;
+    const turn = calls.filter((call) => call === key).length;
     calls.push(key);
-    const reply = replies[key];
+    const entry = replies[key];
+    const reply = Array.isArray(entry)
+      ? entry[Math.min(turn, entry.length - 1)]
+      : entry;
     if (!reply) throw new Error(`unexpected request ${key}`);
+    if (reply === "network error") throw new TypeError("fetch failed");
     const text =
       reply.body === undefined
         ? ""
@@ -45,9 +51,12 @@ test("deleteService refuses a service whose name does not start with docs-ci-", 
     "GET /svc1": { status: 200, body: service({ name: "production-db" }) },
   });
   const client = cloudClient(credentials, fetchImpl);
-  await expect(client.deleteService("svc1")).rejects.toThrow(
-    'refused to delete service svc1: its name "production-db" does not start with "docs-ci-"',
+  const error = await client.deleteService("svc1").catch((e: Error) => e);
+  expect(String(error)).toContain(
+    'refused to delete service svc1: its name does not start with "docs-ci-"',
   );
+  // The name of another service stays out of the public logs.
+  expect(String(error)).not.toContain("production-db");
   expect(calls).toEqual(["GET /svc1"]);
 });
 
@@ -124,6 +133,120 @@ test("waitForReady stops at the timeout and gives the last status", async () => 
   );
 });
 
+// Short retry times, so the tests do not wait.
+const retry = { timeout: 1_000, interval: 1 };
+
+test("waitForReady polls on after a network error, HTTP 503 and HTTP 429", async () => {
+  const { calls, fetchImpl } = stubFetch({
+    "GET /svc1": [
+      "network error",
+      { status: 503, body: "Service Unavailable" },
+      { status: 429, body: { message: "slow down" } },
+      { status: 200, body: service({ status: "QUEUED" }) },
+      { status: 200, body: service({}) },
+    ],
+  });
+  const ready = await cloudClient(credentials, fetchImpl).waitForReady("svc1", {
+    interval: 1,
+  });
+  expect(ready.status).toBe("READY");
+  expect(calls).toEqual(Array(5).fill("GET /svc1"));
+});
+
+test("waitForReady stops at once on a client error that is not HTTP 429", async () => {
+  const { calls, fetchImpl } = stubFetch({
+    "GET /svc1": { status: 404, body: { message: "service not found" } },
+  });
+  await expect(
+    cloudClient(credentials, fetchImpl).waitForReady("svc1", { interval: 1 }),
+  ).rejects.toThrow(
+    "GET services/svc1 failed with HTTP 404: service not found",
+  );
+  expect(calls).toEqual(["GET /svc1"]);
+});
+
+test("waitForReady gives the last error when the API fails until the timeout", async () => {
+  const { fetchImpl } = stubFetch({ "GET /svc1": { status: 502, body: "" } });
+  await expect(
+    cloudClient(credentials, fetchImpl).waitForReady("svc1", {
+      timeout: 30,
+      interval: 10,
+    }),
+  ).rejects.toThrow(
+    "service svc1 is not READY after 0.03 seconds; the last request failed: GET services/svc1 failed with HTTP 502",
+  );
+});
+
+test("updatePassword sends the request again after a transient error, but not after HTTP 400", async () => {
+  const { calls, fetchImpl } = stubFetch({
+    "POST /svc1/updatePassword": [
+      "network error",
+      { status: 500, body: "" },
+      { status: 204 },
+    ],
+    "POST /svc2/updatePassword": {
+      status: 400,
+      body: { message: "password too short" },
+    },
+  });
+  const client = cloudClient(credentials, fetchImpl, retry);
+  await client.updatePassword("svc1", "secret");
+  expect(calls).toEqual(Array(3).fill("POST /svc1/updatePassword"));
+  await expect(client.updatePassword("svc2", "x")).rejects.toThrow(
+    "POST services/svc2/updatePassword failed with HTTP 400: password too short",
+  );
+  expect(calls.filter((c) => c.includes("svc2"))).toHaveLength(1);
+});
+
+test("updatePassword stops after the retry timeout", async () => {
+  const { fetchImpl } = stubFetch({
+    "POST /svc1/updatePassword": { status: 503, body: "" },
+  });
+  await expect(
+    cloudClient(credentials, fetchImpl, {
+      timeout: 30,
+      interval: 10,
+    }).updatePassword("svc1", "secret"),
+  ).rejects.toThrow("POST services/svc1/updatePassword failed with HTTP 503");
+});
+
+test("deleteService sends the get and the delete again after a transient error", async () => {
+  const { calls, fetchImpl } = stubFetch({
+    "GET /svc1": ["network error", { status: 200, body: service({}) }],
+    "DELETE /svc1": [{ status: 503, body: "" }, { status: 202 }],
+  });
+  await cloudClient(credentials, fetchImpl, retry).deleteService("svc1");
+  expect(calls).toEqual([
+    "GET /svc1",
+    "GET /svc1",
+    "DELETE /svc1",
+    "DELETE /svc1",
+  ]);
+});
+
+test("deleteService still refuses another service after a transient error", async () => {
+  const { calls, fetchImpl } = stubFetch({
+    "GET /svc1": [
+      { status: 502, body: "" },
+      { status: 200, body: service({ name: "production-db" }) },
+    ],
+  });
+  await expect(
+    cloudClient(credentials, fetchImpl, retry).deleteService("svc1"),
+  ).rejects.toThrow("refused to delete service svc1");
+  expect(calls).toEqual(["GET /svc1", "GET /svc1"]);
+});
+
+test("createService sends the create once, also after a transient error", async () => {
+  const { calls, fetchImpl } = stubFetch({
+    "POST /": { status: 503, body: "" },
+  });
+  await expect(
+    cloudClient(credentials, fetchImpl, retry).createService("docs-ci-abc"),
+  ).rejects.toThrow("POST services failed with HTTP 503");
+  expect(calls).toEqual(["POST /"]);
+});
+
 test("deleteStale deletes only the old test services", async () => {
   const now = Date.parse("2026-01-01T12:00:00Z");
   const { calls, fetchImpl } = stubFetch({
@@ -147,12 +270,64 @@ test("deleteStale deletes only the old test services", async () => {
     "GET /old": { status: 200, body: service({ service_id: "old" }) },
     "DELETE /old": { status: 202 },
   });
-  const deleted = await cloudClient(credentials, fetchImpl).deleteStale(
+  const result = await cloudClient(credentials, fetchImpl).deleteStale(
     3 * 3600_000,
     now,
   );
-  expect(deleted).toEqual(["docs-ci-abc"]);
+  expect(result).toEqual({ deleted: ["docs-ci-abc"], failed: [] });
   expect(calls).toEqual(["GET /", "GET /old", "DELETE /old"]);
+});
+
+test("deleteStale tries each stale service and reports each one that it could not delete", async () => {
+  const old = "2026-01-01T00:00:00Z";
+  const { calls, fetchImpl } = stubFetch({
+    "GET /": {
+      status: 200,
+      body: [
+        service({ service_id: "s1", name: "docs-ci-one", created: old }),
+        service({ service_id: "s2", name: "docs-ci-two", created: old }),
+        service({ service_id: "s3", name: "docs-ci-three", created: old }),
+      ],
+    },
+    // The API refuses to delete the first service.
+    "GET /s1": { status: 200, body: service({ name: "docs-ci-one" }) },
+    "DELETE /s1": {
+      status: 409,
+      body: { code: "CONFLICT", message: "service is busy" },
+    },
+    // The name changed after the list, so the name guard refuses the second service.
+    "GET /s2": { status: 200, body: service({ name: "team-db" }) },
+    "GET /s3": { status: 200, body: service({ name: "docs-ci-three" }) },
+    "DELETE /s3": { status: 202 },
+  });
+  const result = await cloudClient(credentials, fetchImpl).deleteStale(
+    3 * 3600_000,
+    Date.parse("2026-01-01T12:00:00Z"),
+  );
+  expect(result.deleted).toEqual(["docs-ci-three"]);
+  expect(result.failed).toEqual([
+    {
+      name: "docs-ci-one",
+      error: expect.stringContaining(
+        "DELETE services/s1 failed with HTTP 409: CONFLICT: service is busy",
+      ),
+    },
+    {
+      name: "docs-ci-two",
+      error: expect.stringContaining(
+        'refused to delete service s2: its name does not start with "docs-ci-"',
+      ),
+    },
+  ]);
+  expect(JSON.stringify(result)).not.toContain("team-db");
+  expect(calls).toEqual([
+    "GET /",
+    "GET /s1",
+    "DELETE /s1",
+    "GET /s2",
+    "GET /s3",
+    "DELETE /s3",
+  ]);
 });
 
 test("readCredentials names each missing variable", () => {
