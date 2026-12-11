@@ -16,10 +16,18 @@
 //   it with Ctrl-C, as a reader does.
 
 import type { Answer } from "./steps.ts";
-import { tail, Terminal, TerminalError } from "./terminal.ts";
+import { tail as lastLines, Terminal, TerminalError } from "./terminal.ts";
 
 const STATUS = /@@doctest:status:(\d+)@@\n/;
 const MORE = "@@doctest:more@@";
+
+// The last lines of the output of a step, for an error message, without the markers of the shell.
+function tail(text: string, lines?: number): string {
+  return lastLines(
+    text.replace(/@@doctest:status:\d+@@\n?/g, "").split(MORE).join(""),
+    lines,
+  );
+}
 // The default psql prompts, PROMPT1 and PROMPT2, end the output: "postgres=# ", "postgres-# ",
 // "tsdb=> ", "postgres=*# " in a transaction.
 const PSQL_PROMPT = /(?:^|\n)[^\s=]*([=^!\-'"$(*])[*!?]?[#>] $/;
