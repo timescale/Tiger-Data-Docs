@@ -239,7 +239,7 @@ export async function expectRestarted(
 
 // Run a query that returns one row when the check passes. Try again on a new load of the page
 // until it does.
-async function expectQuery(
+export async function expectQuery(
   page: Page,
   service: TestService,
   sql: string,
@@ -288,4 +288,23 @@ export function captioned(
     .filter({ has: page.getByText(caption, { exact: true }) })
     .filter({ has: page.getByRole(role) })
     .last();
+}
+
+// Click a control that sends a Console mutation, and wait until its answer comes back. A page that
+// moves on while the request is in flight can cut it off: a parameter change then never restarts
+// the service.
+export async function clickAndWaitFor(
+  page: Page,
+  control: Locator,
+  operationName: string,
+): Promise<void> {
+  const answer = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === "/api/query" &&
+      (response.request().postData() ?? "").includes(
+        `"operationName":"${operationName}"`,
+      ),
+  );
+  await control.click();
+  expect((await answer).ok(), `the answer to ${operationName}`).toBe(true);
 }
