@@ -32,7 +32,7 @@ removes only the container that it created.
 ```bash
 if docker container inspect timescaledb > /dev/null 2>&1; then
   echo "this computer has a container named timescaledb, and the test does not touch it" >&2
-  exit 1
+  false
 fi
 docker run -d --name timescaledb -e POSTGRES_PASSWORD=<PASSWORD> timescale/timescaledb:latest-pg18 > /dev/null
 ```
@@ -42,7 +42,8 @@ docker rm -f timescaledb > /dev/null
 ```
 
 ```bash
-until docker exec timescaledb pg_isready -q -h 127.0.0.1; do sleep 1; done
+for i in $(seq 1 180); do docker exec timescaledb pg_isready -q -h 127.0.0.1 && break; sleep 1; done
+docker exec timescaledb pg_isready -q -h 127.0.0.1 || { docker logs --tail 20 timescaledb; false; }
 docker stop timescaledb > /dev/null
 ```
 </TestOnly>
@@ -78,7 +79,8 @@ docker restart timescaledb
 
 <TestOnly>
 ```bash
-until docker exec timescaledb pg_isready -q -h 127.0.0.1; do sleep 1; done
+for i in $(seq 1 180); do docker exec timescaledb pg_isready -q -h 127.0.0.1 && break; sleep 1; done
+docker exec timescaledb pg_isready -q -h 127.0.0.1 || { docker logs --tail 20 timescaledb; false; }
 test "$(docker exec timescaledb psql -U postgres -tAc 'SHOW max_wal_size')" = 2GB
 ```
 </TestOnly>
@@ -115,7 +117,8 @@ The server in the new container has the setting. Then Ctrl-C stops it.
 
 ```bash outside
 id=$(docker ps -q --no-trunc --filter ancestor=timescale/timescaledb:latest-pg18 | sort | comm -13 before.txt -)
-until docker exec "$id" pg_isready -q -h 127.0.0.1; do sleep 1; done
+for i in $(seq 1 180); do docker exec "$id" pg_isready -q -h 127.0.0.1 && break; sleep 1; done
+docker exec "$id" pg_isready -q -h 127.0.0.1 || { docker logs --tail 20 "$id"; false; }
 test "$(docker exec "$id" psql -U postgres -tAc 'SHOW max_wal_size')" = 2GB
 ```
 

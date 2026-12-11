@@ -72,7 +72,7 @@ computer has a container named `timescaledb`, so it removes only the container t
 ```bash
 if docker container inspect timescaledb > /dev/null 2>&1; then
   echo "this computer has a container named timescaledb, and the test does not touch it" >&2
-  exit 1
+  false
 fi
 docker run -d --name timescaledb -e POSTGRES_PASSWORD=<PASSWORD> timescale/timescaledb-ha:pg18 > /dev/null
 ```
@@ -84,7 +84,8 @@ docker rm -f timescaledb > /dev/null
 The Toolkit is there and active, as the text says.
 
 ```bash
-until docker exec timescaledb pg_isready -q -h 127.0.0.1; do sleep 1; done
+for i in $(seq 1 180); do docker exec timescaledb pg_isready -q -h 127.0.0.1 && break; sleep 1; done
+docker exec timescaledb pg_isready -q -h 127.0.0.1 || { docker logs --tail 20 timescaledb; false; }
 test "$(docker exec timescaledb psql -U postgres -tAc "SELECT count(*) FROM pg_extension WHERE extname = 'timescaledb_toolkit'")" = 1
 ```
 </TestOnly>
@@ -191,7 +192,8 @@ EOF
 kubectl run test-pod --image=postgres --restart=Never --env=PGHOST=timescaledb --env=PGPORT=5432 \
   --env=PGDATABASE=postgres --env=PGUSER=postgres --env=PGPASSWORD=postgres -- sleep infinity > /dev/null
 kubectl wait --for=condition=Ready pod/timescaledb-0 pod/test-pod --timeout=600s
-until kubectl exec test-pod -- pg_isready -q -h timescaledb; do sleep 1; done
+for i in $(seq 1 180); do kubectl exec test-pod -- pg_isready -q -h timescaledb && break; sleep 1; done
+kubectl exec test-pod -- pg_isready -q -h timescaledb || { kubectl logs --tail 20 timescaledb-0; false; }
 ```
 </TestOnly>
 
@@ -210,8 +212,12 @@ test pod reaches its server through the service.
 
 ```bash
 kubectl rollout status statefulset/timescaledb -n tigerdata --timeout=600s
-until [ "$(kubectl get pod timescaledb-0 -o jsonpath='{.spec.containers[0].image}')" = timescale/timescaledb-ha:<NEW_VERSION> ] &&
-  kubectl exec test-pod -- pg_isready -q -h timescaledb; do sleep 1; done
+new_pod_ready() {
+  [ "$(kubectl get pod timescaledb-0 -o jsonpath='{.spec.containers[0].image}')" = timescale/timescaledb-ha:<NEW_VERSION> ] &&
+    kubectl exec test-pod -- pg_isready -q -h timescaledb
+}
+for i in $(seq 1 300); do new_pod_ready && break; sleep 1; done
+new_pod_ready || { kubectl logs --tail 20 timescaledb-0; false; }
 ```
 </TestOnly>
 

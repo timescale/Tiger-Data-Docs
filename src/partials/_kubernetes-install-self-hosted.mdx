@@ -138,7 +138,8 @@ more, so the test waits until the server accepts connections.
 
 ```bash
 kubectl wait --for=condition=Ready pod/timescaledb-0 --timeout=600s
-until kubectl exec timescaledb-0 -- pg_isready -q -h 127.0.0.1; do sleep 1; done
+for i in $(seq 1 180); do kubectl exec timescaledb-0 -- pg_isready -q -h 127.0.0.1 && break; sleep 1; done
+kubectl exec timescaledb-0 -- pg_isready -q -h 127.0.0.1 || { kubectl logs --tail 20 timescaledb-0; false; }
 ```
 </TestOnly>
 
@@ -204,7 +205,8 @@ EOF
 
       ```bash
       kubectl wait --for=condition=Ready pod/test-pod --timeout=300s
-      until kubectl exec test-pod -- pg_isready -q -h timescaledb; do sleep 1; done
+      for i in $(seq 1 180); do kubectl exec test-pod -- pg_isready -q -h timescaledb && break; sleep 1; done
+      kubectl exec test-pod -- pg_isready -q -h timescaledb || { kubectl logs --tail 20 timescaledb-0; false; }
       ```
       </TestOnly>
 
