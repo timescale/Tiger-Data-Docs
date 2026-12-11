@@ -374,13 +374,19 @@ pnpm test:console --list                # load the specs and check their labels,
 
 - The first run logs in with the password and saves the session to `tests/docs/.auth/state.json`.
   A later run uses the saved session while Console accepts it, and logs in again when it does not.
-- Each run creates a service through the API: the smallest size, in `us-east-1`, named `docs-ci-`
-  and eight random characters. It takes about one minute. The teardown deletes it. A spec selects the
-  service by its exact name, and the run refuses a service whose name does not start with `docs-ci-`:
-  the project holds services that other people use.
+- Each run creates two services through the API: the smallest size, in `us-east-1`, named
+  `docs-ci-` and eight random characters. Each takes about one minute, and its teardown deletes it,
+  with its HA replicas and read replica sets. The project `console` uses the first service: the
+  specs that read, and the specs that change the service itself. The project `console replicas`
+  uses the second: the specs that add an HA replica or a read replica set, which take the longest.
+  The two projects run at the same time, and the specs of one project run one at a time. A spec
+  selects its service by its exact name, and the run refuses a service whose name does not start
+  with `docs-ci-`: the project holds services that other people use.
+- `--project console` or `-g <name>` runs only some specs, and the run creates only the services
+  that they need.
 - To keep one service while you write a spec, create a `docs-ci-` service and set
-  `DOCS_TEST_CONSOLE_SERVICE` to its name. The run uses it and does not delete it. Delete it when you
-  finish.
+  `DOCS_TEST_CONSOLE_SERVICE` (or `DOCS_TEST_CONSOLE_REPLICA_SERVICE` for the replica specs) to its
+  name. The run uses it and does not delete it. Delete it when you finish.
 - `DOCS_TEST_CONSOLE_TRACE=on` records a trace of each test in `tests/docs/test-results/console/`.
   Open one with `pnpm exec playwright show-trace <TRACE_ZIP>`. A trace holds the session cookies, the
   request headers and the text of each page: do not share it or commit it. CI refuses the variable.
@@ -410,8 +416,11 @@ test("the project settings have the control that creates client credentials", as
 ```
 
 - Use `test` and the helpers of `console.ts`: `openProject`, `selectService` (the run's service, by
-  its exact name), `openSqlEditor` (it checks that the editor runs on the run's service) and
-  `expectPath`.
+  its exact name), `openSqlEditor` (it checks that the editor runs on the run's service),
+  `expectPath`, `chooseOption` and `selectBox` (a Console drop-down), and `expectServing` (wait
+  until the service runs SQL again).
+- A statement that the page shows in a `sql` fence comes from `doc.fence("SELECT ...")`, which
+  fails the spec as it loads when no fence of the page has that statement.
 - Find controls by role and accessible name, and use web-first assertions. Do not use fixed waits
   such as `waitForTimeout`.
 - The repository and the logs of CI are public, and Console shows emails, connection strings and
@@ -421,8 +430,16 @@ test("the project settings have the control that creates client credentials", as
   check passes.
 - The specs change no state of the project. The page fixture refuses each Console API call that
   writes, before it leaves the browser, and fails the test with the name of the call. Two kinds of
-  call are allowed (`guard.ts`): the layout preference of the user, and the statements of the SQL
-  editor.
+  call are allowed for every spec (`guard.ts`): the layout preference of the user, and the
+  statements of the SQL editor.
+- A spec that changes its own service names the Console mutations that it sends, with
+  `test.use({ allowedMutations: ["ToggleService"] })`. The guard lets such a mutation through only
+  when its variables name the run's service or one of its read replica sets, when each value of a
+  key such as `serviceId` is one of them, and when a new service that it names starts with
+  `docs-ci-`. A spec learns the name of a mutation from the refusal.
+- A spec that changes its service puts it back: it ends with the service as it found it and
+  running SQL, and a `test.afterEach` puts the service back when the test fails half way, so that
+  the next spec of the project starts from a plain service.
 - When the spec covers everything that the old `<TestPlan>` of the page checked, delete the plan and
   its import in the same commit.
 

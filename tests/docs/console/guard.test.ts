@@ -44,6 +44,76 @@ test("refuses every other mutation", () => {
   ).toBe("mutation DeleteService");
 });
 
+test("lets through a mutation that the spec names, only for the run's own service", () => {
+  const allowance = {
+    mutations: ["PauseService"],
+    serviceIds: ["ours000001"],
+  };
+  const pause = (variables: object) =>
+    refusal(
+      "POST",
+      `${API}/query`,
+      mutation("PauseService", variables),
+      allowance,
+    );
+  expect(pause({ serviceId: "ours000001", projectId: "p" })).toBeUndefined();
+  // At any depth.
+  expect(pause({ input: { serviceId: "ours000001" } })).toBeUndefined();
+  // Another service, no service, or our service with another one.
+  const other = "mutation PauseService for a service that is not the run's own";
+  expect(pause({ serviceId: "other00001" })).toBe(other);
+  expect(pause({ projectId: "p" })).toBe(other);
+  expect(
+    pause({ serviceId: "ours000001", targetServiceId: "other00001" }),
+  ).toBe(other);
+  expect(pause({ serviceIds: ["ours000001", "other00001"] })).toBe(other);
+  // A mutation that the spec does not name, also for our service.
+  expect(
+    refusal(
+      "POST",
+      `${API}/query`,
+      mutation("DeleteService", { serviceId: "ours000001" }),
+      allowance,
+    ),
+  ).toBe("mutation DeleteService");
+});
+
+test("lets through a mutation that creates a service only with a test name", () => {
+  const allowance = {
+    mutations: ["CreateServiceFork"],
+    serviceIds: ["ours000001"],
+  };
+  const fork = (name: string) =>
+    refusal(
+      "POST",
+      `${API}/query`,
+      mutation("CreateServiceFork", {
+        name,
+        forkConfig: { serviceID: "ours000001", isStandby: true },
+      }),
+      allowance,
+    );
+  expect(fork("docs-ci-0000-replica")).toBeUndefined();
+  expect(fork("replica-set-docs-ci-0000")).toBe(
+    "mutation CreateServiceFork that names a service without the prefix docs-ci-",
+  );
+});
+
+test("lets a drawer run its statement on the run's own service only", () => {
+  const allowance = { mutations: [], serviceIds: ["ours000001"] };
+  const run = (serviceId: string) =>
+    refusal(
+      "POST",
+      `${API}/executeQuery`,
+      JSON.stringify({ serviceId, statements: ["SELECT 1"] }),
+      allowance,
+    );
+  expect(run("ours000001")).toBeUndefined();
+  expect(run("other00001")).toBe(
+    "POST /api/executeQuery for a service that is not the run's own",
+  );
+});
+
 test("refuses a call that it cannot read, and any other write", () => {
   expect(refusal("POST", `${API}/query`, "not json")).toBe(
     "an /api/query call that is not JSON",
