@@ -215,6 +215,7 @@ async function runWindows(plan: WindowsPlan): Promise<void> {
     const found = /docs-test-version:(\S+)/.exec(result.stdout)?.[1];
     if (found !== version)
       throw new Error(`the database has TimescaleDB ${found ?? "not at all"}, and the download has ${version}`);
+    console.log(`the database of the psql fence has TimescaleDB ${found}`);
   });
 }
 
