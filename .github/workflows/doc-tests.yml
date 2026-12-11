@@ -7,14 +7,29 @@ name: Doc tests
 
 on:
   workflow_call:
+    inputs:
+      image:
+        description: >-
+          The TimescaleDB image to test against. Empty means the image that
+          tests/docs/lib/db.ts pins.
+        type: string
+        default: ""
   workflow_dispatch:
+    inputs:
+      image:
+        description: >-
+          The TimescaleDB image to test against. Empty means the image that
+          tests/docs/lib/db.ts pins.
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
 jobs:
   sql-local:
-    name: SQL, local TimescaleDB (${{ matrix.shard }})
+    # Without an image, the name is the same as before the input existed.
+    name: SQL, local TimescaleDB (${{ inputs.image && format('{0}, {1}', matrix.shard, inputs.image) || matrix.shard }})
     runs-on: runs-on/fleet=linux-2cpu/env=ue1
     timeout-minutes: 20
     strategy:
@@ -40,13 +55,30 @@ jobs:
       - name: Run the tests
         env:
           SHARD: ${{ matrix.shard }}
+          DOCS_TEST_IMAGE: ${{ inputs.image }}
         run: pnpm test:docs --shard "$SHARD"
+
+      # The jobs of one workflow run share the artifact names. Each image gets
+      # its own name, so the calls of a matrix of images do not collide. An
+      # artifact name cannot hold "/" or ":", so the step replaces them.
+      - name: Name the JUnit artifact
+        id: artifact
+        if: ${{ !cancelled() }}
+        env:
+          INDEX: ${{ strategy.job-index }}
+          IMAGE: ${{ inputs.image }}
+        run: |
+          name="doc-tests-junit-$INDEX"
+          if [ -n "$IMAGE" ]; then
+            name="$name-$(printf '%s' "$IMAGE" | tr -c 'A-Za-z0-9._-' '-')"
+          fi
+          echo "name=$name" >> "$GITHUB_OUTPUT"
 
       - name: Upload the JUnit file
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: doc-tests-junit-${{ strategy.job-index }}
+          name: ${{ steps.artifact.outputs.name }}
           path: tests/docs/test-results/junit.xml
           if-no-files-found: warn
 
