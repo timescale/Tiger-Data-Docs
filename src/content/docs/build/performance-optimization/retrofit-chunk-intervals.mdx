@@ -302,14 +302,14 @@ Drop the {C.CHUNK}s first, one transaction each, then the empty {C.HYPERTABLE}:
 
 <TestOnly>
 {/* The next fence drops the chunks and then the hypertable, in one session. To check that the loop
-    drops every chunk before the DROP TABLE, keep the names of the chunks, and log the transaction
-    that drops each table. */}
+    drops each chunk in a transaction of its own, keep the names of the chunks and the number of
+    commits in the database. One DROP TABLE of the hypertable would add about two commits. An event
+    trigger could log each drop, but only a superuser can create one, and Tiger Cloud gives no
+    superuser. */}
 
 ```sql
 CREATE TABLE legacy_chunks AS SELECT show_chunks('temperature_readings_temp')::text AS chunk;
-CREATE TABLE dropped_tables (xid xid8, name text);
-CREATE FUNCTION log_dropped_tables() RETURNS event_trigger LANGUAGE plpgsql AS $f$ BEGIN INSERT INTO dropped_tables SELECT pg_current_xact_id(), object_identity FROM pg_event_trigger_dropped_objects() WHERE object_type = 'table'; END $f$;
-CREATE EVENT TRIGGER log_dropped_tables ON sql_drop EXECUTE FUNCTION log_dropped_tables();
+CREATE TABLE commits_before AS SELECT xact_commit FROM pg_stat_database WHERE datname = current_database();
 ```
 </TestOnly>
 
@@ -327,19 +327,15 @@ DROP TABLE temperature_readings_temp;
 
 <TestOnly>
 ```sql expect=no-rows
-SELECT 1 FROM legacy_chunks WHERE chunk NOT IN (SELECT name FROM dropped_tables WHERE xid NOT IN (SELECT xid FROM dropped_tables WHERE name = 'public.temperature_readings_temp'))
+SELECT 1 FROM legacy_chunks WHERE to_regclass(chunk) IS NOT NULL
 ```
 
 ```sql expect=no-rows
-SELECT 1 FROM dropped_tables WHERE name IN (SELECT chunk FROM legacy_chunks) GROUP BY xid HAVING count(*) > 1
+SELECT 1 FROM pg_stat_database s, commits_before b WHERE s.datname = current_database() AND s.xact_commit - b.xact_commit < (SELECT count(*) FROM legacy_chunks)
 ```
 
 ```sql expect=no-rows
 SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_name = 'temperature_readings_temp'
-```
-
-```sql
-DROP EVENT TRIGGER log_dropped_tables;
 ```
 </TestOnly>
 
