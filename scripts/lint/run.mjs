@@ -9,7 +9,9 @@
 // root. Each finding is one line: "path:line: [rule] problem. Fix.".
 // The exit code is 1 if there is a finding, and 0 if there is none.
 //
-// To add a rule, add rules/<name>.mjs and rules/<name>.test.mjs. A rule
+// To add a rule, add rules/<name>.mjs and rules/<name>.test.mjs. The glob of
+// the content-lint step in hk.pkl must cover every path that the rule applies
+// to, because hk runs this script only on the files that match it. A rule
 // exports:
 //   name              the rule name in each finding
 //   applies(path)     true if the rule examines the file at this path
