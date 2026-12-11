@@ -15,6 +15,7 @@
 //   when the text appears, and the command runs on. The next fence that needs the terminal stops
 //   it with Ctrl-C, as a reader does.
 
+import { errorMessage } from "./psql-error.ts";
 import type { Answer } from "./steps.ts";
 import { tail as lastLines, Terminal, TerminalError } from "./terminal.ts";
 
@@ -31,8 +32,11 @@ function tail(text: string, lines?: number): string {
 // The default psql prompts, PROMPT1 and PROMPT2, end the output: "postgres=# ", "postgres-# ",
 // "tsdb=> ", "postgres=*# " in a transaction.
 const PSQL_PROMPT = /(?:^|\n)[^\s=]*([=^!\-'"$(*])[*!?]?[#>] $/;
-// What psql prints for a failed statement or command. The typed line is not echoed, so the
-// message can follow the prompt on the same line.
+// The prompt at the start of a line. The typed line is not echoed, so the output of a statement
+// follows the prompt on the same line.
+const PROMPT_START = /^[^\s=]*[=^!\-'"$(*][*!?]?[#>] /gm;
+
+// What psql prints for a failed statement or command.
 const PSQL_ERROR =
   /(?:^|[#>] )(?:(?:ERROR|FATAL|PANIC): {2}|psql:.*\berror\b|invalid command \\)/m;
 
@@ -234,8 +238,9 @@ export class Session {
         throw new TerminalError(
           `the statement succeeded, but an error with "${error}" was expected\n${tail(out)}`,
         );
-      if (!out.includes(error))
-        throw new TerminalError(`the error does not contain "${error}"\n${tail(out)}`);
+      // Read only the message of the last error, as sql.spec.ts does.
+      if (!errorMessage(out.replace(PROMPT_START, ""))?.includes(error))
+        throw new TerminalError(`the error message does not contain "${error}"\n${tail(out)}`);
       return;
     }
     this.checkPsql(start);

@@ -2,6 +2,7 @@
 // rules are the rules of runStep in sql.spec.ts, for the psql of a machine.
 
 import type { Result } from "./db.ts";
+import { errorMessage } from "./psql-error.ts";
 import type { MachineStep } from "./steps.ts";
 
 type Psql = (args: string[], input?: string) => Promise<Result>;
@@ -39,7 +40,10 @@ export async function runSqlStep(psql: Psql, step: MachineStep): Promise<void> {
       throw new Error(
         `the statement succeeded, but an error with "${step.error}" was expected`,
       );
-    if (!result.stderr.includes(step.error!))
-      throw new Error(`the error does not contain "${step.error}"${output(result.stderr)}`);
+    // Read only the error message, as sql.spec.ts does. The failure shows all of stderr.
+    if (!errorMessage(result.stderr)?.includes(step.error!))
+      throw new Error(
+        `the error message does not contain "${step.error}"${output(result.stderr)}`,
+      );
   }
 }

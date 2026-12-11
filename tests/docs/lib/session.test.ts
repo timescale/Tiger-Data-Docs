@@ -23,6 +23,7 @@ while true; do
       printf '\\n'
       [ "$a" = "$b" ] || echo 'Passwords didn'"'"'t match.' ;;
     *nope*) echo 'ERROR:  relation "nope" does not exist'; prompt='postgres=# ' ;;
+    *detail*) echo 'ERROR:  bad value'; echo 'DETAIL:  the text of the detail'; prompt='postgres=# ' ;;
     *';') echo ' ?column? '; prompt='postgres=# ' ;;
     *) prompt='postgres-# ' ;;
   esac
@@ -117,6 +118,10 @@ test("sends sql fences to the psql that a fence opened, and quits it before a co
       'psql reported an error\nERROR:  relation "nope" does not exist',
     );
     await session.sql("SELECT * FROM nope;", 'relation "nope"');
+    // The expected text must be in the message of the error, not in its DETAIL.
+    await expect(session.sql("SELECT detail;", "text of the detail")).rejects.toThrow(
+      'the error message does not contain "text of the detail"',
+    );
     await expect(session.sql("SELECT 1")).rejects.toThrow(
       "psql waits for the end of the statement",
     );
