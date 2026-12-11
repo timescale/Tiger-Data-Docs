@@ -3,13 +3,15 @@ title: Migrate data to TimescaleDB from the same PostgreSQL instance
 description: Migrate data into a TimescaleDB hypertable from a regular PostgreSQL table
 products: [self_hosted]
 keywords: [data migration, PostgreSQL]
+test:
+  vars: { TIME_COLUMN: time }
 ---
 
 import * as C from "@constants";
 import { Tabs, TabItem } from "@astrojs/starlight/components";
 import { NumberedList, NumberedItem } from "@components/NumberedList";
 import { Prerequisites } from "@components/Prerequisites";
-import TestPlan from "@components/TestPlan.astro";
+import TestOnly from "@components/TestOnly.astro";
 
 You can migrate data into a {C.TIMESCALE_DB} {C.HYPERTABLE} from a regular {C.PG}
 table. This method assumes that you have {C.TIMESCALE_DB} set up in the same database
@@ -28,6 +30,14 @@ instance as your existing table.
 
 Migrate your data into {C.TIMESCALE_DB} from within the same database.
 
+<TestOnly>
+```sql
+CREATE TABLE old_table (time timestamptz NOT NULL, device_id int NOT NULL, reading double precision DEFAULT 0, CONSTRAINT reading_nonneg CHECK (reading >= 0));
+CREATE INDEX old_table_device_idx ON old_table (device_id, time DESC);
+INSERT INTO old_table SELECT t, (i % 10)::int, random() * 100 FROM generate_series(now() - INTERVAL '10 days', now(), INTERVAL '10 minutes') WITH ORDINALITY AS g(t, i);
+```
+</TestOnly>
+
 <NumberedList>
 <NumberedItem title="Call `CREATE TABLE` to make a new table based on your existing table">
 You can create your indexes at the same time, so you don't have to recreate them manually. Or you can
@@ -40,9 +50,42 @@ CREATE TABLE new_table (
     LIKE old_table INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING INDEXES
 ) WITH (
     tsdb.hypertable,
-    tsdb.partition_column='<the name of the time column>'
+    tsdb.partition_column='<TIME_COLUMN>'
 );
 ```
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_name = 'new_table'
+```
+
+```sql expect=rows
+SELECT 1 FROM pg_indexes WHERE tablename = 'new_table' AND indexdef LIKE '%(device_id, "time" DESC)'
+```
+
+```sql expect=rows
+SELECT 1 FROM timescaledb_information.jobs WHERE proc_name = 'policy_compression' AND hypertable_name = 'new_table'
+```
+
+{/* The INSERT step below runs once, after the table of the second tab. Copy the data into
+    the table of this tab here, then drop the table for the second tab. */}
+
+```sql
+INSERT INTO new_table SELECT * FROM old_table;
+```
+
+```sql expect=rows
+SELECT 1 WHERE (SELECT count(*) FROM new_table) = (SELECT count(*) FROM old_table)
+```
+
+```sql
+DROP TABLE new_table;
+```
+
+```sql expect=no-rows
+SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_name = 'new_table'
+```
+</TestOnly>
 </TabItem>
 <TabItem label="Without indexes">
 ```sql
@@ -50,9 +93,15 @@ CREATE TABLE new_table (
     LIKE old_table INCLUDING DEFAULTS INCLUDING CONSTRAINTS EXCLUDING INDEXES
 ) WITH (
     tsdb.hypertable,
-    tsdb.partition_column='<the name of the time column>'
+    tsdb.partition_column='<TIME_COLUMN>'
 );
 ```
+
+<TestOnly>
+```sql expect=no-rows
+SELECT 1 FROM pg_indexes WHERE tablename = 'new_table' AND indexdef LIKE '%(device_id, "time" DESC)'
+```
+</TestOnly>
 </TabItem>
 </Tabs>
 
@@ -73,33 +122,24 @@ You can also manually [convert chunks](/reference/timescaledb/hypercore/convert_
 INSERT INTO new_table
   SELECT * FROM old_table;
 ```
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 WHERE (SELECT count(*) FROM new_table) = (SELECT count(*) FROM old_table)
+```
+</TestOnly>
 </NumberedItem>
 <NumberedItem title="Recreate indexes if needed">
 If you created your new table without indexes, recreate your indexes now.
+
+<TestOnly>
+```sql
+CREATE INDEX new_table_device_idx ON new_table (device_id, time DESC);
+```
+
+```sql expect=rows
+SELECT 1 FROM pg_indexes WHERE tablename = 'new_table' AND indexdef LIKE '%(device_id, "time" DESC)'
+```
+</TestOnly>
 </NumberedItem>
 </NumberedList>
-
-<TestPlan>
-target: self-hosted
-
-1. fork the service
-2. run SQL: `CREATE EXTENSION IF NOT EXISTS timescaledb;`
-3. run SQL: `CREATE TABLE old_table (time timestamptz NOT NULL, device_id int NOT NULL, reading double precision DEFAULT 0, CONSTRAINT reading_nonneg CHECK (reading >= 0));`
-4. run SQL: `CREATE INDEX old_table_device_idx ON old_table (device_id, time DESC);`
-5. run SQL: `INSERT INTO old_table SELECT t, (i % 10)::int, random() * 100 FROM generate_series(now() - INTERVAL '10 days', now(), INTERVAL '10 minutes') WITH ORDINALITY AS g(t, i);`
-6. run SQL: `CREATE TABLE new_table (LIKE old_table INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING INDEXES) WITH (tsdb.hypertable, tsdb.partition_column='time');`
-7. expect rows: `SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_name = 'new_table'`
-8. expect rows: `SELECT 1 FROM pg_indexes WHERE tablename = 'new_table' AND indexdef LIKE '%(device_id, "time" DESC)'`
-9. expect rows: `SELECT 1 FROM timescaledb_information.jobs WHERE proc_name = 'policy_compression' AND hypertable_name = 'new_table'`
-10. run SQL: `INSERT INTO new_table SELECT * FROM old_table;`
-11. expect rows: `SELECT 1 WHERE (SELECT count(*) FROM new_table) = (SELECT count(*) FROM old_table)`
-12. run SQL: `DROP TABLE new_table;`
-13. expect no rows: `SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_name = 'new_table'`
-14. run SQL: `CREATE TABLE new_table (LIKE old_table INCLUDING DEFAULTS INCLUDING CONSTRAINTS EXCLUDING INDEXES) WITH (tsdb.hypertable, tsdb.partition_column='time');`
-15. expect no rows: `SELECT 1 FROM pg_indexes WHERE tablename = 'new_table' AND indexdef LIKE '%(device_id, "time" DESC)'`
-16. run SQL: `INSERT INTO new_table SELECT * FROM old_table;`
-17. expect rows: `SELECT 1 WHERE (SELECT count(*) FROM new_table) = (SELECT count(*) FROM old_table)`
-18. run SQL: `CREATE INDEX new_table_device_idx ON new_table (device_id, time DESC);`
-19. expect rows: `SELECT 1 FROM pg_indexes WHERE tablename = 'new_table' AND indexdef LIKE '%(device_id, "time" DESC)'`
-
-</TestPlan>
