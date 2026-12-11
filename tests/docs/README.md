@@ -52,7 +52,9 @@ DOCS_TEST_TARGET=cloud TIGER_PUBLIC_KEY=<PUBLIC_KEY> TIGER_SECRET_KEY=<SECRET_KE
   Roles stay, as they do in the container, so give each role on a page a name of its own.
 - A schema for each page does not work: pages grant on `public` by name, and two pages create the
   same extension.
-- A page can take 15 minutes: the smallest service is slower than the container.
+- The admin role is not a superuser. A hidden fixture must work without one: for example, it
+  cannot create an event trigger.
+- A run takes about four minutes, one of them to create the service.
 - The output of psql shows `<host>` for the host name of the service, because the host name holds
   the ID of the project.
 - The target runs each opted-in page whose `products` include `cloud`, and skips the others.

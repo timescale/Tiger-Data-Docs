@@ -26,8 +26,8 @@ export default defineConfig({
   workers: cloud ? 1 : undefined,
   forbidOnly: !!process.env.CI,
   // One page builds about 3,000 chunks and takes about one minute on a fast
-  // machine. The limit leaves room for a slower runner, or a small service.
-  timeout: cloud ? 900_000 : 300_000,
+  // machine. The limit leaves room for a slower runner.
+  timeout: 300_000,
   reporter,
   projects: [
     // Tests of the harness. They need no database.
