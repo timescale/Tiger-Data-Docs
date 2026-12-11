@@ -6,13 +6,17 @@
 // A sql fence goes to the psql of the session when a fence opened psql there. Otherwise it runs in
 // a psql of its own, on the postgres database of the machine. A fence in <TestOnly> never goes to
 // the session psql, so a hidden check does not change what the reader's psql shows.
+//
+// On the cloud target there is no machine. A page with `cloud` in its products runs its sql fences
+// on the Tiger Cloud service, as sql.spec.ts does, and skips its shell fences and the sql fences
+// with skipCloud, with the reasons.
 
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "@playwright/test";
-import { target } from "./lib/db.ts";
+import { pageDatabase, psql, releaseDatabase, target } from "./lib/db.ts";
 import { enabledMachines, MACHINES, startMachine, type Machine } from "./lib/machines.ts";
-import { findTestPages, type TestPage, type Variant } from "./lib/resolve.ts";
+import { cloudSkipReason, findTestPages, type TestPage, type Variant } from "./lib/resolve.ts";
 import { Session } from "./lib/session.ts";
 import { runSqlStep } from "./lib/sql-step.ts";
 import { extractMachineSteps, type MachineStep } from "./lib/steps.ts";
@@ -66,12 +70,50 @@ const location = (step: MachineStep) => ({
   column: 1,
 });
 
-async function runVariant(page: TestPage, variant: Variant): Promise<void> {
-  if (target() === "cloud") {
-    const reason = "the page runs shell commands on a machine, and the cloud target runs SQL pages only";
-    console.log(`skipped ${page.rel} on Tiger Cloud: ${reason}`);
-    test.skip(true, reason);
+function skipStep(step: MachineStep, reason: string): Promise<void> {
+  // The annotation goes to the JUnit file. The log line goes to the console.
+  const where = `${step.file}:${step.line}`;
+  const skip = `${where}: ${reason}`;
+  test.info().annotations.push({ type: "skipped fence", description: skip });
+  console.log(`skipped ${skip}`);
+  return test.step(where, (info) => info.skip(true, reason), { location: location(step) });
+}
+
+async function runOnCloud(page: TestPage): Promise<void> {
+  const notOnCloud =
+    cloudSkipReason(page) ??
+    (page.variants ? "a page with variants runs on its machines only" : undefined);
+  if (notOnCloud) {
+    console.log(`skipped ${page.rel} on Tiger Cloud: ${notOnCloud}`);
+    test.skip(true, notOnCloud);
   }
+  const { steps, problems } = extractMachineSteps(page.file, { root: ROOT, vars: page.vars });
+  problems.unshift(...page.problems);
+  if (problems.length)
+    throw new Error(problems.map((p) => `${p.file}:${p.line}: ${p.message}`).join("\n"));
+  const database = await pageDatabase(page.rel);
+  for (const step of steps) {
+    const reason =
+      step.kind === "skip"
+        ? step.reason
+        : step.lang === "shell"
+          ? "the cloud target has no machine, so it runs no shell fence"
+          : step.skipCloud;
+    if (reason) {
+      await skipStep(step, reason);
+      continue;
+    }
+    await test.step(
+      `${step.file}:${step.line}`,
+      () => runSqlStep((args, input) => psql(database, args, input), step),
+      { location: location(step) },
+    );
+  }
+  await releaseDatabase(database);
+}
+
+async function runVariant(page: TestPage, variant: Variant): Promise<void> {
+  if (target() === "cloud") return runOnCloud(page);
   if (variant.skip) {
     console.log(`skipped ${page.rel} (${variant.name}): ${variant.skip}`);
     test.skip(true, variant.skip);
@@ -114,13 +156,7 @@ async function runVariant(page: TestPage, variant: Variant): Promise<void> {
     for (const step of steps) {
       const where = `${step.file}:${step.line}`;
       if (step.kind === "skip") {
-        // The annotation goes to the JUnit file. The log line goes to the console.
-        const skip = `${where}: ${step.reason}`;
-        test.info().annotations.push({ type: "skipped fence", description: skip });
-        console.log(`skipped ${skip}`);
-        await test.step(where, (info) => info.skip(true, step.reason), {
-          location: location(step),
-        });
+        await skipStep(step, step.reason!);
         continue;
       }
       // A cleanup fence runs at the end, also after a failure. It runs only when the test got

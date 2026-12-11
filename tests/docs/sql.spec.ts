@@ -100,12 +100,15 @@ for (const page of findTestPages(ROOT)) {
         line: step.line,
         column: 1,
       };
-      if (step.kind === "skip") {
+      // A fence with skipCloud is a skip on the cloud target only.
+      const reason =
+        step.kind === "skip" ? step.reason : cloud ? step.skipCloud : undefined;
+      if (reason) {
         // The annotation goes to the JUnit file. The log line goes to the console.
-        const skip = `${where}: ${step.reason}`;
+        const skip = `${where}: ${reason}`;
         test.info().annotations.push({ type: "skipped fence", description: skip });
         console.log(`skipped ${skip}`);
-        await test.step(where, (info) => info.skip(true, step.reason), {
+        await test.step(where, (info) => info.skip(true, reason), {
           location,
         });
         continue;

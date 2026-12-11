@@ -159,13 +159,13 @@ psql
 
 <NumberedList>
 <NumberedItem title="Create a staging table with the same structure as the destination table">
-```sql
+```sql skipCloud="the staging steps need the COPY from a file below, which Tiger Cloud does not run"
 CREATE TEMP TABLE conditions_staging (LIKE conditions);
 ```
 </NumberedItem>
 
 <NumberedItem title={`Use \`COPY\` to bulk load data into the staging table`}>
-```sql
+```sql skipCloud='COPY from a file on the server: "permission denied to COPY from a file"'
 COPY conditions_staging(time, location, temperature, humidity)
   FROM '/path/to/data.csv'
   WITH (FORMAT CSV, HEADER);
@@ -173,7 +173,7 @@ COPY conditions_staging(time, location, temperature, humidity)
 </NumberedItem>
 
 <NumberedItem title="Upsert from the staging table to the destination table">
-```sql
+```sql skipCloud="uses the temporary staging table of the steps above; Tiger Cloud runs each fence in a session of its own, and cannot run the COPY from a file"
 INSERT INTO conditions
   SELECT * FROM conditions_staging
   ON CONFLICT (time, location) DO UPDATE
@@ -184,18 +184,18 @@ To skip duplicate rows, set `ON CONFLICT (time, location) DO NOTHING`.
 </NumberedItem>
 
 <NumberedItem title="Clean up the staging table">
-```sql
+```sql skipCloud="uses the temporary staging table of the steps above; Tiger Cloud runs each fence in a session of its own, and cannot run the COPY from a file"
 DROP TABLE conditions_staging;
 ```
 </NumberedItem>
 </NumberedList>
 
 <TestOnly>
-```sql expect=rows
+```sql expect=rows skipCloud="checks rows that a COPY from a file loads, which Tiger Cloud does not run"
 SELECT 1 FROM conditions WHERE location = 'office' AND temperature = 71.5 AND humidity = 55.0
 ```
 
-```sql expect=rows
+```sql expect=rows skipCloud="checks rows that a COPY from a file loads, which Tiger Cloud does not run"
 SELECT 1 FROM conditions HAVING count(*) = 3
 ```
 
@@ -205,18 +205,18 @@ The `DO NOTHING` form from the text skips a row that conflicts.
 printf '%s\n' 'time,location,temperature,humidity' '2017-07-28 11:42:42.846621+00,office,99.0,99.0' > /path/to/data.csv
 ```
 
-```sql
+```sql skipCloud='COPY from a file on the server: "permission denied to COPY from a file"'
 CREATE TEMP TABLE conditions_staging (LIKE conditions);
 COPY conditions_staging(time, location, temperature, humidity) FROM '/path/to/data.csv' WITH (FORMAT CSV, HEADER);
 INSERT INTO conditions SELECT * FROM conditions_staging ON CONFLICT (time, location) DO NOTHING;
 DROP TABLE conditions_staging;
 ```
 
-```sql expect=rows
+```sql expect=rows skipCloud="checks rows that a COPY from a file loads, which Tiger Cloud does not run"
 SELECT 1 FROM conditions WHERE location = 'office' AND temperature = 71.5 AND humidity = 55.0
 ```
 
-```sql expect=rows
+```sql expect=rows skipCloud="checks rows that a COPY from a file loads, which Tiger Cloud does not run"
 SELECT 1 FROM conditions HAVING count(*) = 3
 ```
 </TestOnly>

@@ -94,6 +94,16 @@ test:
 A hidden fixture that fails on Tiger Cloud is not a reason. Change the fixture so that it works on
 both targets.
 
+When only some fences cannot run there, and the page says so, give each of them `skipCloud` with
+the reason and the error. The cloud target reports the fence as skipped. A check that reads what
+such a fence did needs `skipCloud` too:
+
+````mdx
+```sql skipCloud='COPY from a file on the server: "permission denied to COPY from a file"'
+COPY conditions FROM '/path/to/data.csv' WITH (FORMAT CSV, HEADER);
+```
+````
+
 ## Opt a page in
 
 Add a `test` block to the frontmatter:
@@ -295,7 +305,9 @@ A variant takes one tab in each `<Tabs>` that it reaches, also in partials, and 
 outside the tabs. A variant that takes no tab of a `<Tabs>` it reaches fails, so a new tab cannot
 go untested without a word.
 
-The cloud target skips each page with a machine, with the reason.
+On the cloud target there is no machine. A page with a machine and `cloud` in its products runs its
+`sql` fences on the Tiger Cloud service, each in a psql of its own, and skips its shell fences,
+with the reason. A page with variants runs on its machines only.
 
 ## Console tests
 

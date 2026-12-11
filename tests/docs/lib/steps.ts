@@ -36,6 +36,7 @@ export interface MachineStep {
   text: string; // with the placeholders replaced
   hidden: boolean; // true for a fence inside <TestOnly>
   error?: string; // for kind "error": text that the error output must contain
+  skipCloud?: string; // a sql fence: why the cloud target does not run it
   reason?: string; // for kind "skip"
   answers: Answer[];
   outside?: boolean; // the fence runs in a shell of its own, outside the session

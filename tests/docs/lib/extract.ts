@@ -23,6 +23,7 @@ export interface Step {
   hidden: boolean; // true for a fence inside <TestOnly>
   error?: string; // for kind "error": text that the error message must contain
   reason?: string; // for kind "skip"
+  skipCloud?: string; // why the cloud target does not run this fence
 }
 
 export interface Node {
@@ -92,7 +93,12 @@ export function mdxImports(
   return imports;
 }
 
-export type Meta = { kind: StepKind; error?: string; reason?: string };
+export type Meta = {
+  kind: StepKind;
+  error?: string;
+  reason?: string;
+  skipCloud?: string;
+};
 
 // Read the test keys from the fence meta. Report each problem, and return null when there is one.
 export function readMeta(
@@ -102,6 +108,7 @@ export function readMeta(
   let notest: string | undefined;
   let expect: string | undefined;
   let error: string | undefined;
+  let skipCloud: string | undefined;
   let ok = true;
   const fail = (message: string) => {
     problem(message);
@@ -117,9 +124,10 @@ export function readMeta(
     if (key === "notest") notest = value;
     else if (key === "expect") expect = value;
     else if (key === "error") error = value;
+    else if (key === "skipcloud") skipCloud = value;
     else
       fail(
-        `unknown fence meta "${option.key}"; the test knows notest, expect and error`,
+        `unknown fence meta "${option.key}"; the test knows notest, expect, error and skipCloud`,
       );
   }
   if (notest !== undefined) {
@@ -129,8 +137,14 @@ export function readMeta(
       );
     if (expect !== undefined || error !== undefined)
       fail("notest excludes the fence; remove expect and error");
+    if (skipCloud !== undefined)
+      fail("notest excludes the fence on every target; remove skipCloud");
     return ok ? { kind: "skip", reason: notest } : null;
   }
+  if (skipCloud !== undefined && !skipCloud.trim())
+    fail(
+      'skipCloud needs the reason, with the error: skipCloud="why Tiger Cloud cannot run this fence"',
+    );
   if (expect !== undefined && !EXPECT_VALUES.has(expect)) {
     fail(`unknown expect value "${expect}"; use rows, no-rows or error`);
   }
@@ -140,8 +154,8 @@ export function readMeta(
     fail("error needs expect=error");
   if (!ok) return null;
   return expect === "error"
-    ? { kind: "error", error }
-    : { kind: (expect as StepKind) ?? "run" };
+    ? { kind: "error", error, skipCloud }
+    : { kind: (expect as StepKind) ?? "run", skipCloud };
 }
 
 // Replace the placeholders in a fence. Report a placeholder with no value, and a word in angle
@@ -221,6 +235,7 @@ export function extractSteps(
         sql,
         hidden,
         error: meta.error,
+        skipCloud: meta.skipCloud,
       });
     };
 

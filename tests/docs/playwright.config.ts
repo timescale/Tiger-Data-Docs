@@ -57,7 +57,8 @@ export default defineConfig({
     // Tests of the reset that runs before each page on Tiger Cloud.
     { name: "reset", testMatch: "reset.spec.ts", dependencies: ["database"] },
     // The pages with shell fences. Each test starts a machine of its own (lib/machines.ts), so
-    // this project needs no database. The cloud target skips these pages, with the reason.
-    { name: "shell", testMatch: "shell.spec.ts" },
+    // this project needs no database. On Tiger Cloud, the pages for cloud run their sql fences on
+    // the service, so the project needs the setup there.
+    { name: "shell", testMatch: "shell.spec.ts", dependencies: cloud ? ["database"] : [] },
   ],
 });
