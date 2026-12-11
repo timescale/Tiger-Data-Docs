@@ -3,10 +3,11 @@ name: Doc tests (nightly)
 # Runs the doc tests of doc-tests.yml against several TimescaleDB images, so a
 # new PostgreSQL or TimescaleDB release that breaks a documented statement
 # shows up within a day, not on the next pull request. It also runs them on a
-# new Tiger Cloud service, the product that most readers use. A scheduled run
-# that fails opens a tracking issue, or updates the open one in place. A
-# scheduled run that passes closes the open issue. A manual run does not change
-# issues. This workflow is not part of the required gate in ci.yml.
+# new Tiger Cloud service, the product that most readers use, and it runs the
+# Console tests of tests/docs/console/. A scheduled run that fails opens a
+# tracking issue, or updates the open one in place. A scheduled run that passes
+# closes the open issue. A manual run does not change issues. This workflow is
+# not part of the required gate in ci.yml.
 
 on:
   schedule:
@@ -16,9 +17,10 @@ on:
       target:
         description: >-
           The tests to run: "local" runs the images, "cloud" runs Tiger Cloud,
-          "all" runs both. A scheduled run runs all.
+          "console" runs the Console tests, "all" runs all three. A scheduled
+          run runs all.
         type: choice
-        options: [all, local, cloud]
+        options: [all, local, cloud, console]
         default: all
 
 permissions:
@@ -28,7 +30,7 @@ jobs:
   # A scheduled run has no inputs, so `inputs.target` is empty there.
   doc-tests:
     name: Doc tests (${{ matrix.image || 'pinned image' }})
-    if: ${{ inputs.target != 'cloud' }}
+    if: ${{ inputs.target != 'cloud' && inputs.target != 'console' }}
     strategy:
       fail-fast: false
       matrix:
@@ -57,11 +59,56 @@ jobs:
   # `secrets: inherit`. A job that names no environment gets none of them.
   doc-tests-cloud:
     name: Doc tests (Tiger Cloud)
-    if: ${{ inputs.target != 'local' }}
+    if: ${{ inputs.target != 'local' && inputs.target != 'console' }}
     uses: ./.github/workflows/doc-tests.yml
     with:
       target: cloud
     secrets: inherit # zizmor: ignore[secrets-inherit]
+
+  # The Console tests (tests/docs/console/): one browser logs in to Tiger
+  # Cloud Console with a password and walks the procedures of the pages, on a
+  # new docs-ci- service that the run creates and deletes. The logs are public,
+  # so the job uploads no trace, screenshot or video, and the tests print no
+  # text of the page.
+  console:
+    name: Console tests (Tiger Cloud)
+    if: ${{ inputs.target != 'local' && inputs.target != 'cloud' }}
+    runs-on: runs-on/fleet=linux-2cpu/env=ue1
+    environment: doc-tests-cloud
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2.7.1
+
+      - name: Check out the docs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          tools: node,pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # The browser of the Playwright version in package.json.
+      - name: Install Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Run the Console tests
+        env:
+          CONSOLE_EMAIL: ${{ secrets.CONSOLE_EMAIL }}
+          CONSOLE_PASSWORD: ${{ secrets.CONSOLE_PASSWORD }}
+          TIGER_PUBLIC_KEY: ${{ secrets.TIGER_PUBLIC_KEY }}
+          TIGER_SECRET_KEY: ${{ secrets.TIGER_SECRET_KEY }}
+          DOCTEST_PROJECT_ID: ${{ vars.DOCTEST_PROJECT_ID }}
+        # The URLs of Console hold the ID of the project. The secrets are
+        # masked already.
+        run: |
+          echo "::add-mask::$DOCTEST_PROJECT_ID"
+          pnpm test:console
 
   # A cancelled run cannot delete its service. This job deletes the doc-test
   # services (named docs-ci-...) that are older than three hours, and nothing
@@ -69,7 +116,7 @@ jobs:
   # tests/docs/cloud-cleanup.ts.
   cloud-cleanup:
     name: Delete stale Tiger Cloud test services
-    needs: doc-tests-cloud
+    needs: [doc-tests-cloud, console]
     if: ${{ always() && inputs.target != 'local' }}
     runs-on: runs-on/fleet=linux-2cpu/env=ue1
     environment: doc-tests-cloud
@@ -99,7 +146,7 @@ jobs:
   # Only a scheduled run changes the tracking issue. A manual run is skipped.
   tracking-issue:
     name: Update the tracking issue
-    needs: [doc-tests, doc-tests-cloud, cloud-cleanup]
+    needs: [doc-tests, doc-tests-cloud, console, cloud-cleanup]
     if: ${{ always() && github.event_name == 'schedule' }}
     runs-on: runs-on/fleet=linux-2cpu/env=ue1
     timeout-minutes: 5
@@ -112,8 +159,9 @@ jobs:
       - name: Open, update or close the tracking issue
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
-          # The images, the Tiger Cloud service, and the cleanup of old services.
-          RESULTS: ${{ needs.doc-tests.result }} ${{ needs.doc-tests-cloud.result }} ${{ needs.cloud-cleanup.result }}
+          # The images, the Tiger Cloud service, the Console tests, and the
+          # cleanup of old services.
+          RESULTS: ${{ needs.doc-tests.result }} ${{ needs.doc-tests-cloud.result }} ${{ needs.console.result }} ${{ needs.cloud-cleanup.result }}
         with:
           script: |
             const marker = "<!-- doc-tests-nightly -->";
