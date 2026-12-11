@@ -19,10 +19,17 @@ const ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 // A JSX element with its attributes. A text attribute has a string value.
 type JsxNode = Node & { attributes?: { name?: string; value?: unknown }[] };
 
-// Each text in code font on the page and in the partials that it renders. A code fence does not
-// count. <TestOnly> and <TestPlan> render nothing, so their text does not count either.
-export function codeSpans(pageFile: string, root: string): Set<string> {
+// A statement with each run of white space as one space: Console gets it on one line.
+const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+
+// The text in code font on the page and in the partials that it renders: the spans, and the code
+// fences on one line each. <TestOnly> and <TestPlan> render nothing, so their text does not count.
+function collect(
+  pageFile: string,
+  root: string,
+): { spans: Set<string>; fences: Set<string> } {
   const spans = new Set<string>();
+  const fences = new Set<string>();
   const visit = (file: string, stack: string[]) => {
     let tree: Node;
     try {
@@ -37,6 +44,10 @@ export function codeSpans(pageFile: string, root: string): Set<string> {
       for (const node of nodes) {
         if (node.type === "inlineCode") {
           spans.add(node.value ?? "");
+          continue;
+        }
+        if (node.type === "code") {
+          fences.add(oneLine(node.value ?? ""));
           continue;
         }
         if (
@@ -71,7 +82,13 @@ export function codeSpans(pageFile: string, root: string): Set<string> {
     walk(tree.children ?? []);
   };
   visit(pageFile, [pageFile]);
-  return spans;
+  return { spans, fences };
+}
+
+// Each text in code font on the page and in the partials that it renders. A code fence does not
+// count.
+export function codeSpans(pageFile: string, root: string): Set<string> {
+  return collect(pageFile, root).spans;
 }
 
 // The label, when the page shows it in code font. Otherwise an error that names the page.
@@ -96,6 +113,23 @@ export function checkLabel(
 export interface BoundPage {
   rel: string;
   label(text: string): string;
+  // A statement that the page shows in a code fence, on one line.
+  fence(statement: string): string;
+}
+
+// test.info() throws outside a test. A label that a test body asks for is checked only when that
+// test runs, and then a renamed control does not fail the spec when it loads.
+function refuseInsideTest(call: string): void {
+  let insideTest = true;
+  try {
+    test.info();
+  } catch {
+    insideTest = false;
+  }
+  if (insideTest)
+    throw new Error(
+      `call ${call} at the top of the spec, outside a test, so that a missing label fails the spec when it loads`,
+    );
 }
 
 // The page or partial that a spec covers, relative to the repository root.
@@ -103,23 +137,20 @@ export function bindPage(rel: string, root = ROOT): BoundPage {
   const file = join(root, rel);
   if (!existsSync(file))
     throw new Error(`the Console spec covers ${rel}, which does not exist`);
-  const spans = codeSpans(file, root);
+  const { spans, fences } = collect(file, root);
   return {
     rel,
     label(text: string): string {
-      // test.info() throws outside a test. A label that a test body asks for is checked only
-      // when that test runs, and then a renamed control does not fail the spec when it loads.
-      let insideTest = true;
-      try {
-        test.info();
-      } catch {
-        insideTest = false;
-      }
-      if (insideTest)
-        throw new Error(
-          `call label(${JSON.stringify(text)}) at the top of the spec, outside a test, so that a missing label fails the spec when it loads`,
-        );
+      refuseInsideTest(`label(${JSON.stringify(text)})`);
       return checkLabel(spans, rel, text);
+    },
+    fence(statement: string): string {
+      refuseInsideTest(`fence(${JSON.stringify(statement)})`);
+      const wanted = oneLine(statement);
+      if (fences.has(wanted)) return wanted;
+      throw new Error(
+        `${rel} has no code fence with \`${wanted}\`, but the Console spec runs it. Change the spec or the page, so that they show the same statement.`,
+      );
     },
   };
 }

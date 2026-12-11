@@ -145,3 +145,51 @@ test("bindPage fails for a page that does not exist", () => {
     "the Console spec covers src/content/docs/gone.mdx, which does not exist",
   );
 });
+
+// A spec asks for the statements of the page at the top too.
+const fenced = bindPage(
+  "src/content/docs/page.mdx",
+  makeRepo({
+    "src/content/docs/page.mdx": [
+      "Run:",
+      "",
+      "```sql",
+      "SELECT calls,",
+      "    query",
+      "FROM pg_stat_statements;",
+      "```",
+      "",
+    ].join("\n"),
+  }),
+);
+const loadedFence = fenced.fence(
+  "SELECT calls, query FROM pg_stat_statements;",
+);
+
+test("fence gives a statement of the page on one line, whatever its line breaks", () => {
+  expect(loadedFence).toBe("SELECT calls, query FROM pg_stat_statements;");
+});
+
+// A statement that the page does not show fails as the spec loads. Catch it here, as it loads.
+const missingFence = (() => {
+  try {
+    bindPage(
+      "src/content/docs/page.mdx",
+      makeRepo({ "src/content/docs/page.mdx": "```sql\nSELECT 2;\n```\n" }),
+    ).fence("SELECT 1;");
+    return "";
+  } catch (error) {
+    return (error as Error).message;
+  }
+})();
+
+test("fence fails for a statement that no fence of the page has", () => {
+  expect(missingFence).toBe(
+    "src/content/docs/page.mdx has no code fence with `SELECT 1;`, but the Console spec runs it. Change the spec or the page, so that they show the same statement.",
+  );
+  expect(() =>
+    fenced.fence("SELECT calls, query FROM pg_stat_statements;"),
+  ).toThrow(
+    'call fence("SELECT calls, query FROM pg_stat_statements;") at the top of the spec',
+  );
+});
