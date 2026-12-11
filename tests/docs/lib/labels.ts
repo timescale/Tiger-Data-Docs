@@ -19,8 +19,13 @@ const ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 // A JSX element with its attributes. A text attribute has a string value.
 type JsxNode = Node & { attributes?: { name?: string; value?: unknown }[] };
 
-// A statement with each run of white space as one space: Console gets it on one line.
-const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+// A statement on one line, as Console and the shell of the test take it: each run of white space
+// is one space, and a backslash at the end of a line, which continues a shell command, goes.
+const oneLine = (text: string) =>
+  text
+    .replace(/\\\r?\n/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 
 // The text in code font on the page and in the partials that it renders: the spans, and the code
 // fences on one line each. <TestOnly> and <TestPlan> render nothing, so their text does not count.
@@ -55,16 +60,22 @@ function collect(
           node.type === "mdxJsxTextElement"
         ) {
           if (node.name === "TestPlan" || node.name === "TestOnly") continue;
-          // NumberedItem renders each backtick span of a text title as code. A title in braces is
-          // a JavaScript expression, and its backticks are not code.
+          // NumberedItem renders each backtick span of its title as code. In a text title the span
+          // is `Label`. In a title in braces, a template literal, the backticks of a span are
+          // escaped (\`Label\`), and the other backticks belong to the JavaScript.
           if (node.name === "NumberedItem")
-            for (const attribute of (node as JsxNode).attributes ?? [])
-              if (
-                attribute.name === "title" &&
-                typeof attribute.value === "string"
-              )
-                for (const [, span] of attribute.value.matchAll(/`([^`]+)`/g))
+            for (const attribute of (node as JsxNode).attributes ?? []) {
+              if (attribute.name !== "title") continue;
+              const value = attribute.value;
+              if (typeof value === "string")
+                for (const [, span] of value.matchAll(/`([^`]+)`/g))
                   spans.add(span);
+              else if (value && typeof value === "object" && "value" in value)
+                for (const [, span] of String(value.value).matchAll(
+                  /\\`([^`\\]+)\\`/g,
+                ))
+                  spans.add(span);
+            }
           const partial = node.name ? imports.get(node.name) : undefined;
           if (partial) {
             if (!existsSync(partial))
