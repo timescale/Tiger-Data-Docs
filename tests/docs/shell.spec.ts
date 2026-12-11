@@ -207,6 +207,7 @@ async function runVariant(page: TestPage, variant: Variant): Promise<void> {
   try {
     run.session = await Session.start(machine.shell.argv, {
       idleMs: IDLE_MS,
+      terminalOwner: machine.terminalOwner,
       cwd: machine.shell.cwd,
       env: machine.shell.env,
     });
