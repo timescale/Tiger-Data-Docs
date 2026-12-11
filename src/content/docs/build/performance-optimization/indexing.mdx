@@ -172,6 +172,7 @@ an index that sorts first by `location`, then by `time`, in descending order:
 <TestOnly>
 ```sql
 CREATE TABLE conditions (time TIMESTAMPTZ NOT NULL, location TEXT, device TEXT, humidity FLOAT) WITH (tsdb.hypertable, tsdb.partition_column = 'time', tsdb.chunk_interval = '1 day');
+INSERT INTO conditions SELECT now() - i * INTERVAL '1 day', 'office', 'dev-' || (i % 3), 50 FROM generate_series(0, 3) AS i;
 ```
 </TestOnly>
 
@@ -203,6 +204,12 @@ CREATE INDEX ON conditions (device) WITH (timescaledb.transaction_per_chunk);
 
 ```sql expect=rows
 SELECT 1 FROM pg_indexes WHERE tablename = 'conditions' AND indexdef LIKE '%(device)'
+```
+
+{/* The fixture has 4 chunks. Each chunk must have a valid index on device. */}
+
+```sql expect=rows
+SELECT 1 FROM show_chunks('conditions') AS c HAVING count(*) = 4 AND bool_and(EXISTS (SELECT 1 FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey) WHERE i.indrelid = c AND a.attname = 'device' AND i.indisvalid))
 ```
 </TestOnly>
 
