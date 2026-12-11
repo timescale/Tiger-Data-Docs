@@ -33,6 +33,7 @@ No external API credentials are required for local development or production bui
 - `mise run lint` runs every step on every file, as CI does. `mise run fix` runs the fixers on the files that you changed.
 - To add a step, add it to `steps` in `hk.pkl`. If the step needs a new tool, pin the tool in `mise.toml` and add it to `tools` in `.github/workflows/hk.yml`.
 - To skip the hooks for one command, set `HK=0` (for example `HK=0 git commit`).
+- The content rules live in `scripts/lint/rules/`, one file and one test file per rule: Callout variants, `mst` only under `deploy/mst`, no `{C.X}` constants in the changelog or in frontmatter, the underscore prefix on partials, no `.mdx` or trailing slash on internal links, and no redirect in `vercel.json` hidden behind an earlier wildcard. `pnpm lint:content` runs them on every file and `pnpm test:lint` runs their tests. To add a rule, add the two files; hk finds the rule itself.
 
 ## Architecture
 
