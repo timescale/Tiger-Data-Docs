@@ -16,7 +16,9 @@ export default defineConfig({
   outputDir: "test-results/output",
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
-  timeout: 120_000,
+  // One page builds about 3,000 chunks and takes about one minute on a fast
+  // machine. The limit leaves room for a slower runner.
+  timeout: 300_000,
   reporter,
   projects: [
     // Tests of the harness. They need no database.
