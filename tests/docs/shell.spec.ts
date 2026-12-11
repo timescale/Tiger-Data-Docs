@@ -16,9 +16,9 @@ import { fileURLToPath } from "node:url";
 import { test } from "@playwright/test";
 import { pageDatabase, psql, releaseDatabase, target } from "./lib/db.ts";
 import {
-  cannotBoot,
   enabledMachines,
   MACHINES,
+  skipReason,
   startMachine,
   type Machine,
 } from "./lib/machines.ts";
@@ -188,17 +188,10 @@ async function runVariant(page: TestPage, variant: Variant): Promise<void> {
     // Nothing runs when the page has a problem: a test with a missing value is not evidence.
     throw new Error(problems.map((p) => `${p.file}:${p.line}: ${p.message}`).join("\n"));
   }
-  if (!enabledMachines().has(name)) {
-    const reason =
-      spec.kind === "host"
-        ? `the ${name} machine changes this computer, so it runs only when DOCS_TEST_MACHINES gives its name (all does not include it)`
-        : `the ${name} machine runs only when DOCS_TEST_MACHINES names it`;
-    test.skip(true, reason);
-  }
-  const noBoot = cannotBoot(name);
-  if (noBoot) {
-    console.log(`skipped ${page.rel} (${variant.name}): ${noBoot}`);
-    test.skip(true, noBoot);
+  const notHere = skipReason(name);
+  if (notHere) {
+    if (enabledMachines().has(name)) console.log(`skipped ${page.rel} (${variant.name}): ${notHere}`);
+    test.skip(true, notHere);
   }
   test.setTimeout(spec.timeoutMs);
   test.info().annotations.push({ type: "machine", description: `${name}: ${spec.description}` });
@@ -254,6 +247,8 @@ for (const page of findTestPages(ROOT)) {
     { name: "", tabs: [], machine: page.machine },
   ];
   for (const variant of variants) {
+    // A machine with a spec of its own: that spec runs the variant (see lib/machines.ts).
+    if (variant.machine && MACHINES[variant.machine]?.spec) continue;
     const title = variant.name ? `${page.rel} (${variant.name})` : page.rel;
     const tag = `@machine:${variant.machine ?? "none"}`;
     test(title, { tag }, () => runVariant(page, variant));
