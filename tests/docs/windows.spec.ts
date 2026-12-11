@@ -2,11 +2,12 @@
 // lib/machines.ts. shell.spec.ts leaves the variants on this machine to this spec.
 //
 // The guide is prose, so this spec does each step as a reader does. lib/windows.ts reads from the
-// page the fences, names, paths and download link that the spec uses:
+// page the fences, names, paths and the releases link that the spec uses:
 //
 // 1. Check that pg_config runs. When it does not, add the bin folder of PostgreSQL to the Path,
 //    as the page says. The nightly workflow installs PostgreSQL first, with its installer.
-// 2. Download the installer from the link in the download table, and unzip it to a new folder.
+// 2. Download the installer for the PostgreSQL version from the latest release on the releases
+//    page that the page links to, and unzip it to a new folder.
 // 3. Run setup.exe in its folder, as Administrator, and complete its wizard: run
 //    timescaledb-tune, give the path of postgresql.conf, and accept each recommendation.
 // 4. Run the PowerShell fence that restarts the service.
@@ -120,9 +121,12 @@ async function runWindows(plan: WindowsPlan): Promise<void> {
   const zip = join(work, basename(new URL(plan.download).pathname));
   const installDir = join(work, "install_dir");
   let version = "";
-  await test.step(`Download ${basename(zip)} from the download table, and unzip it`, async () => {
+  await test.step(`Download ${basename(zip)} from the latest release on ${plan.releases}, and unzip it`, async () => {
     const response = await fetch(plan.download);
-    if (!response.ok) throw new Error(`the download link answers HTTP ${response.status}: ${plan.download}`);
+    if (!response.ok)
+      throw new Error(
+        `the latest release on ${plan.releases}, which the page links to, has no ${basename(zip)}: HTTP ${response.status} for ${plan.download}`,
+      );
     writeFileSync(zip, Buffer.from(await response.arrayBuffer()));
     const unzip = await powershell(
       "Expand-Archive -LiteralPath $env:DOCS_TEST_ZIP -DestinationPath $env:DOCS_TEST_DIR",

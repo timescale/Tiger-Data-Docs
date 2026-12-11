@@ -6,7 +6,7 @@ import { windowsPlan } from "./windows.ts";
 
 const ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 const INSTALL = "src/content/docs/get-started/choose-your-path/install-timescaledb.mdx";
-const URL_18 = "https://example.com/timescaledb-postgresql-18-windows-amd64.zip";
+const RELEASES = "https://github.com/example/timescaledb/releases";
 
 const PARTIAL = [
   "Check that you can run `pg_config`. If you cannot, add `C:\\Program Files\\PostgreSQL\\<version>\\bin` to the Path.",
@@ -21,7 +21,7 @@ const PARTIAL = [
   "",
 ].join("\n");
 
-function page({ partial = PARTIAL, download = `[timescaledb-postgresql-18-windows-amd64.zip](${URL_18})` } = {}) {
+function page({ partial = PARTIAL, download = `Download the installer from the [releases page](${RELEASES}).` } = {}) {
   const root = makeRepo({
     "src/content/docs/page.mdx": [
       'import { Tabs, TabItem } from "@astrojs/starlight/components";',
@@ -47,9 +47,7 @@ function page({ partial = PARTIAL, download = `[timescaledb-postgresql-18-window
       "CREATE EXTENSION IF NOT EXISTS timescaledb;",
       "```",
       "",
-      "| Version | Installer |",
-      "| --- | --- |",
-      `| 18 | ${download} |`,
+      download,
       "",
       "</TabItem>",
       "</Tabs>",
@@ -74,6 +72,7 @@ test("reads the Windows path of the install guide", () => {
   });
   expect(problems).toEqual([]);
   expect(plan!.service).toBe("postgresql-x64-18");
+  expect(plan!.releases).toBe("https://github.com/timescale/timescaledb/releases");
   expect(plan!.download).toBe(
     "https://github.com/timescale/timescaledb/releases/latest/download/timescaledb-postgresql-18-windows-amd64.zip",
   );
@@ -97,7 +96,7 @@ test("a page with every name, fence and link gives a plan", () => {
     "18",
     "Restart-Service postgresql-x64-18",
     'psql -d "postgres://postgres@localhost/postgres"',
-    URL_18,
+    `${RELEASES}/latest/download/timescaledb-postgresql-18-windows-amd64.zip`,
   ]);
 });
 
@@ -120,15 +119,47 @@ test("fails when the Windows path has a fence that the spec does not run", () =>
   );
 });
 
-test("fails when the download table has no link for the PostgreSQL version of the restart fence", () => {
-  const link = "[timescaledb-postgresql-17-windows-amd64.zip](https://example.com/timescaledb-postgresql-17-windows-amd64.zip)";
-  expect(messages(page({ download: link }))).toEqual([
-    "the download table has no link to timescaledb-postgresql-18-windows-amd64.zip, the installer for PostgreSQL 18 that the restart fence needs",
+test("fails when the Windows path has no link to a releases page", () => {
+  expect(messages(page({ download: "Download the installer." }))).toEqual([
+    "the Windows path has no link to a GitHub releases page, where windows.spec.ts gets the installer",
   ]);
 });
 
-test("fails when the text of the download link is not the file that it downloads", () => {
-  expect(messages(page({ download: `[Download](${URL_18})` }))).toEqual([
-    `the link to ${URL_18} shows "Download"; show the name of the file that it downloads, timescaledb-postgresql-18-windows-amd64.zip`,
+test("fails when the Windows path links to two different releases pages", () => {
+  const two = `See the [releases](${RELEASES}) and the [old releases](https://github.com/example/old/releases).`;
+  expect(messages(page({ download: two }))).toEqual([
+    `the Windows path links to 2 different GitHub releases pages (${RELEASES}, https://github.com/example/old/releases); windows.spec.ts needs one`,
+  ]);
+});
+
+test("a releases link outside the Windows path does not count", () => {
+  const root = makeRepo({
+    "src/content/docs/page.mdx": [
+      'import { Tabs, TabItem } from "@astrojs/starlight/components";',
+      'import Windows from "@partials/_windows.mdx";',
+      "",
+      "<Tabs>",
+      '<TabItem label="Source">',
+      "",
+      `Find the latest tag on the [releases page](${RELEASES}).`,
+      "",
+      "</TabItem>",
+      '<TabItem label="Windows">',
+      "",
+      "<Windows />",
+      "",
+      "```bash",
+      'psql -d "postgres://localhost/postgres"',
+      "```",
+      "",
+      "</TabItem>",
+      "</Tabs>",
+      "",
+    ].join("\n"),
+    "src/partials/_windows.mdx": PARTIAL,
+  });
+  const { problems } = windowsPlan(join(root, "src/content/docs/page.mdx"), { root, vars: {}, tabs: ["Windows"] });
+  expect(problems.map((p) => p.message)).toEqual([
+    "the Windows path has no link to a GitHub releases page, where windows.spec.ts gets the installer",
   ]);
 });

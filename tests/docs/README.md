@@ -265,8 +265,11 @@ name, path and link that it uses:
 - The names in code font that it uses: `setup.exe`, `Run as Administrator`, `timescaledb-tune`,
   `pg_config`, `<install_dir>\timescaledb`, and the paths of the bin folder and of
   `postgresql.conf`.
-- The link in the download table to the installer for that PostgreSQL version. The text of the
-  link must be the name of the file, and a dead link fails the download.
+- The link to the GitHub releases page on the Windows path, where the page sends the reader for
+  the installer. The spec downloads `timescaledb-postgresql-<version>-windows-amd64.zip` from
+  `<the link>/latest/download/`. The name of the file is the naming of the release assets, not
+  text of the page. When the latest release has no such file, the download fails. A link to a
+  releases page on another path, such as the source build, does not count.
 
 When the page changes one of them, the test fails before anything runs, also in the default run,
 where the machine is skipped. The nightly job installs PostgreSQL first, with its installer, as

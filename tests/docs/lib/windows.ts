@@ -11,10 +11,10 @@
 //   `postgresql-x64-<version>`, one shell fence that opens psql, then sql fences. A fence of
 //   another kind fails the test, because the spec does not know how to run it.
 // - The names in code font that the spec uses, such as `setup.exe` and `Run as Administrator`.
-// - The link in the download table to the installer for the PostgreSQL version of the restart
-//   fence. The text of the link must be the name of the file that it downloads.
+// - The link to the GitHub releases page on the Windows path, where the page sends the reader for
+//   the installer. The spec downloads the installer from the latest release there.
 
-import { checkLabel, codeSpans, pageLinks } from "./labels.ts";
+import { checkLabel, codeSpans } from "./labels.ts";
 import { relPath, type Problem } from "./resolve.ts";
 import { extractMachineSteps, SHELL_LANGS, type MachineStep } from "./steps.ts";
 
@@ -22,13 +22,15 @@ const SPEC = "windows.spec.ts";
 const RESTART = /^Restart-Service (postgresql-x64-(\d+))$/;
 const INSTALL_DIR = "<install_dir>\\";
 const VERSION = "<version>";
+const RELEASES = /^https:\/\/github\.com\/[^/]+\/[^/]+\/releases\/?$/;
 
 export interface WindowsPlan {
   major: string; // the major version of PostgreSQL in the restart fence, for example "18"
   service: string; // the service that the restart fence names
   bin: string; // the folder of pg_config
   conf: string; // the postgresql.conf that the wizard asks for
-  download: string; // the link to the installer for `major`
+  releases: string; // the link to the GitHub releases page
+  download: string; // the installer for `major` in the latest release on that page
   folder: string; // the folder in the zip that holds setup.exe
   setup: string; // the file that the reader runs as Administrator
   restart: MachineStep; // the PowerShell fence
@@ -41,7 +43,7 @@ export function windowsPlan(
   { root, vars, tabs }: { root: string; vars: Record<string, string>; tabs: string[] },
 ): { plan?: WindowsPlan; problems: Problem[] } {
   const rel = relPath(root, pageFile);
-  const { steps, problems } = extractMachineSteps(pageFile, {
+  const { steps, problems, links } = extractMachineSteps(pageFile, {
     root,
     vars,
     tabs,
@@ -94,29 +96,18 @@ export function windowsPlan(
   const bin = label(`C:\\Program Files\\PostgreSQL\\${VERSION}\\bin`);
   const conf = label(`C:\\Program Files\\PostgreSQL\\${VERSION}\\data\\postgresql.conf`);
 
-  // The link to the installer for the PostgreSQL version of the restart fence.
+  // The releases page that the Windows path links to. A reader downloads the installer for their
+  // PostgreSQL version from the latest release there.
+  const releases = [...new Set(links.filter((url) => RELEASES.test(url)))];
+  if (releases.length !== 1)
+    problem(
+      releases.length
+        ? `the Windows path links to ${releases.length} different GitHub releases pages (${releases.join(", ")}); ${SPEC} needs one`
+        : `the Windows path has no link to a GitHub releases page, where ${SPEC} gets the installer`,
+    );
   const major = restartMatch?.[2] ?? "";
+  // The name of the file is the naming of the release assets, not text of the page.
   const file = `timescaledb-postgresql-${major}-windows-amd64.zip`;
-  const downloads = [
-    ...new Map(
-      pageLinks(pageFile, root)
-        .filter((link) => link.url.endsWith(`/${file}`))
-        .map((link) => [link.url, link]),
-    ).values(),
-  ];
-  if (major && downloads.length !== 1)
-    problem(
-      downloads.length
-        ? `the page has ${downloads.length} different links to ${file}; ${SPEC} needs one`
-        : `the download table has no link to ${file}, the installer for PostgreSQL ${major} that the restart fence needs`,
-    );
-  const download = downloads[0];
-  if (download && download.text !== file)
-    problem(
-      `the link to ${download.url} shows "${download.text}"; show the name of the file that it downloads, ${file}`,
-    );
-  if (download && !download.url.startsWith("https://"))
-    problem(`the link to ${file} must use https: ${download.url}`);
 
   if (problems.length) return { problems };
   return {
@@ -126,7 +117,8 @@ export function windowsPlan(
       service: restartMatch![1],
       bin: bin.replace(VERSION, major),
       conf: conf.replace(VERSION, major),
-      download: download.url,
+      releases: releases[0],
+      download: `${releases[0].replace(/\/$/, "")}/latest/download/${file}`,
       folder,
       setup,
       restart,
