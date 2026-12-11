@@ -109,6 +109,12 @@ jobs:
       - name: Install Chromium
         run: pnpm exec playwright install --with-deps chromium
 
+      # The specs that give a command, such as psql or openssl, run it in a
+      # container of the pinned image (IMAGE in tests/docs/lib/db.ts). Pull it
+      # first, so that no test waits for the pull.
+      - name: Pull the TimescaleDB image
+        run: docker pull "$(node -e 'import("./tests/docs/lib/db.ts").then((m) => console.log(m.IMAGE))')"
+
       - name: Run the Console tests
         env:
           CONSOLE_EMAIL: ${{ secrets.CONSOLE_EMAIL }}
@@ -117,9 +123,13 @@ jobs:
           TIGER_SECRET_KEY: ${{ secrets.TIGER_SECRET_KEY }}
           DOCTEST_PROJECT_ID: ${{ vars.DOCTEST_PROJECT_ID }}
         # The URLs of Console hold the ID of the project. The secrets are
-        # masked already.
+        # masked already. The setup sets this password on the services of the
+        # run, for the specs that connect with psql. The mask hides it.
         run: |
           echo "::add-mask::$DOCTEST_PROJECT_ID"
+          DOCS_TEST_CONSOLE_DB_PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$DOCS_TEST_CONSOLE_DB_PASSWORD"
+          export DOCS_TEST_CONSOLE_DB_PASSWORD
           pnpm test:console
 
   # The pages with shell fences on the machines that do not run on pull

@@ -19,6 +19,10 @@ if (existsSync(ENV_FILE)) process.loadEnvFile(ENV_FILE);
 // the main process, so they all read the same service file (see service.ts).
 process.env.DOCS_TEST_CONSOLE_RUN ??= `docs-console-${randomBytes(4).toString("hex")}`;
 
+// The password of tsdbadmin on each service of the run (see service.ts). In CI, the workflow sets
+// it and masks it.
+process.env.DOCS_TEST_CONSOLE_DB_PASSWORD ??= randomBytes(24).toString("hex");
+
 // Without this, Playwright writes an accessibility snapshot of the whole page, with all its text,
 // to error-context.md next to a failure.
 process.env.PLAYWRIGHT_NO_COPY_PROMPT = "1";
@@ -31,10 +35,14 @@ if (trace && process.env.CI)
     "DOCS_TEST_CONSOLE_TRACE is for local runs only: a trace holds the session cookies",
   );
 
+// The specs that create a service of their own, through the wizard of Console.
+const WIZARD_SPECS = ["create-service.spec.ts"];
+
 // The specs that run on the "replicas" service.
 const REPLICA_SPECS = [
   "ha-high-availability.spec.ts",
   "ha-read-scaling.spec.ts",
+  "tiger-cloud-essentials.spec.ts",
 ];
 
 const reporter: ReporterDescription[] = [
@@ -80,10 +88,20 @@ export default defineConfig<{ serviceKey: ServiceKey }>({
       testMatch: "service.teardown.ts",
       use: { serviceKey: "main" },
     },
+    // The wizard spec creates its own service through Console and deletes it. The replica service
+    // waits until the wizard is done, so that no more than two docs-ci- services exist at a time.
+    {
+      name: "console wizard",
+      testMatch: WIZARD_SPECS,
+      dependencies: ["login"],
+      workers: 1,
+      use: { storageState: STATE_FILE, serviceKey: "none" },
+    },
     {
       name: "replica service",
       testMatch: "service.setup.ts",
       teardown: "replica service teardown",
+      dependencies: ["console wizard"],
       use: { serviceKey: "replicas" },
     },
     {
@@ -94,7 +112,7 @@ export default defineConfig<{ serviceKey: ServiceKey }>({
     {
       name: "console",
       testMatch: "*.spec.ts",
-      testIgnore: REPLICA_SPECS,
+      testIgnore: [...REPLICA_SPECS, ...WIZARD_SPECS],
       dependencies: ["login", "service"],
       workers: 1,
       use: { storageState: STATE_FILE, serviceKey: "main" },
