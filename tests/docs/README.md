@@ -64,7 +64,8 @@ The test reports the fence as skipped, with the reason.
 ### Fixtures and assertions
 
 Put the setup that the page assumes, and the checks that prove a statement worked, in `<TestOnly>`.
-It renders nothing. Its fences run in page order with the visible ones:
+It renders nothing, so you can put it anywhere, also before the first visible fence of a page or a
+partial. Its fences run in page order with the visible ones:
 
 ````mdx
 import TestOnly from "@components/TestOnly.astro";
@@ -91,6 +92,10 @@ SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_name = 'readi
 `expect` can also go on a visible fence, for example on an example that the page says fails. An
 unknown `expect` value or an unknown meta key fails the test before any SQL runs. The meta that
 Expressive Code reads (`title`, `mark`, `ins`, `del`, `wrap`, and so on) is allowed and ignored.
+
+The site build removes each `<TestOnly>` with the remark plugin
+`src/plugins/remark-strip-test-only.ts`, before Expressive Code styles the code blocks.
+`lib/test-only-render.test.ts` checks this for each page and partial that uses `<TestOnly>`.
 
 ## How a fence runs
 
