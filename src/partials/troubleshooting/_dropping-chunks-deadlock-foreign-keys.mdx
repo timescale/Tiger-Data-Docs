@@ -1,0 +1,52 @@
+import * as C from "@constants";
+
+## Dropping {C.CHUNK}s deadlocks on a {C.HYPERTABLE} with foreign keys
+
+**Message:**
+
+```
+ERROR: deadlock detected
+DETAIL: Process <PID_1> waits for AccessShareLock on relation <OID_1> of database <DB_OID>; blocked by process <PID_2>.
+Process <PID_2> waits for AccessExclusiveLock on relation <OID_2> of database <DB_OID>; blocked by process <PID_1>.
+```
+
+You might see this error from `drop_chunks`, a data retention policy, or a query that runs at the same time, when
+the {C.HYPERTABLE} has foreign keys to two or more other tables.
+
+A foreign key on a {C.HYPERTABLE} adds triggers to the table it references. When {C.TIMESCALE_DB} drops a
+{C.CHUNK}, {C.PG} removes those triggers, so it takes an `ACCESS EXCLUSIVE` lock on every table the {C.HYPERTABLE}
+references, one table at a time. This lock conflicts with every other lock, including the lock a plain `SELECT`
+takes. If another transaction already holds a lock on one referenced table, and then accesses a second referenced
+table that `drop_chunks` has already locked, each transaction waits for the other. {C.PG} detects the deadlock and
+cancels one of the transactions. Two `drop_chunks` calls on {C.HYPERTABLE}s that reference the same tables can
+deadlock in the same way. This is how {C.PG} behaves for any `DROP TABLE` on a table with foreign keys; it is not
+specific to {C.HYPERTABLE}s.
+
+For example, a {C.HYPERTABLE} `metrics` has foreign keys to the `devices` and `sites` tables:
+
+1. Session 1 starts a transaction and reads from `sites`.
+1. Session 2 runs `drop_chunks` on `metrics`. It locks `devices`, then waits for session 1 to release `sites`.
+1. Session 1 reads from `devices` and waits for session 2. {C.PG} reports a deadlock.
+
+To reduce the chance of this problem:
+
+- Keep transactions that read from the referenced tables short, and avoid long transactions that read from several
+  of them while {C.CHUNK}s are being dropped.
+- Schedule data retention policies, and run `drop_chunks`, when there is little activity on the referenced tables.
+- When you call `drop_chunks` yourself, set a `lock_timeout` that is shorter than
+  [`deadlock_timeout`](https://www.postgresql.org/docs/current/runtime-config-locks.html). If `drop_chunks` cannot
+  get a lock in time, it fails and releases the locks it holds instead of blocking other sessions. Retry it later:
+
+  ```sql
+  BEGIN;
+  SET LOCAL lock_timeout = '500ms';
+  SELECT drop_chunks('metrics', older_than => INTERVAL '30 days');
+  COMMIT;
+  ```
+
+When a deadlock cancels a data retention policy, that run of the {C.JOB} fails and the {C.JOB} is retried
+according to its retry settings. The {C.CHUNK}s that the failed run did not drop are dropped on the next
+successful run.
+
+For more information about locks, see the
+[{C.PG} lock monitoring documentation](https://wiki.postgresql.org/wiki/Lock_Monitoring).
