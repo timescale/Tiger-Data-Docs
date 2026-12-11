@@ -147,6 +147,10 @@ Put first-party images in `src/assets/images/` and reference them with an `impor
 
 Use root-absolute internal links of the form `/section/page` (for example `/get-started/quickstart/create-service`). Every internal link and anchor on the rendered site is checked on each preview deploy by the `link-check` workflow (`scripts/check-links.mjs` plus `lychee.toml`); `pnpm lint:links` runs the same check against production, and the `link-check-nightly` workflow adds external links on weekday mornings, tracked in a single issue labelled `link-check`. A link that redirects counts as stale: point it at the destination.
 
+### Testing a page's SQL
+
+A page can run its own SQL as a test. Add a `test:` block to the frontmatter, and every `sql` fence on the page runs in page order against a local TimescaleDB container, including the fences that come from partials. Put fixtures and assertions in `<TestOnly>` blocks, which render nothing on the site. `pnpm test:docs` runs the tests and needs Docker. The author guide is [`tests/docs/README.md`](./tests/docs/README.md). A page that still carries a `<TestPlan>` uses the older tool until the page converts.
+
 ### SQL in examples
 
 - Use the current columnstore/hypercore API names, never the deprecated compression API (see [Content conventions](#content-conventions)).
@@ -184,6 +188,7 @@ House prose style follows the Google developer documentation style guide, plus t
 ## CI checks
 
 - **ci.yml** (each PR, each push to `main`, and on demand): calls **hk.yml**, which runs every step of `hk.pkl` on every file (see [Linting and hooks](#linting-and-hooks)) and lists each step's result in the job summary. The last job, `required`, fails when a job in its `needs` failed or was cancelled, so branch protection can require this one check. Add each new job to ci.yml and to the `needs` of `required`. These jobs run on self-hosted RunsOn runners.
+- **doc-tests.yml** (called by ci.yml): runs `pnpm test:docs`, which runs the SQL of each page that opts in with `test:` (see [Testing a page's SQL](#testing-a-pages-sql)). A failure points at the line of the page. To split the tests over more jobs, add entries to the `shard` matrix.
 - **vale.yml**: lints prose against the four `TigerData` rules in `.vale.ini`. Only the lines a PR changes are checked, and only errors gate: `TigerData.CompressionAPIs`, `TigerData.UIElementsCodeFont` and `TigerData.TigerLakeSpelling`; `TigerData.NoEmDash` is advisory. Failures are explained in the run's step summary plus inline annotations. See `.github/scripts/vale_pr_lint.py`.
 - **plan-lint.yml**: when a PR changes a page that carries a `<TestPlan>`, or a partial such a page imports, checks out [timescale/doc-tester](https://github.com/timescale/doc-tester) at its `main` and runs its `lint-plan` on that page as the PR leaves it. A finding (a statement the page changed but the plan still runs in the old form, a statement deleted from the page while the plan still runs it, a new statement no step runs, a reordered procedure, a control the page no longer names) is reported as a warning and in the job summary; the check is advisory for now and does not fail the PR. The deletion check reads the page at the PR's base too, from a second checkout. `.github/scripts/plan_lint_pages.mjs` maps changed files to pages.
 - **secrets.yml**: runs gitleaks on the commits a PR adds and fails on a committed credential (connection string, private key, API token, high-entropy key). Rules and allowlist: `.gitleaks.toml`. Write sample credentials as `<PLACEHOLDER>` values.
