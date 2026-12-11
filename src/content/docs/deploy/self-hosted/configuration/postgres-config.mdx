@@ -3,11 +3,14 @@ title: Manual PostgreSQL configuration and tuning
 description: Manually configure your self-hosted database using the PostgreSQL configuration file
 products: [self_hosted]
 keywords: [configuration, settings]
+test:
+  machine: timescaledb
+  vars: { USERNAME: postgres, PASSWORD: password, HOST: localhost, PORT: "5432", DATABASE_NAME: postgres }
 ---
 
 import * as C from "@constants";
 import { NumberedList, NumberedItem } from "@components/NumberedList";
-import TestPlan from "@components/TestPlan.astro";
+import TestOnly from "@components/TestOnly.astro";
 
 If you prefer to tune settings yourself, or for settings not covered by
 `timescaledb-tune`, you can manually configure your installation using the
@@ -28,8 +31,14 @@ system and installation.
 <NumberedItem title="Find the location of the config file for your instance">
 1. Connect to your database:
 
+   <TestOnly>
+   ```sql
+   ALTER ROLE postgres PASSWORD '<PASSWORD>';
+   ```
+   </TestOnly>
+
    ```shell
-   psql -d "postgres://<username>:<password>@<host>:<port>/<database-name>"
+   psql -d "postgres://<USERNAME>:<PASSWORD>@<HOST>:<PORT>/<DATABASE_NAME>"
    ```
 
 1. Retrieve the database file location from the database internal configuration.
@@ -38,9 +47,15 @@ system and installation.
    SHOW config_file;
    ```
 
+   <TestOnly>
+   ```sql expect=rows
+   SELECT 1 FROM pg_settings WHERE name = 'config_file' AND setting LIKE '%/postgresql.conf'
+   ```
+   </TestOnly>
+
    {C.PG} returns the path to your configuration file. For example:
 
-   ```sql
+   ```sql notest="psql output"
    --------------------------------------------
    /home/postgres/pgdata/data/postgresql.conf
    (1 row)
@@ -48,9 +63,17 @@ system and installation.
 </NumberedItem>
 <NumberedItem title={`Open the config file, then edit your ${C.PG} configuration`}>
 See the [{C.PG} documentation](https://www.postgresql.org/docs/current/config-setting.html) for details on available settings.
-```shell
+```shell notest="opens an editor; the hidden step after it makes an edit"
 vi /home/postgres/pgdata/data/postgresql.conf
 ```
+
+<TestOnly>
+The edit, in the file at the path above:
+
+```bash
+echo "log_connections = on" >> /home/postgres/pgdata/data/postgresql.conf
+```
+</TestOnly>
 </NumberedItem>
 <NumberedItem title="Save your updated configuration">
 When you have saved the changes you make to the configuration file, the new configuration is
@@ -60,6 +83,12 @@ send it, connect with `psql` as a superuser and run:
 ```sql
 SELECT pg_reload_conf();
 ```
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM pg_settings WHERE name = 'log_connections' AND setting = 'on'
+```
+</TestOnly>
 
 You can also run `pg_ctl reload` from a shell. On Debian and Ubuntu package installs, `pg_ctl` is not on
 the path; use `pg_ctlcluster <VERSION> main reload` instead.
@@ -75,29 +104,24 @@ If you don't want to open the configuration file to make changes, you can also
 set parameters directly from the command prompt, using the `postgres` command.
 For example:
 
+<TestOnly>
+`postgres` starts a server, and the machine already runs one on port 5432, so the command gets a
+data directory and a port of its own.
+
 ```bash
+initdb -D /tmp/prompt > /dev/null
+export PGDATA=/tmp/prompt PGPORT=5434
+```
+</TestOnly>
+
+```bash ready='Future log output will go to log destination "syslog".'
 postgres -c log_connections=yes -c log_destination='syslog'
 ```
 
-<TestPlan>
-target: self-hosted
-
-1. fork the service
-2. run SQL: `SHOW config_file;`
-3. expect rows: `SELECT 1 FROM pg_settings WHERE name = 'config_file' AND setting LIKE '%/postgresql.conf'`
-4. run command: `echo "log_connections = on" | sudo -u postgres tee -a "$(sudo -u postgres psql -d postgres -tAc 'SHOW config_file;')"`
-5. run SQL: `SELECT pg_reload_conf();`
-6. expect rows: `SELECT 1 FROM pg_settings WHERE name = 'log_connections' AND setting = 'on'`
-7. run command: `pg_createcluster 18 prompt -p 5434`
-8. run command: `sudo -u postgres PGDATA=/etc/postgresql/18/prompt nohup /usr/lib/postgresql/18/bin/postgres -c log_connections=yes -c log_destination='syslog' > /tmp/prompt.log 2>&1 &`
-9. run command: `for i in $(seq 1 30); do sudo -u postgres pg_isready -p 5434 && break; sleep 1; done; sudo -u postgres pg_isready -p 5434`
-10. run command: `test "$(sudo -u postgres psql -p 5434 -d postgres -tAc 'SHOW log_connections')" = yes`
-11. run command: `test "$(sudo -u postgres psql -p 5434 -d postgres -tAc 'SHOW log_destination')" = syslog`
-12. run command: `pg_ctlcluster 18 prompt stop`
-
-Step 7 is a fixture: `postgres -c …` starts a server, and the box already runs one on 5432, so the
-page's command gets a second cluster of its own on 5434. Step 8 is the page's command with the
-environment a reader has and the plan does not: `PGDATA` names the cluster, the binary is called
-by its path because Ubuntu keeps it off `PATH`, and `nohup … &` lets the step return.
-
-</TestPlan>
+<TestOnly>
+```bash user=postgres
+for i in $(seq 1 30); do pg_isready -q -p 5434 && break; sleep 1; done
+test "$(psql -X -p 5434 -d postgres -tAc 'SHOW log_connections')" = yes
+test "$(psql -X -p 5434 -d postgres -tAc 'SHOW log_destination')" = syslog
+```
+</TestOnly>
