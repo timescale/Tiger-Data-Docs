@@ -32,6 +32,7 @@ export interface MachineStep {
   file: string; // relative to the repository root
   line: number; // the first line of code in the fence
   lang: "sql" | "shell";
+  language: string; // the language of the fence, as the page gives it: "sql", "bash", and so on
   kind: StepKind; // a shell fence is "run", "error" or "skip"
   text: string; // with the placeholders replaced
   hidden: boolean; // true for a fence inside <TestOnly>
@@ -206,14 +207,21 @@ const isElement = (node: Node) =>
 
 // The steps of one variant. `tabs` holds the labels of the tabs that the variant takes, for
 // example ["Linux", "Ubuntu"]. In each <Tabs> that the walk reaches, the variant must take
-// exactly one tab. Without `tabs`, the walk takes every tab.
+// exactly one tab. Without `tabs`, the walk takes every tab. `shellLangs` holds the languages of
+// the shell fences to read, SHELL_LANGS by default.
 export function extractMachineSteps(
   pageFile: string,
   {
     root,
     vars,
     tabs,
-  }: { root: string; vars: Record<string, string>; tabs?: string[] },
+    shellLangs = SHELL_LANGS,
+  }: {
+    root: string;
+    vars: Record<string, string>;
+    tabs?: string[];
+    shellLangs?: Set<string>;
+  },
 ): { steps: MachineStep[]; problems: Problem[] } {
   const steps: MachineStep[] = [];
   const problems: Problem[] = [];
@@ -239,7 +247,7 @@ export function extractMachineSteps(
     const onCode = (node: Node, hidden: boolean) => {
       const lang = node.lang?.toLowerCase() ?? "";
       const isSql = lang === "sql";
-      if (!isSql && !SHELL_LANGS.has(lang)) return;
+      if (!isSql && !shellLangs.has(lang)) return;
       const line = (node.position?.start.line ?? 0) + 1;
       const value = node.value ?? "";
       const report = (message: string) =>
@@ -252,6 +260,7 @@ export function extractMachineSteps(
         file: rel,
         line,
         lang: isSql ? ("sql" as const) : ("shell" as const),
+        language: lang,
         hidden,
         answers: [],
       };
