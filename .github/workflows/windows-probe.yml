@@ -1,0 +1,60 @@
+name: Windows probe (temporary)
+
+# Temporary: shows what the Windows runner has, for the design of the Windows
+# install test. Remove this file before the branch is ready.
+
+on:
+  push:
+    branches: [nateships/docs-tests-windows]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Probe the Windows runner
+    runs-on: runs-on/fleet=windows-2cpu/env=ue1
+    timeout-minutes: 30
+    steps:
+      - uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2.7.1
+
+      - name: Show the image
+        shell: pwsh
+        run: |
+          $PSVersionTable | Format-List
+          Get-CimInstance Win32_OperatingSystem | Format-List Caption, Version, BuildNumber
+          whoami
+          whoami /groups | Select-String "Mandatory Label"
+          $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+          "Administrator: " + ([Security.Principal.WindowsPrincipal]$id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+          foreach ($c in 'bash','sh','python','python3','py','node','pnpm','git','tar','choco','winget','psql','pg_config','pwsh','powershell','curl','7z','mise') {
+            $x = Get-Command $c -ErrorAction SilentlyContinue | Select-Object -First 1
+            "$c => $($x.Source)"
+          }
+          Get-Service *postgres* | Format-Table Name, Status, StartType, DisplayName -AutoSize
+          Get-ChildItem 'C:\Program Files\PostgreSQL' -ErrorAction SilentlyContinue
+          Get-ChildItem env: | Where-Object Name -match '^(PG|POSTGRES|CHOCO|ImageOS|ImageVersion|RUNNER_OS|RUNNER_ARCH|PROCESSOR)' | Format-Table -AutoSize
+          Get-NetTCPConnection -LocalPort 5432 -ErrorAction SilentlyContinue
+          $env:PATH -split ';'
+          choco --version
+          choco search postgresql18 --exact --all-versions --limit-output
+          choco search postgresql17 --exact --limit-output
+          winget --version
+          bash --version
+          python --version
+
+      - name: Check out the docs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          tools: node,pnpm
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          node --version
+          pnpm --version
+          pnpm install --frozen-lockfile
