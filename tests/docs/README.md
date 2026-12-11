@@ -321,6 +321,17 @@ A variant takes one tab in each `<Tabs>` that it reaches, also in partials, and 
 outside the tabs. A variant that takes no tab of a `<Tabs>` it reaches fails, so a new tab cannot
 go untested without a word.
 
+When a variant needs other values for some placeholders, give the machine and those values. They
+replace the values of `test.vars` for that variant only:
+
+```yaml
+test:
+  vars: { USERNAME: postgres }
+  variants:
+    Linux > Ubuntu: ubuntu
+    macOS > Homebrew: { machine: macos-homebrew, vars: { USERNAME: $USER } }
+```
+
 On the cloud target there is no machine. A page with a machine and `cloud` in its products runs its
 `sql` fences on the Tiger Cloud service, each in a psql of its own, and skips its shell fences,
 with the reason. A page with variants runs on its machines only.

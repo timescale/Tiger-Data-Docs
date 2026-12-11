@@ -125,8 +125,55 @@ test("reports a bad machine and bad variants", () => {
     }),
   ).toEqual([
     'test.variants key "Linux >" has an empty tab label',
-    'test.variants."Docker" must be the name of a machine, or { skip: "the reason" }',
-    'test.variants."Arch" must be the name of a machine, or { skip: "the reason" }',
+    'test.variants."Docker" must be the name of a machine, { machine: name, vars: { NAME: value } }, or { skip: "the reason" }',
+    'test.variants."Arch" must be the name of a machine, { machine: name, vars: { NAME: value } }, or { skip: "the reason" }',
     "frontmatter `test.variants` is empty",
+  ]);
+});
+
+test("a variant can give other values for some placeholders", () => {
+  const { vars, variants, problems } = readTestBlock(
+    {
+      vars: { USERNAME: "postgres", PORT: "5432" },
+      variants: {
+        "Linux > Ubuntu": "ubuntu",
+        "macOS > Homebrew": { machine: "macos-homebrew", vars: { USERNAME: "$USER" } },
+        Docker: { machine: "docker" },
+      },
+    },
+    "p.mdx",
+  );
+  expect(problems).toEqual([]);
+  expect(vars).toEqual({ USERNAME: "postgres", PORT: "5432" });
+  expect(variants).toEqual([
+    { name: "Linux > Ubuntu", tabs: ["Linux", "Ubuntu"], machine: "ubuntu" },
+    {
+      name: "macOS > Homebrew",
+      tabs: ["macOS", "Homebrew"],
+      machine: "macos-homebrew",
+      vars: { USERNAME: "$USER" },
+    },
+    { name: "Docker", tabs: ["Docker"], machine: "docker" },
+  ]);
+});
+
+test("reports bad values in the vars of a variant", () => {
+  const messages = (block: unknown) =>
+    readTestBlock(block, "p.mdx").problems.map((p) => p.message);
+  expect(
+    messages({
+      variants: {
+        A: { machine: "ubuntu", vars: { lower: "x", COUNT: 5 } },
+        B: { machine: "ubuntu", vars: "USERNAME" },
+        C: { machine: "Ubuntu 24" },
+        D: { machine: "ubuntu", skip: "x" },
+      },
+    }),
+  ).toEqual([
+    'test.variants."A".vars name "lower" is not upper snake case',
+    'test.variants."A".vars.COUNT must be a string; put quotes around it',
+    'frontmatter `test.variants."B".vars` must be a map of names to strings',
+    'test.variants."C" must be the name of a machine, { machine: name, vars: { NAME: value } }, or { skip: "the reason" }',
+    'test.variants."D" must be the name of a machine, { machine: name, vars: { NAME: value } }, or { skip: "the reason" }',
   ]);
 });

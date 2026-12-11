@@ -153,20 +153,26 @@ const layoutSchema = z.object({
  *
  * A page with `bash`, `shell` or `sh` fences names the machine that they run on in `machine`. A
  * page with tabs gives one variant for each path through the tabs in `variants` instead: the key
- * joins the tab labels with " > ", and the value is a machine, or `{ skip: "the reason" }`.
+ * joins the tab labels with " > ", and the value is a machine, `{ machine, vars }` when the variant
+ * needs other values for some placeholders, or `{ skip: "the reason" }`.
  * `tests/docs/lib/machines.ts` defines the machines.
  */
 const machineName = z.string().regex(/^[a-z][a-z0-9-]*$/);
+const testVars = z.record(z.string().regex(/^[A-Z][A-Z0-9_]*$/), z.string());
 const testSchema = z.object({
   test: z
     .strictObject({
-      vars: z.record(z.string().regex(/^[A-Z][A-Z0-9_]*$/), z.string()).optional(),
+      vars: testVars.optional(),
       skipCloud: z.string().trim().min(1).optional(),
       machine: machineName.optional(),
       variants: z
         .record(
           z.string().regex(/^[^>]*[^>\s][^>]*(>[^>]*[^>\s][^>]*)*$/),
-          z.union([machineName, z.strictObject({ skip: z.string().trim().min(1) })]),
+          z.union([
+            machineName,
+            z.strictObject({ machine: machineName, vars: testVars.optional() }),
+            z.strictObject({ skip: z.string().trim().min(1) }),
+          ]),
         )
         .optional(),
     })

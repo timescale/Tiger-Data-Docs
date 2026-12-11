@@ -174,7 +174,7 @@ async function runVariant(page: TestPage, variant: Variant): Promise<void> {
   const spec = MACHINES[name];
   const { steps, problems } = extractMachineSteps(page.file, {
     root: ROOT,
-    vars: page.vars,
+    vars: { ...page.vars, ...variant.vars },
     tabs: variant.tabs.length ? variant.tabs : undefined,
   });
   problems.unshift(...page.problems);
