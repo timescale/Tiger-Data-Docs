@@ -1,6 +1,12 @@
 // The test runs on the "replicas" service of the run, after the HA and read scaling specs.
 //
-// What the test proves, and how:
+// What the tests prove, and how:
+// - The Tiger Console tab loads the sample data: the import of Console takes a small file with the
+//   name and the columns of each sample file, makes crypto_ticks a hypertable on `time`, and loads
+//   the rows, with no row that holds the header. crypto_ticks gets the names of the header as
+//   its column names. For the assets file, the test turns on `Skip CSV headers`, and the table
+//   gets the names `column_0` and `column_1`, as the page says. This test runs first, and drops
+//   the two tables at the end.
 // - The psql tab loads the sample data: the page's connection command, the two tables, direct
 //   compress and the two \COPY statements, in the terminal of a reader, then a quick look.
 // - Continuous aggregates: the page's view, refresh policy and query (the test runs them in psql:
@@ -12,10 +18,13 @@
 // Each procedure, or part of one, that no test runs is a named skip with its reason: in the
 // bindPage call, and at the end of this file.
 
-import type { Locator } from "@playwright/test";
+import { writeFileSync } from "node:fs";
+import { basename } from "node:path";
+import type { Locator, Page } from "@playwright/test";
 import {
   bindPage,
   clickAndWaitFor,
+  closeSqlEditor,
   escapeRegExp,
   expect,
   openProject,
@@ -31,7 +40,7 @@ import {
   removeHaReplica,
   type HaLabels,
 } from "./high-availability.ts";
-import { connection, databasePassword } from "./service.ts";
+import { connection, databasePassword, type TestService } from "./service.ts";
 import { ConsoleTerminal } from "./terminal.ts";
 
 const doc = bindPage(
@@ -49,6 +58,75 @@ const doc = bindPage(
     },
   },
 );
+
+// The Console tab of "Upload data into a hypertable".
+const ACTIONS = doc.label("Actions");
+const IMPORT_DATA = doc.label("Import data");
+const IMPORT_FILES = doc.label("Import Files");
+const FROM_COMPUTER = doc.label("Import from your computer");
+const UPLOAD_FILE = doc.label("Upload file from your computer");
+const DETECTED_FILE_TYPE = doc.label("Detected file type");
+const SKIP_HEADERS = doc.label("Skip CSV headers");
+const DELIMITER = doc.label("Set CSV delimiter");
+const NEXT_STEP = doc.label("Next step");
+const DESTINATION = doc.label("Select destination table");
+const NEW_TABLE = doc.label("Create a new table for your data");
+const TABLE = doc.label("Table");
+const COLUMN_MAPPING = doc.label("Column mapping");
+const HYPERTABLE_PARTITION = doc.label("Hypertable partition");
+const TIME = doc.label("time");
+const PROCESS_FILE = doc.label("Process file");
+const CRYPTO_ASSETS = doc.label("crypto_assets");
+// The names that `Column mapping` gives the two columns of the assets file.
+const ASSET_COLUMNS = [doc.label("column_0"), doc.label("column_1")];
+
+// "Upload a file using Tiger Console" has the same steps for a CSV file from a local machine. The
+// test of the Console tab runs them, so its labels must be on that page too.
+const LOCAL =
+  "Select your service in Console, then click Actions > Import data > Import from your computer > From a local machine";
+const FROM_S3 =
+  "Select your service in Console, then click Actions > Import data > Import from S3 > From S3";
+const importPage = bindPage("src/content/docs/migrate/import-console.mdx", {
+  covers: [`${LOCAL} > From CSV`],
+  skips: {
+    [`${LOCAL} > From Parquet`]: "the test imports CSV files only",
+    [`${LOCAL} > From a text file`]: "the test imports CSV files only",
+    [`${FROM_S3} > From CSV`]: "it needs an S3 bucket that Console can read",
+    [`${FROM_S3} > From Parquet`]:
+      "it needs an S3 bucket that Console can read",
+  },
+});
+for (const label of [
+  ACTIONS,
+  IMPORT_DATA,
+  FROM_COMPUTER,
+  DELIMITER,
+  SKIP_HEADERS,
+  NEXT_STEP,
+  DESTINATION,
+  NEW_TABLE,
+  TABLE,
+  COLUMN_MAPPING,
+  HYPERTABLE_PARTITION,
+  PROCESS_FILE,
+  ...ASSET_COLUMNS,
+  "Continue",
+])
+  importPage.label(label);
+
+// Small files with the names and the columns of the sample data, which the test writes.
+const TICK_FILE = "tutorial_sample_tick.csv";
+const TICK_ROWS = `time,symbol,price,day_volume
+2026-01-14 23:59:00+00,ADA/USD,0.414214,
+2026-01-14 23:58:00+00,BTC/USD,42000.5,1000
+2026-01-14 23:57:00+00,ETH/USD,2500.25,
+`;
+const ASSET_FILE = "tutorial_sample_assets.csv";
+const ASSET_ROWS = `symbol,name
+BTC/USD,Bitcoin USD
+ETH/USD,Ethereum USD
+ADA/USD,Cardano USD
+`;
 
 // The psql tab.
 const CONNECT = doc.fence(
@@ -160,6 +238,218 @@ const SAMPLE =
 
 // Each change is to the run's own service only (guard.ts).
 test.use({ allowedMutations: ["SetReplicaCount", "ToggleDataTieringInput"] });
+
+// Import one file with the steps of the Console tab: `Actions` > `Import data` > `Import from
+// your computer`, the file, `Skip CSV headers` on when the page says it is off for the file,
+// `Next step`, the table name, the partition column when there is one, and `Continue`. It returns
+// when `Process file` shows.
+//
+// Each import starts on the page of the service, by its URL, not from the services list. A reader
+// who repeats the process is on the service already. And just after the read scaling spec, the
+// services list did not show the name of the service for a minute. Many other specs select the
+// service in the list, and the next test of this spec does too.
+async function importFile(
+  page: Page,
+  service: TestService,
+  file: string,
+  table: string,
+  {
+    partition,
+    headerOff,
+    mapping,
+  }: { partition: boolean; headerOff: boolean; mapping?: string[] },
+): Promise<void> {
+  const region = (label: string) =>
+    page.getByRole("region", { name: new RegExp(escapeRegExp(label)) });
+  await openServiceOverview(page, service);
+  await openServiceTab(page, ACTIONS);
+  await page.getByRole("link", { name: IMPORT_DATA, exact: true }).click();
+  await expect(page.getByText(IMPORT_FILES, { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: FROM_COMPUTER, exact: true }).click();
+  // An open SQL editor covers the foot of the wizard, where `Column mapping` is. An earlier spec
+  // can leave it open, so close it here.
+  await closeSqlEditor(page);
+  // The page says to leave the settings of the file as they are.
+  const upload = region(UPLOAD_FILE);
+  await upload.locator('input[type="file"]').setInputFiles(file);
+  for (const setting of [DETECTED_FILE_TYPE, SKIP_HEADERS, DELIMITER])
+    await expect(upload.getByText(setting, { exact: true })).toBeVisible();
+  // The defaults that the page tells the reader to leave, for this file. These checks are soft:
+  // the run then says which default differs, and also goes on to show its effect on the rows.
+  const name = basename(file);
+  await expect
+    .soft(
+      upload.getByText("CSV", { exact: true }).first(),
+      `${name}: \`Detected file type\` is CSV`,
+    )
+    .toBeVisible();
+  const skipHeaders = upload.getByRole("checkbox");
+  if (headerOff) {
+    // The page says that `Skip CSV headers` is off for this file, and to turn it on. When it is on
+    // already, the page step is out of date. The switch draws over its checkbox, so the click
+    // goes to the label that holds both, as the click of a reader does.
+    await expect(
+      skipHeaders,
+      `${name}: \`Skip CSV headers\` is off, as the page says`,
+    ).not.toBeChecked();
+    await upload
+      .locator("label")
+      .filter({ has: page.getByRole("checkbox") })
+      .click();
+    await expect(
+      skipHeaders,
+      `${name}: \`Skip CSV headers\` is on`,
+    ).toBeChecked();
+  } else
+    await expect
+      .soft(skipHeaders, `${name}: \`Skip CSV headers\` is on`)
+      .toBeChecked();
+  // The field shows the comma as its value or as its placeholder.
+  const delimiter = upload.getByRole("textbox");
+  await expect
+    .configure({ soft: true })
+    .poll(
+      async () =>
+        (await delimiter.inputValue()) ||
+        (await delimiter.getAttribute("placeholder")),
+      { message: `${name}: \`Set CSV delimiter\` is a comma` },
+    )
+    .toBe(",");
+  await upload.getByRole("button", { name: NEXT_STEP, exact: true }).click();
+  const destination = region(DESTINATION);
+  await expect(
+    destination.getByRole("radio", { name: NEW_TABLE, exact: true }),
+  ).toBeChecked();
+  await expect(destination.getByText(TABLE, { exact: true })).toBeVisible();
+  // The field of `Table` holds the name of the file. Console names the field table_name.
+  await destination.getByRole("textbox", { name: "table_name" }).fill(table);
+  await expect(
+    destination.getByText(COLUMN_MAPPING, { exact: true }),
+  ).toBeVisible();
+  // The names under `Table column`, when the page gives them.
+  for (const column of mapping ?? [])
+    await expect(
+      destination.getByRole("cell", { name: column, exact: true }),
+    ).toBeVisible();
+  if (partition) {
+    // The header of the column is `Hypertable partition *`. The row of `time` has a switch. The
+    // switch draws over its checkbox, so the click goes to the label that holds both, as the
+    // click of a reader does.
+    await expect(
+      destination.getByRole("columnheader", {
+        name: new RegExp(`^${escapeRegExp(HYPERTABLE_PARTITION)}`),
+      }),
+    ).toBeVisible();
+    const time = destination
+      .getByRole("row")
+      .filter({ has: page.getByRole("cell", { name: TIME, exact: true }) });
+    const partitionOn = time.getByRole("checkbox");
+    await expect(partitionOn).not.toBeChecked();
+    // The locator in `has` is relative to each label, so it names the checkbox alone.
+    await time
+      .locator("label")
+      .filter({ has: page.getByRole("checkbox") })
+      .click();
+    await expect(partitionOn).toBeChecked();
+  }
+  await clickAndWaitFor(
+    page,
+    destination.getByRole("button", { name: CONTINUE, exact: true }),
+    "CreateFileImport",
+  );
+  await expect(region(PROCESS_FILE)).toBeVisible();
+}
+
+// The Console tab and the psql tab are alternatives that make the same tables. This test runs
+// first, and drops its tables at the end, also after a failure.
+test.describe("the Tiger Console tab of Upload data into a hypertable", () => {
+  // The import uploads the file, makes the schema of the table, and starts the import. Each
+  // mutation must name the run's own service (guard.ts).
+  test.use({
+    allowedMutations: [
+      "GeneratePresignedURL",
+      "CreateSchema",
+      "CreateFileImport",
+    ],
+  });
+
+  test("import the two sample files with the import of Console", async ({
+    page,
+    service,
+  }, testInfo) => {
+    test.setTimeout(900_000);
+    const { url, host } = await connection(service);
+    const terminal = await ConsoleTerminal.open(
+      { DOCS_TEST_SERVICE_URL: url },
+      [host],
+    );
+    const check = (sql: string) => terminal.rows("DOCS_TEST_SERVICE_URL", sql);
+    // `Process file` queues the import. Wait until the table has rows: the import loads a file in
+    // one go. Then the table must hold the rows of the file, no row that holds the names of the
+    // header, and the column names that the page gives. The error gives the three counts. The
+    // rows are the test's own, so these counts tell nothing else.
+    const loaded = async (table: string, csv: string, names: string[]) => {
+      const header = csv.split("\n")[0].split(",");
+      const rows = csv.trim().split("\n").length - 1;
+      const count = () => check(`SELECT 1 FROM ${table}`).catch(() => 0);
+      await expect
+        .poll(count, {
+          message: `the import loads the rows of ${table}`,
+          timeout: 600_000,
+          intervals: [10_000],
+        })
+        .toBeGreaterThan(0);
+      const loadedRows = await count();
+      const quoted = (list: string[]) =>
+        list.map((item) => `'${item}'`).join(", ");
+      const headerRows = await check(
+        `SELECT 1 FROM ${table} t WHERE ARRAY(SELECT value FROM json_each_text(row_to_json(t))) @> ARRAY[${quoted(header)}]`,
+      );
+      const columns = await check(
+        `SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = '${table}' AND column_name IN (${quoted(names)})`,
+      );
+      if (loadedRows !== rows || headerRows || columns !== names.length)
+        throw new Error(
+          `${table} holds ${loadedRows} rows, and the file has ${rows}. ${headerRows} of them hold the names of the header, and ${columns} of the ${names.length} column names of the page are column names of the table`,
+        );
+    };
+    try {
+      const ticks = testInfo.outputPath(TICK_FILE);
+      writeFileSync(ticks, TICK_ROWS);
+      const assets = testInfo.outputPath(ASSET_FILE);
+      writeFileSync(assets, ASSET_ROWS);
+
+      await importFile(page, service, ticks, CRYPTO_TICKS, {
+        partition: true,
+        headerOff: false,
+      });
+      // The tick file has a header that Console finds: its names are the column names.
+      await loaded(
+        CRYPTO_TICKS,
+        TICK_ROWS,
+        TICK_ROWS.split("\n")[0].split(","),
+      );
+      expect(
+        await check(
+          `SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_name = '${CRYPTO_TICKS}'`,
+        ),
+        "the import makes crypto_ticks a hypertable",
+      ).toBe(1);
+
+      await importFile(page, service, assets, CRYPTO_ASSETS, {
+        partition: false,
+        headerOff: true,
+        mapping: ASSET_COLUMNS,
+      });
+      await loaded(CRYPTO_ASSETS, ASSET_ROWS, ASSET_COLUMNS);
+    } finally {
+      await check(
+        `DROP TABLE IF EXISTS ${CRYPTO_TICKS}, ${CRYPTO_ASSETS}`,
+      ).catch(() => {});
+      await terminal.close();
+    }
+  });
+});
 
 test("load the sample data, aggregate it, tier it, and add an HA replica", async ({
   page,
@@ -366,4 +656,4 @@ test.afterEach(async ({ page, service }) => {
 });
 
 // The parts of covered procedures, and the instructions outside a procedure, that no test runs.
-test.skip("Upload data into a hypertable, the Tiger Console tab: the page says Upload Files, Upload your files, CSV, Upload .CSV, Table and Hypertable partition, but Console now offers Import from your computer, Upload file from your computer, Select destination table and Process file. The page must change first", () => {});
+test.skip("Upload a file using Tiger Console, From CSV, click Explorer to find the data: the test reads the rows with psql", () => {});

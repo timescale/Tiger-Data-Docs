@@ -320,6 +320,29 @@ export interface SqlEditor {
   run(sql: string, rows?: number, runLabel?: string): Promise<void>;
 }
 
+// The bar of the SQL editor at the foot of a service page. The accessible name of the bar starts
+// with its label. "Expand SQL editor" does not.
+const sqlEditorBar = (page: Page, label: string) =>
+  page.getByRole("button", {
+    name: new RegExp(`^${escapeRegExp(label)}\\b`),
+  });
+
+// Close the SQL editor at the foot of a service page when it is open. Console keeps the editor
+// open or closed for each user, so an earlier spec can leave it open, and the open editor covers
+// the foot of the page.
+export async function closeSqlEditor(
+  page: Page,
+  label = "SQL Editor",
+): Promise<void> {
+  const bar = sqlEditorBar(page, label);
+  await expect(bar).toBeVisible();
+  if ((await bar.getAttribute("aria-expanded")) === "true")
+    await page
+      .getByRole("button", { name: "Collapse SQL editor", exact: true })
+      .click();
+  await expect(bar).not.toHaveAttribute("aria-expanded", "true");
+}
+
 // Open the SQL editor at the foot of a service page with the control that the page names, and
 // check that it runs on the test service. The page must be a page of the test service.
 export async function openSqlEditor(
@@ -327,18 +350,9 @@ export async function openSqlEditor(
   label: string,
   service: TestService,
 ): Promise<SqlEditor> {
-  // The accessible name of the bar starts with its label. "Expand SQL editor" does not.
-  const bar = page.getByRole("button", {
-    name: new RegExp(`^${escapeRegExp(label)}\\b`),
-  });
-  await expect(bar).toBeVisible();
-  // Console keeps the editor open or closed for each user. Close it first, so that the label is
-  // what opens it.
-  if ((await bar.getAttribute("aria-expanded")) === "true")
-    await page
-      .getByRole("button", { name: "Collapse SQL editor", exact: true })
-      .click();
-  await expect(bar).not.toHaveAttribute("aria-expanded", "true");
+  const bar = sqlEditorBar(page, label);
+  // Close the editor first, so that the label is what opens it.
+  await closeSqlEditor(page, label);
   await page.getByText(label, { exact: true }).click();
   await expect(bar).toHaveAttribute("aria-expanded", "true");
 

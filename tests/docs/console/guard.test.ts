@@ -197,6 +197,44 @@ test("lets through a mutation that the spec names, only for the run's own servic
   ).toBe("mutation DeleteService");
 });
 
+test("lets the import of a file through only when its data names the run's own service", () => {
+  // The import of Console sends these mutations, each with one variable, data. The probe recorded
+  // the names and the top-level keys only: the rule needs the run's service at any depth in data.
+  for (const name of [
+    "GeneratePresignedURL",
+    "CreateSchema",
+    "CreateFileImport",
+  ]) {
+    const send = (data: object) =>
+      refusal(
+        "POST",
+        `${API}/query`,
+        mutation(name, { data }),
+        allow(["GeneratePresignedURL", "CreateSchema", "CreateFileImport"]),
+      );
+    expect(
+      send({ projectId: "proj000001", serviceId: "ours000001" }),
+    ).toBeUndefined();
+    const other = `mutation ${name} for a service that is not the run's own`;
+    expect(send({ projectId: "proj000001", serviceId: "other00001" })).toBe(
+      other,
+    );
+    expect(send({ projectId: "proj000001" })).toBe(other);
+    expect(
+      send({ serviceId: "ours000001", target: { serviceId: "other00001" } }),
+    ).toBe(other);
+  }
+  // Without the allowance of the spec, the mutation does not pass.
+  expect(
+    refusal(
+      "POST",
+      `${API}/query`,
+      mutation("CreateFileImport", { data: { serviceId: "ours000001" } }),
+      allow([]),
+    ),
+  ).toBe("mutation CreateFileImport");
+});
+
 test("lets through a mutation that creates a service only with a test name", () => {
   const allowance = allow(["CreateServiceFork"]);
   const fork = (name: string) =>
@@ -532,6 +570,22 @@ test("checks the calls that the teardowns send themselves as any other call", ()
       description: "",
     }),
   ).toBeUndefined();
+  // The second list of the allow list spec: a create with a test name and the documentation range
+  // only.
+  const create = {
+    projectId: P,
+    cidrBlocks: [DOC_RANGE],
+    description: "docs-ci-0000abcd",
+  };
+  expect(send("ConfigureIPAllowList", create)).toBeUndefined();
+  for (const other of [
+    { description: "office" },
+    { cidrBlocks: ["0.0.0.0/0"] },
+    { cidrBlocks: [DOC_RANGE, "10.0.0.0/8"] },
+  ])
+    expect(send("ConfigureIPAllowList", { ...create, ...other })).toBe(
+      "mutation ConfigureIPAllowList that creates a list without a docs-ci- name or with other ranges than the documentation range",
+    );
   // A list of an earlier run, with the same calls.
   expect(
     send("UnbindIPAllowList", {
