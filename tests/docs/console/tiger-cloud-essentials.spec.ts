@@ -16,6 +16,7 @@
 // bindPage call, and at the end of this file.
 
 import { writeFileSync } from "node:fs";
+import { basename } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import {
   bindPage,
@@ -261,6 +262,29 @@ async function importFile(
   await upload.locator('input[type="file"]').setInputFiles(file);
   for (const setting of [DETECTED_FILE_TYPE, SKIP_HEADERS, DELIMITER])
     await expect(upload.getByText(setting, { exact: true })).toBeVisible();
+  // The defaults that the page tells the reader to leave, for this file. Each check is soft: the
+  // run then says which default differs, and also goes on to show its effect on the rows.
+  const name = basename(file);
+  await expect
+    .soft(
+      upload.getByText("CSV", { exact: true }).first(),
+      `${name}: \`Detected file type\` is CSV`,
+    )
+    .toBeVisible();
+  await expect
+    .soft(upload.getByRole("checkbox"), `${name}: \`Skip CSV headers\` is on`)
+    .toBeChecked();
+  // The field shows the comma as its value or as its placeholder.
+  const delimiter = upload.getByRole("textbox");
+  await expect
+    .configure({ soft: true })
+    .poll(
+      async () =>
+        (await delimiter.inputValue()) ||
+        (await delimiter.getAttribute("placeholder")),
+      { message: `${name}: \`Set CSV delimiter\` is a comma` },
+    )
+    .toBe(",");
   await upload.getByRole("button", { name: NEXT_STEP, exact: true }).click();
   const destination = region(DESTINATION);
   await expect(
@@ -325,15 +349,34 @@ test.describe("the Tiger Console tab of Upload data into a hypertable", () => {
       [host],
     );
     const check = (sql: string) => terminal.rows("DOCS_TEST_SERVICE_URL", sql);
-    // `Process file` queues the import. Wait until the rows are in the table.
-    const loaded = (table: string, rows: number) =>
-      expect
-        .poll(() => check(`SELECT 1 FROM ${table}`).catch(() => 0), {
-          message: `the import loads the ${rows} rows of ${table}`,
+    // `Process file` queues the import. Wait until the table has rows, then compare the count
+    // with the rows of the file. The import loads a file in one go. When the count differs, say
+    // how many rows hold the names of the header, and how many of those names are column names.
+    // The rows are the test's own, so these counts tell nothing else.
+    const loaded = async (table: string, csv: string) => {
+      const header = csv.split("\n")[0].split(",");
+      const rows = csv.trim().split("\n").length - 1;
+      const count = () => check(`SELECT 1 FROM ${table}`).catch(() => 0);
+      await expect
+        .poll(count, {
+          message: `the import loads the rows of ${table}`,
           timeout: 600_000,
           intervals: [10_000],
         })
-        .toBe(rows);
+        .toBeGreaterThan(0);
+      const loadedRows = await count();
+      if (loadedRows === rows) return;
+      const names = header.map((column) => `'${column}'`).join(", ");
+      const headerRows = await check(
+        `SELECT 1 FROM ${table} t WHERE ARRAY(SELECT value FROM json_each_text(row_to_json(t))) @> ARRAY[${names}]`,
+      );
+      const columns = await check(
+        `SELECT 1 FROM information_schema.columns WHERE table_name = '${table}' AND column_name IN (${names})`,
+      );
+      throw new Error(
+        `${table} holds ${loadedRows} rows, not the ${rows} rows of the file. ${headerRows} of them hold the names of the header, and ${columns} of the ${header.length} names of the header are column names`,
+      );
+    };
     try {
       const ticks = testInfo.outputPath(TICK_FILE);
       writeFileSync(ticks, TICK_ROWS);
@@ -341,7 +384,7 @@ test.describe("the Tiger Console tab of Upload data into a hypertable", () => {
       writeFileSync(assets, ASSET_ROWS);
 
       await importFile(page, service, ticks, CRYPTO_TICKS, true);
-      await loaded(CRYPTO_TICKS, 3);
+      await loaded(CRYPTO_TICKS, TICK_ROWS);
       expect(
         await check(
           `SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_name = '${CRYPTO_TICKS}'`,
@@ -350,7 +393,7 @@ test.describe("the Tiger Console tab of Upload data into a hypertable", () => {
       ).toBe(1);
 
       await importFile(page, service, assets, CRYPTO_ASSETS, false);
-      await loaded(CRYPTO_ASSETS, 3);
+      await loaded(CRYPTO_ASSETS, ASSET_ROWS);
     } finally {
       await check(
         `DROP TABLE IF EXISTS ${CRYPTO_TICKS}, ${CRYPTO_ASSETS}`,
