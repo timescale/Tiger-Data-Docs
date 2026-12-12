@@ -6,11 +6,12 @@ name: Doc tests (nightly)
 # new Tiger Cloud service, the product that most readers use. It also runs the
 # pages with shell fences on the slow machines: the install guides on Ubuntu,
 # Debian, Red Hat, Rocky Linux, Fedora and Arch Linux containers, the source
-# build in a Debian container, the Docker pages on the Docker of the runner,
-# and the Kubernetes pages on a kind cluster. A scheduled run that fails opens
-# a tracking issue, or updates the open one in place. A scheduled run that
-# passes closes the open issue. A manual run does not change issues. This
-# workflow is not part of the required gate in ci.yml.
+# build in a Debian container, the macOS install guides on GitHub-hosted macOS
+# runners, the Docker pages on the Docker of the runner, and the Kubernetes
+# pages on a kind cluster. A scheduled run that fails opens a tracking issue,
+# or updates the open one in place. A scheduled run that passes closes the
+# open issue. A manual run does not change issues. This workflow is not part
+# of the required gate in ci.yml.
 
 on:
   schedule:
@@ -73,7 +74,9 @@ jobs:
   # requests (tests/docs/lib/machines.ts), one job for each machine. Each job
   # runs every test on its machine. The RPM packages of TimescaleDB, the Fedora
   # packages of PostgreSQL and the image of Arch Linux exist for x86_64 only, so
-  # those machines run on an x64 runner. The others run on an arm64 runner.
+  # those machines run on an x64 runner. The macOS machines are the runner
+  # itself, so they run on a GitHub-hosted macOS runner, which GitHub throws
+  # away after the job. The others run on an arm64 runner.
   machines:
     name: Doc tests (${{ matrix.machine }} machine)
     if: ${{ inputs.target != 'cloud' }}
@@ -92,8 +95,12 @@ jobs:
           - { machine: arch, runner: runs-on/fleet=linux-2cpu-x64-ondemand/env=ue1 }
           - { machine: docker, runner: runs-on/fleet=linux-2cpu/env=ue1 }
           - { machine: kind, runner: runs-on/fleet=linux-2cpu/env=ue1 }
+          - { machine: macos-homebrew, runner: macos-15 }
+          - { machine: macos-macports, runner: macos-15 }
     steps:
+      # The macOS runners are GitHub-hosted, not RunsOn runners.
       - uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2.7.1
+        if: ${{ !startsWith(matrix.runner, 'macos-') }}
 
       - name: Check out the docs
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
