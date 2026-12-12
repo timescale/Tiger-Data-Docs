@@ -268,6 +268,8 @@ command to run, such as output, needs `notest` with a reason, as a `sql` fence d
 | `arch`        | Arch Linux with systemd, `sudo` and the user `reader`, as amd64            | no              |
 | `docker`      | This computer, with its Docker, in a new empty folder                      | no              |
 | `kind`        | This computer, with a new local Kubernetes cluster in `KUBECONFIG`         | no              |
+| `macos-homebrew` | This Mac itself, with Homebrew, in a new empty folder: a host machine   | no, and not with `all` |
+| `macos-macports` | This Mac itself, with MacPorts, in a new empty folder: a host machine   | no, and not with `all` |
 
 `lib/machines.ts` defines the machines, and `machines/` holds the Dockerfiles. The machines that
 do not run by default are slower, or use the Docker of this computer. Name them in
@@ -276,6 +278,13 @@ do not run by default are slower, or use the Docker of this computer. Name them 
 ```bash
 DOCS_TEST_MACHINES=ubuntu,debian pnpm test:docs --project shell
 ```
+
+**Do not run a host machine on your own computer.** A host machine has no container: the page
+installs packages on this computer, changes its shell configuration and starts services on it,
+and the test does not undo any of it. So `all` does not include the host machines, and a host
+machine runs only when `DOCS_TEST_MACHINES` gives its name. The nightly workflow runs each one on
+a new runner, which is thrown away after the job: a GitHub-hosted macOS runner. A host machine
+skips its tests on another operating system.
 
 The `timescaledb` machine runs the server beside the main process of the container, so a page
 can stop, start and restart it with `pg_ctl`. An install machine has the operating system, an
@@ -289,6 +298,12 @@ does not boot under Rosetta, because its systemd exits at start there.
 The `docker` machine uses the Docker of this computer, so its pages take a lock and run one at a
 time. A page there must stop when the container name that it uses is taken, and remove only the
 containers that it created. The `kind` machine needs `kind` and `kubectl`, which `mise.toml` pins.
+
+The host machines take the same lock. Their shell is bash, as on the other machines, and it gets
+the environment of the test, so it finds the tools that are in the `PATH` of the test. The macOS
+runner of GitHub has Homebrew. It does not have MacPorts, so the nightly job of the
+`macos-macports` machine runs the MacPorts installer first, as the guide tells the reader to do.
+The tests on one host machine share the computer: a test sees what the tests before it installed.
 
 ### The terminal of the reader
 
