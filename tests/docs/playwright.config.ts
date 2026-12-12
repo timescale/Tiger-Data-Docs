@@ -36,7 +36,8 @@ export default defineConfig({
   // time, and the teardown can take 5 minutes. 45 minutes leave room for slow
   // pages. A run that hits the limit skips the teardown, so its service stays
   // until the cleanup job of a later run deletes it.
-  globalTimeout: (cloud ? 45 : 15) * 60_000,
+  // A run on the slow machines can set a longer limit in DOCS_TEST_GLOBAL_MINUTES.
+  globalTimeout: Number(process.env.DOCS_TEST_GLOBAL_MINUTES || (cloud ? 45 : 15)) * 60_000,
   reporter,
   projects: [
     // Tests of the harness. They need no database.
@@ -55,5 +56,9 @@ export default defineConfig({
     },
     // Tests of the reset that runs before each page on Tiger Cloud.
     { name: "reset", testMatch: "reset.spec.ts", dependencies: ["database"] },
+    // The pages with shell fences. Each test starts a machine of its own (lib/machines.ts), so
+    // this project needs no database. On Tiger Cloud, the pages for cloud run their sql fences on
+    // the service, so the project needs the setup there.
+    { name: "shell", testMatch: "shell.spec.ts", dependencies: cloud ? ["database"] : [] },
   ],
 });
