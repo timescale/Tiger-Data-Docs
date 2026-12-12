@@ -156,15 +156,25 @@ SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_name = 'readi
 </TestOnly>
 ````
 
-| Fence meta                  | The step passes when                                   |
-| --------------------------- | ------------------------------------------------------ |
-| none                        | psql runs the fence without an error                   |
-| `expect=rows`               | the last statement returns one row or more             |
-| `expect=no-rows`            | the last statement returns no rows                     |
-| `expect=error error="text"` | the fence fails, and its first error message contains `text` |
+| Fence meta                        | The step passes when                                                    |
+| --------------------------------- | ----------------------------------------------------------------------- |
+| none                              | psql runs the fence without an error                                    |
+| `expect=rows`                     | the last statement returns one row or more                              |
+| `expect=no-rows`                  | the last statement returns no rows                                      |
+| `expect=error error="text"`       | the fence fails, and its first error message contains `text`           |
+| `expect=warning warning="text"`   | psql runs the fence without an error, and a WARNING message contains `text` |
+| `expect=notice notice="text"`     | psql runs the fence without an error, and a NOTICE message contains `text`  |
 
-The error message is the text after `ERROR:` in the output of psql. The `DETAIL`, `HINT` and
-`CONTEXT` lines, the notices, and the `LINE` echo of the statement are not part of it.
+A message is the text after `ERROR:`, `WARNING:` or `NOTICE:` in the output of psql. The `DETAIL`,
+`HINT` and `CONTEXT` lines, the messages of the other severities, and the `LINE` echo of the
+statement are not part of it. Use `expect=warning` where the page says that a statement warns, so
+the check does not go in a fixture of its own:
+
+````mdx
+```sql expect=warning warning="smaller than one second"
+SELECT set_chunk_time_interval('readings', 999999);
+```
+````
 
 `expect` can also go on a visible fence, for example on an example that the page says fails. An
 unknown `expect` value or an unknown meta key fails the test before any SQL runs. The meta that

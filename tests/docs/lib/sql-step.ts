@@ -4,7 +4,7 @@
 // (runSqlStep).
 
 import type { Result } from "./db.ts";
-import { errorMessages } from "./psql-error.ts";
+import { errorMessages, messages } from "./psql-error.ts";
 import type { FenceResult } from "./psql-session.ts";
 import type { StepKind } from "./extract.ts";
 
@@ -14,7 +14,7 @@ function output(text: string): string {
 
 // Throw when the result of a fence does not match its `expect`.
 export function checkFence(
-  step: { kind: StepKind; error?: string },
+  step: { kind: StepKind; error?: string; warning?: string; notice?: string },
   result: FenceResult,
 ): void {
   const errors = errorMessages(result.stderr);
@@ -46,6 +46,15 @@ export function checkFence(
   if (result.code !== 0)
     throw new Error(`psql exited with code ${result.code}${output(result.stderr)}`);
   if (failed) throw new Error(`psql reported an error${output(result.stderr)}`);
+  if (step.kind === "warning" || step.kind === "notice") {
+    // Read only the primary messages of that severity, as for an error.
+    const severity = step.kind === "warning" ? "WARNING" : "NOTICE";
+    const text = step.kind === "warning" ? step.warning! : step.notice!;
+    if (!messages(result.stderr, severity).some((message) => message.includes(text)))
+      throw new Error(
+        `the statement succeeded, but psql printed no ${severity} that contains "${text}"${output(result.stderr)}`,
+      );
+  }
 }
 
 type Psql = (args: string[], input?: string) => Promise<Result>;
@@ -54,7 +63,7 @@ type Psql = (args: string[], input?: string) => Promise<Result>;
 // query needs no final semicolon, and ROW_COUNT is the number of rows that it returned.
 export async function runSqlStep(
   psql: Psql,
-  step: { kind: StepKind; text: string; error?: string },
+  step: { kind: StepKind; text: string; error?: string; warning?: string; notice?: string },
 ): Promise<void> {
   if (step.kind === "rows" || step.kind === "no-rows") {
     const result = await psql([

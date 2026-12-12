@@ -14,8 +14,9 @@ import {
 } from "./session.ts";
 import type { Answer } from "./steps.ts";
 
-// A psql that shows the default prompts. It prints an error for a line with "nope", waits for a
-// semicolon at the end of a statement, and asks for a password twice on \password.
+// A psql that shows the default prompts. It prints an error for a line with "nope", a warning for
+// a line with "warn", waits for a semicolon at the end of a statement, and asks for a password
+// twice on \password.
 const FAKE_PSQL = `#!/bin/bash
 prompt='postgres=# '
 while true; do
@@ -30,6 +31,7 @@ while true; do
       [ "$a" = "$b" ] || echo 'Passwords didn'"'"'t match.' ;;
     *nope*) echo 'ERROR:  relation "nope" does not exist'; prompt='postgres=# ' ;;
     *detail*) echo 'ERROR:  bad value'; echo 'DETAIL:  the text of the detail'; prompt='postgres=# ' ;;
+    *warn*) echo 'WARNING:  unexpected interval: smaller than one second'; echo 'HINT:  The interval is specified in microseconds.'; echo ' ?column? '; prompt='postgres=# ' ;;
     *';') echo ' ?column? '; prompt='postgres=# ' ;;
     *) prompt='postgres-# ' ;;
   esac
@@ -133,6 +135,15 @@ test("sends sql fences to the psql that a fence opened, and quits it before a co
       "psql waits for the end of the statement",
     );
     await session.sql(";");
+    // A warning that the fence expects: the text must be in its message, not in its HINT.
+    const warning = (text: string) => ({ severity: "WARNING" as const, text });
+    await session.sql("SELECT warn;", undefined, warning("smaller than one second"));
+    await expect(session.sql("SELECT warn;", undefined, warning("microseconds"))).rejects.toThrow(
+      'the statement succeeded, but psql printed no WARNING that contains "microseconds"',
+    );
+    await expect(
+      session.sql("SELECT warn;", undefined, { severity: "NOTICE", text: "smaller" }),
+    ).rejects.toThrow("psql printed no NOTICE");
     // A fence that starts with a backslash is a psql command.
     await session.shell("\\password postgres", [
       { prompt: "Enter new password", send: "pw\r", shown: "<PASSWORD>" },

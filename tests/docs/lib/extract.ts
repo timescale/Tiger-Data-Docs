@@ -13,7 +13,7 @@ import remarkParse from "remark-parse";
 import { unified } from "unified";
 import { relPath, resolveImport, type Problem } from "./resolve.ts";
 
-export type StepKind = "run" | "rows" | "no-rows" | "error" | "skip";
+export type StepKind = "run" | "rows" | "no-rows" | "error" | "warning" | "notice" | "skip";
 
 export interface Step {
   file: string; // relative to the repository root
@@ -22,6 +22,8 @@ export interface Step {
   sql: string; // with the placeholders replaced
   hidden: boolean; // true for a fence inside <TestOnly>
   error?: string; // for kind "error": text that the error message must contain
+  warning?: string; // for kind "warning": text that a WARNING message must contain
+  notice?: string; // for kind "notice": text that a NOTICE message must contain
   reason?: string; // for kind "skip"
   skipCloud?: string; // why the cloud target does not run this fence
 }
@@ -59,7 +61,7 @@ export const RENDER_KEYS = new Set([
   "hangingindent",
 ]);
 
-const EXPECT_VALUES = new Set(["rows", "no-rows", "error"]);
+const EXPECT_VALUES = new Set(["rows", "no-rows", "error", "warning", "notice"]);
 
 // A word in angle brackets. The test replaces the upper snake case ones and reports the others.
 export const PLACEHOLDER = /<([A-Za-z][A-Za-z0-9_-]*)>/g;
@@ -96,6 +98,8 @@ export function mdxImports(
 export type Meta = {
   kind: StepKind;
   error?: string;
+  warning?: string;
+  notice?: string;
   reason?: string;
   skipCloud?: string;
 };
@@ -107,7 +111,13 @@ export function readMeta(
 ): Meta | null {
   let notest: string | undefined;
   let expect: string | undefined;
-  let error: string | undefined;
+  // The text that the message of `expect=error`, `expect=warning` or `expect=notice` contains,
+  // under the key of the same name.
+  const texts: Record<"error" | "warning" | "notice", string | undefined> = {
+    error: undefined,
+    warning: undefined,
+    notice: undefined,
+  };
   let skipCloud: string | undefined;
   let ok = true;
   const fail = (message: string) => {
@@ -123,11 +133,11 @@ export function readMeta(
     const value = option.kind === "string" ? String(option.value) : "";
     if (key === "notest") notest = value;
     else if (key === "expect") expect = value;
-    else if (key === "error") error = value;
+    else if (key === "error" || key === "warning" || key === "notice") texts[key] = value;
     else if (key === "skipcloud") skipCloud = value;
     else
       fail(
-        `unknown fence meta "${option.key}"; the test knows notest, expect, error and skipCloud`,
+        `unknown fence meta "${option.key}"; the test knows notest, expect, error, warning, notice and skipCloud`,
       );
   }
   if (notest !== undefined) {
@@ -135,8 +145,8 @@ export function readMeta(
       fail(
         'notest needs a reason: notest="why the test does not run this fence"',
       );
-    if (expect !== undefined || error !== undefined)
-      fail("notest excludes the fence; remove expect and error");
+    if (expect !== undefined || Object.values(texts).some((t) => t !== undefined))
+      fail("notest excludes the fence; remove expect and its text: error, warning or notice");
     if (skipCloud !== undefined)
       fail("notest excludes the fence on every target; remove skipCloud");
     return ok ? { kind: "skip", reason: notest } : null;
@@ -146,16 +156,16 @@ export function readMeta(
       'skipCloud needs the reason, with the error: skipCloud="why Tiger Cloud cannot run this fence"',
     );
   if (expect !== undefined && !EXPECT_VALUES.has(expect)) {
-    fail(`unknown expect value "${expect}"; use rows, no-rows or error`);
+    fail(`unknown expect value "${expect}"; use rows, no-rows, error, warning or notice`);
   }
-  if (expect === "error" && !error)
-    fail('expect=error needs error="text that the error message contains"');
-  if (expect !== "error" && error !== undefined)
-    fail("error needs expect=error");
+  for (const [key, text] of Object.entries(texts)) {
+    if (expect === key && !text)
+      fail(`expect=${key} needs ${key}="text that the ${key} message contains"`);
+    if (expect !== key && text !== undefined) fail(`${key} needs expect=${key}`);
+  }
   if (!ok) return null;
-  return expect === "error"
-    ? { kind: "error", error, skipCloud }
-    : { kind: (expect as StepKind) ?? "run", skipCloud };
+  // The checks above leave at most the text of the expect value.
+  return { kind: (expect as StepKind) ?? "run", skipCloud, ...texts };
 }
 
 // Replace the placeholders in a fence. Report a placeholder with no value, and a word in angle
@@ -235,6 +245,8 @@ export function extractSteps(
         sql,
         hidden,
         error: meta.error,
+        warning: meta.warning,
+        notice: meta.notice,
         skipCloud: meta.skipCloud,
       });
     };

@@ -46,3 +46,25 @@ psql:p.mdx:5: ERROR:  current transaction is aborted, commands ignored until end
     'the statement succeeded, but an error with "t_pkey" was expected',
   );
 });
+
+test("an expected warning or notice matches the primary message of that severity", () => {
+  const stderr = `psql:p.mdx:7: WARNING:  unexpected interval: smaller than one second
+HINT:  The interval is specified in microseconds.
+psql:p.mdx:8: NOTICE:  Processing chunk: _timescaledb_internal._hyper_1_1_chunk
+`;
+  const warning = (text: string) => ({ kind: "warning" as const, warning: text });
+  const notice = (text: string) => ({ kind: "notice" as const, notice: text });
+  expect(() => checkFence(warning("smaller than one second"), { ...ok, stderr })).not.toThrow();
+  expect(() => checkFence(notice("Processing chunk"), { ...ok, stderr })).not.toThrow();
+  // The HINT line is not a message, and a NOTICE is not a WARNING.
+  expect(() => checkFence(warning("microseconds"), { ...ok, stderr })).toThrow(
+    'the statement succeeded, but psql printed no WARNING that contains "microseconds"',
+  );
+  expect(() => checkFence(warning("Processing chunk"), { ...ok, stderr })).toThrow(
+    "psql printed no WARNING",
+  );
+  // The statement must succeed.
+  expect(() =>
+    checkFence(warning("smaller"), { ...ok, code: 3, stderr: `${stderr}ERROR:  boom\n` }),
+  ).toThrow("psql exited with code 3");
+});

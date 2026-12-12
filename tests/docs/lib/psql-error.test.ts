@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { errorMessage, errorMessages } from "./psql-error.ts";
+import { errorMessage, errorMessages, messages } from "./psql-error.ts";
 
 // Each stderr below is the output of psql 17 with `-f -` and ON_ERROR_STOP=1.
 
@@ -54,4 +54,19 @@ psql:src/content/docs/page.mdx:13: ERROR:  current transaction is aborted, comma
     "current transaction is aborted, commands ignored until end of transaction block",
   ]);
   expect(errorMessages("psql:<stdin>:1: NOTICE:  a notice\n")).toEqual([]);
+});
+
+test("messages reads the primary message of each line with that severity", () => {
+  const stderr = `psql:<stdin>:1: NOTICE:  using column "ts" as partitioning column
+HINT:  Use "timescaledb.partition_column" to specify a different column.
+psql:<stdin>:2: WARNING:  unexpected interval: smaller than one second
+HINT:  The interval is specified in microseconds.
+WARNING:  a second warning
+`;
+  expect(messages(stderr, "WARNING")).toEqual([
+    "unexpected interval: smaller than one second",
+    "a second warning",
+  ]);
+  expect(messages(stderr, "NOTICE")).toEqual(['using column "ts" as partitioning column']);
+  expect(messages(stderr, "ERROR")).toEqual([]);
 });

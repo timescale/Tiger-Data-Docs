@@ -60,8 +60,14 @@ async function runStep(machine: Machine, session: Session, step: MachineStep): P
     );
     return;
   }
-  if (!step.hidden && session.inPsql && (step.kind === "run" || step.kind === "error")) {
-    await session.sql(step.text, step.kind === "error" ? step.error : undefined);
+  if (!step.hidden && session.inPsql && step.kind !== "rows" && step.kind !== "no-rows") {
+    const message =
+      step.kind === "warning"
+        ? { severity: "WARNING" as const, text: step.warning! }
+        : step.kind === "notice"
+          ? { severity: "NOTICE" as const, text: step.notice! }
+          : undefined;
+    await session.sql(step.text, step.kind === "error" ? step.error : undefined, message);
     return;
   }
   if (!machine.psql)
