@@ -1,5 +1,11 @@
 import { expect, test } from "@playwright/test";
-import { cloudClient, readCredentials, type Service } from "./cloud.ts";
+import {
+  cloudClient,
+  readCredentials,
+  type Service,
+  servicesOfRun,
+  staleServices,
+} from "./cloud.ts";
 
 const credentials = {
   publicKey: "test-public",
@@ -347,18 +353,21 @@ test("deleteStale tries each stale service and reports each one that it could no
     },
   ]);
   expect(JSON.stringify(result)).not.toContain("team-db");
-  expect(calls).toEqual([
-    "GET /",
-    "GET /s1",
-    "GET /s1/replicaSets",
-    "GET /s1",
-    "DELETE /s1",
-    "GET /s2",
-    "GET /s3",
-    "GET /s3/replicaSets",
-    "GET /s3",
-    "DELETE /s3",
-  ]);
+  // The services go at the same time, so the order of the requests can change.
+  expect([...calls].sort()).toEqual(
+    [
+      "GET /",
+      "GET /s1",
+      "GET /s1/replicaSets",
+      "GET /s1",
+      "DELETE /s1",
+      "GET /s2",
+      "GET /s3",
+      "GET /s3/replicaSets",
+      "GET /s3",
+      "DELETE /s3",
+    ].sort(),
+  );
 });
 
 test("readCredentials names each missing variable", () => {
@@ -405,3 +414,52 @@ test("deleteReplicaSets refuses a service whose name does not start with docs-ci
   ).rejects.toThrow("refused to delete service svc1");
   expect(calls).toEqual(["GET /svc1"]);
 });
+
+test("staleServices takes the old test services that are not being deleted", () => {
+  const now = Date.parse("2026-01-01T12:00:00Z");
+  const services = [
+    service({ service_id: "old", created: "2026-01-01T06:00:00Z" }),
+    service({ service_id: "new", created: "2026-01-01T11:00:00Z" }),
+    service({ service_id: "gone", created: "2026-01-01T06:00:00Z", status: "DELETING" }),
+    service({ service_id: "other", name: "team-db", created: "2025-01-01T00:00:00Z" }),
+  ];
+  expect(staleServices(services, 3 * 3600_000, now).map((s) => s.service_id)).toEqual(["old"]);
+});
+
+test("servicesOfRun takes the services with the tag of the run only", () => {
+  const services = [
+    service({ service_id: "main", name: "docs-ci-a1b2c3d4-0f1e" }),
+    service({ service_id: "fork", name: "docs-ci-a1b2c3d4-9a8b" }),
+    service({ service_id: "going", name: "docs-ci-a1b2c3d4-7777", status: "DELETING" }),
+    service({ service_id: "other-run", name: "docs-ci-ffffffff-0f1e" }),
+    service({ service_id: "old-style", name: "docs-ci-a1b2c3d4" }),
+    service({ service_id: "team", name: "a1b2c3d4-db" }),
+  ];
+  expect(servicesOfRun(services, "a1b2c3d4").map((s) => s.service_id)).toEqual(["main", "fork"]);
+  // An empty tag would take the services of each run.
+  expect(() => servicesOfRun(services, "")).toThrow('"" is not the tag of a run');
+  expect(() => servicesOfRun(services, "a1-b2")).toThrow('"a1-b2" is not the tag of a run');
+});
+
+test("deleteServices goes on after a service that fails, and reports each failure", async () => {
+  const { calls, fetchImpl } = stubFetch({
+    // The first service is gone from the API: its check fails.
+    "GET /bad": { status: 404, body: { code: "NOT_FOUND", message: "no service" } },
+    "GET /good": { status: 200, body: service({ service_id: "good", name: "docs-ci-good" }) },
+    "GET /good/replicaSets": { status: 200, body: [] },
+    "DELETE /good": { status: 202 },
+  });
+  const result = await cloudClient(credentials, fetchImpl, retry).deleteServices([
+    service({ service_id: "bad", name: "docs-ci-bad" }),
+    service({ service_id: "good", name: "docs-ci-good" }),
+  ]);
+  expect(result.deleted).toEqual(["docs-ci-good"]);
+  expect(result.failed).toEqual([
+    {
+      name: "docs-ci-bad",
+      error: "Error: GET services/bad failed with HTTP 404: NOT_FOUND: no service",
+    },
+  ]);
+  expect(calls).toContain("DELETE /good");
+});
+

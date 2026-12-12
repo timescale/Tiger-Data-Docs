@@ -7,6 +7,7 @@ import {
   expectPath,
   openProject,
   openServiceOverview,
+  openServiceTab,
   selectService,
   test,
 } from "./console.ts";
@@ -29,7 +30,7 @@ test("turn passwordless database access off, then on again", async ({
 }) => {
   await openProject(page);
   await selectService(page, service);
-  await page.getByRole("tab", { name: OPERATIONS, exact: true }).click();
+  await openServiceTab(page, OPERATIONS);
   await page.getByRole("link", { name: SECURITY, exact: true }).click();
   await page
     .getByRole("tab", { name: PASSWORDLESS_ACCESS, exact: true })
@@ -68,7 +69,7 @@ test("turn passwordless database access off, then on again", async ({
 test.afterEach(async ({ page, service }) => {
   if (test.info().status === test.info().expectedStatus) return;
   await openServiceOverview(page, service);
-  await page.getByRole("tab", { name: OPERATIONS, exact: true }).click();
+  await openServiceTab(page, OPERATIONS);
   await page.getByRole("link", { name: SECURITY, exact: true }).click();
   await page
     .getByRole("tab", { name: PASSWORDLESS_ACCESS, exact: true })

@@ -8,17 +8,19 @@ import { isTestService, PREFIX } from "../lib/cloud.ts";
 // The value is the list of variable names that the mutation may have.
 const LAYOUT_MUTATIONS: Record<string, string> = { UpdateUser: "uiState" };
 
-// The SQL editor runs a statement on the service that it names (see openSqlEditor in console.ts).
-const SQL_EDITOR_CALLS = new Set([
+// The calls of SQL Editor (see openSqlEditor in console.ts) and of a drawer, such as the job
+// config editor, run a statement on the service that the body names. Each body of the Console
+// bundle names it as serviceId: createSession {projectId, serviceId}, sessionEvents {projectId,
+// serviceId, sessionId}, executeSessionQuery and executeQuery {..., serviceId, ...}, arrowResults
+// {projectId, runId, serviceId}. Each call may name only the run's own service, a read replica set
+// of it, or a service that the same test made (Made.serviceIds).
+const SERVICE_CALLS = new Set([
   "/api/createSession",
   "/api/sessionEvents",
   "/api/executeSessionQuery",
   "/api/arrowResults",
+  "/api/executeQuery",
 ]);
-
-// A drawer, such as the job config editor, runs its statement on the service that the request
-// names. It may run on the run's own service only.
-const QUERY_CALLS = new Set(["/api/executeQuery"]);
 
 // The IP range of the allow list spec: TEST-NET-3 of RFC 5737, a range for documentation. It
 // matches no real network.
@@ -30,7 +32,12 @@ export const DOC_RANGE = "203.0.113.0/24";
 export interface Made {
   accessKeys: string[]; // client credentials
   listIds: number[]; // IP allow lists
+  // IP allow lists of an earlier run, which the test may detach from the run's service and
+  // delete, and not change. The spec finds them in a read before it creates its own list
+  // (isLeftoverList in learn.ts).
+  leftoverListIds: number[];
   inviteIds: string[]; // invitations
+  serviceIds: string[]; // services: the service of the wizard, or a fork
 }
 
 // What one spec may change: the mutations that it names, only on the run's own service and on the
@@ -59,7 +66,13 @@ const NOTHING: Allowance = {
   serviceId: "",
   replicaSetIds: [],
   projectId: "",
-  made: { accessKeys: [], listIds: [], inviteIds: [] },
+  made: {
+    accessKeys: [],
+    listIds: [],
+    leftoverListIds: [],
+    inviteIds: [],
+    serviceIds: [],
+  },
   inviteEmail: "",
   roleUserId: "",
 };
@@ -87,6 +100,14 @@ const madeList = (variables: Variables, allowance: Allowance) =>
   allowance.made.listIds.includes(Number(variables.listId))
     ? undefined
     : "for an IP allow list that this test did not create";
+
+// The list of the test, or a list of an earlier run: the test may detach and delete these.
+const removableList = (variables: Variables, allowance: Allowance) =>
+  [...allowance.made.listIds, ...allowance.made.leftoverListIds].includes(
+    Number(variables.listId),
+  )
+    ? undefined
+    : "for an IP allow list that this test did not create and that is not a list of an earlier run";
 
 const madeInvite = (variables: Variables, allowance: Allowance) =>
   typeof variables.inviteId === "string" &&
@@ -119,7 +140,8 @@ const PROJECT_RULES: Record<
       : `with a name without the prefix ${PREFIX}`),
   DeletePATRecord: (v, a) => inProject(v, a) ?? madeCredential(v, a),
   // Console creates a list without listId, and deletes a list with listId, no ranges and no
-  // name. It changes a list with listId and ranges, which no spec does.
+  // name. It changes a list with listId and ranges, which no spec does. A list of an earlier run
+  // may be deleted too, never changed or attached.
   ConfigureIPAllowList: (v, a) => {
     const why = inProject(v, a);
     if (why) return why;
@@ -131,7 +153,7 @@ const PROJECT_RULES: Record<
         ? undefined
         : `that creates a list without a ${PREFIX} name or with other ranges than the documentation range`;
     return (
-      madeList(v, a) ??
+      removableList(v, a) ??
       (ranges === "[]" && v.description === ""
         ? undefined
         : "that changes a list instead of deleting it")
@@ -140,7 +162,7 @@ const PROJECT_RULES: Record<
   BindIPAllowList: (v, a) =>
     inProject(v, a) ?? onRunService(v, a) ?? madeList(v, a),
   UnbindIPAllowList: (v, a) =>
-    inProject(v, a) ?? onRunService(v, a) ?? madeList(v, a),
+    inProject(v, a) ?? onRunService(v, a) ?? removableList(v, a),
   // The invitation gives the least role, Viewer, which is the default of the dialog.
   InviteProjectMember: (v, a) =>
     inProject(v, a) ??
@@ -187,15 +209,27 @@ export function refusal(
   );
   if (method === "GET") return undefined;
   const path = new URL(url).pathname;
-  if (SQL_EDITOR_CALLS.has(path)) return undefined;
-  if (QUERY_CALLS.has(path)) {
-    let serviceId: unknown;
+  if (SERVICE_CALLS.has(path)) {
+    let parsed: unknown;
     try {
-      serviceId = JSON.parse(body ?? "").serviceId;
+      parsed = JSON.parse(body ?? "");
     } catch {
       return `${method} ${path} that is not JSON`;
     }
-    return typeof serviceId === "string" && ownIds.includes(serviceId)
+    // The service IDs of the body, at any depth. A body with none names the keys at its top, never
+    // a value, so that one run shows a new shape.
+    const ids = strings(parsed)
+      .filter(([key]) => /service_?ids?$/i.test(key))
+      .map(([, value]) => value);
+    if (!ids.length)
+      return `${method} ${path} with no service ID (keys: ${
+        parsed && typeof parsed === "object"
+          ? Object.keys(parsed).sort().join(", ")
+          : typeof parsed
+      })`;
+    return ids.every(
+      (id) => ownIds.includes(id) || allowance.made.serviceIds.includes(id),
+    )
       ? undefined
       : `${method} ${path} for a service that is not the run's own`;
   }
