@@ -501,7 +501,7 @@ object that the same test made, which the fixture learns from the answer of Cons
 
 | Step | What it touches | How the test undoes it |
 | --- | --- | --- |
-| Client credentials page: create a credential, rename it, delete it | A new key pair of the project. The test prints at most the last four characters of its public key. | The test deletes it. The teardown deletes it if it is still there. |
+| Client credentials page: create a credential, rename it, delete it | A new key pair of the project. The test prints at most the last four characters of its public key. | The test deletes it with the controls of the page. The teardown does not use the page: it deletes the credential by its public key with the call that the delete button sends, and confirms that the key is gone. When a test loses track of a credential, no later test of the run creates one. |
 | Fork page, CI/CD section: create a credential | The same | The same |
 | Members page: invite, resend, remove the invitation | An invitation to `DOCTEST_INPUT_INVITE_EMAIL`, with the role Viewer. Console sends an email to that address. | The test removes the invitation. The teardown removes it if it is still there. |
 | Members page: change the role of a member | The role of the member `DOCTEST_INPUT_ROLE_EMAIL` | The test sets the role back to the role of before. The teardown does it if the role is still other. |

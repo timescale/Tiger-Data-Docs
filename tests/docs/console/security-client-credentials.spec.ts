@@ -4,7 +4,8 @@
 // `Secret key`; `Rename credential` gives the credential a new name; `Delete` deletes it after
 // the reader types its name. The first test reads the settings page and creates nothing. The
 // second test proves the rest with a real credential, only when DOCS_TEST_PROJECT_ACTIONS is
-// "true": see credentials.ts for how the test finds, deletes and confirms its own credential.
+// "true": see credentials.ts for how the test finds, deletes and confirms its own credential. The
+// first test also checks the read that the teardown of the second test uses.
 
 import { bindPage } from "../lib/labels.ts";
 import {
@@ -18,6 +19,7 @@ import {
   CREDENTIAL_MUTATIONS,
   createCredential,
   credentialLabels,
+  credentialInProject,
   credentialName,
   deleteCredential,
   removeCredentials,
@@ -49,6 +51,12 @@ test("Settings shows the client credentials and Create credentials", async ({
   await expect(
     page.getByRole("columnheader", { name: PUBLIC_KEY, exact: true }),
   ).toBeVisible();
+  // The teardown of the next test reads the credentials with a call of its own. Check that call
+  // here, with a key that no credential has, so that the teardown is known to work.
+  expect(
+    await credentialInProject(page, "docs-ci-no-such-public-key"),
+    "the read of the teardown answers, and finds no such key",
+  ).toBe(false);
 });
 
 test.describe("a client credential of the test", () => {
