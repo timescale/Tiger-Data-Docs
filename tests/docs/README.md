@@ -464,15 +464,21 @@ pnpm test:console --list                # load the specs and check their labels,
 - Each run creates two services through the API: the smallest size, in `us-east-1`, named
   `docs-ci-` and eight random characters. Each takes about one minute, and its teardown deletes it,
   with its HA replicas and read replica sets. The project `console` uses the first service: the
-  specs that read, and the specs that change the service itself. The project `console replicas`
-  uses the second: the specs that add an HA replica or a read replica set, which take the longest.
-  The two projects run at the same time, and the specs of one project run one at a time. A spec
-  selects its service by its exact name, and the run refuses a service whose name does not start
-  with `docs-ci-`: the project holds services that other people use.
-- The project `console wizard` creates a service of its own in the wizard of Console, with a
-  `docs-ci-` name that the test types, and deletes it after the test, also after a failure. The
-  second service waits until the wizard is done, so no more than two `docs-ci-` services exist at
-  a time. When the wizard fails, the run skips the specs of the second service.
+  specs that read, the specs that change the service itself, and the specs of project objects.
+  The project `console replicas` uses the second: the specs that make a service or a replica,
+  which take the longest. A spec selects its service by its exact name, and the run refuses a
+  service whose name does not start with `docs-ci-`: the project holds services that other people
+  use.
+- Playwright runs the projects in phases, and a project starts when the whole phase before it
+  ends. So both services come first, and then the two projects run at the same time. The specs of
+  one project run one at a time.
+- In `console replicas`, the wizard spec and the fork spec each make a service with a `docs-ci-`
+  name that the test types, and the read scaling spec makes a read replica set. Each deletes what
+  it made after the test, also after a failure. One spec runs at a time in the project, so no more
+  than three `docs-ci-` services exist at a time: the two services of the run and one more.
+- While the IP allow list spec has its list on the first service, the service takes connections
+  from the documentation range `203.0.113.0/24` only. No other spec uses the service then: the
+  project `console` runs one spec at a time.
 - The setup sets a password on each service: `DOCS_TEST_CONSOLE_DB_PASSWORD`, or a random one. CI
   sets it and masks it.
 - `--project console` or `-g <name>` runs only some specs, and the run creates only the services
@@ -483,6 +489,45 @@ pnpm test:console --list                # load the specs and check their labels,
 - `DOCS_TEST_CONSOLE_TRACE=on` records a trace of each test in `tests/docs/test-results/console/`.
   Open one with `pnpm exec playwright show-trace <TRACE_ZIP>`. A trace holds the session cookies, the
   request headers and the text of each page: do not share it or commit it. CI refuses the variable.
+
+### Tests that act on the project
+
+Some steps act outside the services of the run, on objects of the project that other people use.
+They run only when `DOCS_TEST_PROJECT_ACTIONS` is `true`, and they skip with a reason when it is not.
+Each one undoes its work in a teardown that also runs after a failure, confirms in a new answer of
+Console that the work is undone, and prints what it removed. When it cannot confirm, the test fails
+and says what to remove by hand. The guard (`guard.ts`) lets each mutation through only for the
+object that the same test made, which the fixture learns from the answer of Console to the create.
+
+| Step | What it touches | How the test undoes it |
+| --- | --- | --- |
+| Client credentials page: create a credential, rename it, delete it | A new key pair of the project. The test prints at most the last four characters of its public key. | The test deletes it. The teardown deletes it if it is still there. |
+| Fork page, CI/CD section: create a credential | The same | The same |
+| Members page: invite, resend, remove the invitation | An invitation to `DOCTEST_INPUT_INVITE_EMAIL`, with the role Viewer. Console sends an email to that address. | The test removes the invitation. The teardown removes it if it is still there. |
+| Members page: change the role of a member | The role of the member `DOCTEST_INPUT_ROLE_EMAIL` | The test sets the role back to the role of before. The teardown does it if the role is still other. |
+
+The members specs read the addresses from the environment. Each is a secret: no locator, field fill
+or message of the tests holds one.
+
+- `DOCTEST_INPUT_INVITE_EMAIL`: an address that the owner of the project controls.
+- `DOCTEST_INPUT_ROLE_EMAIL`: a member who accepted an invitation, and who is not the owner.
+- `DOCTEST_INPUT_OWNER_EMAIL`: the owner. The tests never invite or change this address, or the
+  address that they log in with.
+
+When an address is not set, the step that needs it skips with a reason. If an invitation to
+`DOCTEST_INPUT_INVITE_EMAIL` exists before the test, the test skips: it touches only its own.
+
+These steps are on by default, because they act on the run's own services or create nothing: the
+IP allow list (a `docs-ci-` list with the range `203.0.113.0/24`, on the run's first service, then
+detached and deleted), the fork (a `docs-ci-` fork of the run's second service, then deleted), and
+the steps that only read a page or open a dialog that creates nothing.
+
+In CI, the job `console` reads `DOCS_TEST_PROJECT_ACTIONS` from the variable of the same name of the
+environment `doc-tests-cloud`. A manual run sets it for that run alone:
+
+```bash
+gh workflow run doc-tests-nightly.yml -f target=console -f project_actions=true
+```
 
 ### Write a Console spec
 
@@ -521,10 +566,16 @@ test("the project settings have the control that creates client credentials", as
   text: these print the locator, not the page. Do not use `toHaveText` or `toContainText` on text
   that Console shows. Check a query by its row count, with a query that returns a row only when the
   check passes.
-- The specs change no state of the project. The page fixture refuses each Console API call that
-  writes, before it leaves the browser, and fails the test with the name of the call. Two kinds of
-  call are allowed for every spec (`guard.ts`): the layout preference of the user, and the
-  statements of the SQL editor.
+- The page fixture refuses each Console API call that writes, before it leaves the browser, and
+  fails the test with the name of the call. Two kinds of call are allowed for every spec
+  (`guard.ts`): the layout preference of the user, and the statements of the SQL editor.
+- A mutation that acts on the project, such as `CreatePATRecord` or `ConfigureIPAllowList`, has its
+  own rule in `PROJECT_RULES` of `guard.ts`. A change or a delete passes only for an object that
+  the same test made: the fixture `made` learns its ID from the answer of Console to the create.
+- Some values must not show in a log: an address, a key, or a name that can look like a key.
+  Playwright prints a locator and the value of a failed `fill` in its errors. So find the row of
+  such a value with `markRows`, which marks it in the page, and type such a value with
+  `typeSecret`.
 - A spec that changes its own service names the Console mutations that it sends, with
   `test.use({ allowedMutations: ["ToggleService"] })`. The guard lets such a mutation through only
   when its variables name the run's service or one of its read replica sets, when each value of a
@@ -532,6 +583,8 @@ test("the project settings have the control that creates client credentials", as
   `docs-ci-`. A spec learns the name of a mutation from the refusal. A mutation that the spec also
   names in `replicaSetOnlyMutations` passes for a read replica set of the run's service only, never
   for the service itself: the read scaling spec may delete its replica set, not its service.
+- A spec that acts on the project outside the services of the run calls `needProjectActions()`
+  first (see [Tests that act on the project](#tests-that-act-on-the-project)).
 - A spec that changes its service puts it back: it ends with the service as it found it and
   running SQL, and a `test.afterEach` puts the service back when the test fails half way, so that
   the next spec of the project starts from a plain service.

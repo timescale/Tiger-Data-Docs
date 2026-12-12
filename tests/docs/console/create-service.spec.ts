@@ -37,8 +37,9 @@ const CONNECT = doc.fence('psql "<your-service-url>"');
 const TEST_QUERY = doc.fence("SELECT CURRENT_DATE;");
 
 // The wizard creates the service with CreateService. The guard lets it through only with a
-// docs-ci- name.
+// docs-ci- name. The spec runs in the replicas lane, but it uses no service of the run.
 test.use({
+  serviceKey: "none",
   allowedMutations: ["CreateService"],
   newServiceMutations: ["CreateService"],
 });
