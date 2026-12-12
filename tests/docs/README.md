@@ -467,8 +467,11 @@ pnpm test:console --list                # load the specs and check their labels,
 - The first run logs in with the password and saves the session to `tests/docs/.auth/state.json`.
   A later run uses the saved session while Console accepts it, and logs in again when it does not.
 - Each run creates two services through the API: the smallest size, in `us-east-1`, named
-  `docs-ci-` and eight random characters. Each takes about one minute, and its teardown deletes it,
-  with its HA replicas and read replica sets. The project `console` uses the first service: the
+  `docs-ci-`, the tag of the run and four random characters. Each takes about one minute, and its
+  teardown deletes it, with its HA replicas and read replica sets. Playwright runs no teardown
+  after its global timeout, so each Console job of the nightly workflow also deletes the services
+  of its run in a step after the tests, which finds them by the tag of the run in their names
+  (`console/cleanup-run.ts`). The project `console` uses the first service: the
   specs that read, the specs that change the service itself, and the specs of project objects.
   The project `console replicas` uses the second: the specs that make a service or a replica,
   which take the longest. A spec selects its service by its exact name, and the run refuses a
@@ -477,8 +480,8 @@ pnpm test:console --list                # load the specs and check their labels,
 - Playwright runs the projects in phases, and a project starts when the whole phase before it
   ends. So both services come first, and then the two projects run at the same time. The specs of
   one project run one at a time.
-- In `console replicas`, the wizard spec and the fork spec each make a service with a `docs-ci-`
-  name that the test types, and the read scaling spec makes a read replica set. Each deletes what
+- In `console replicas`, the wizard spec and the fork spec each make a service with a name of the
+  run that the test types, and the read scaling spec makes a read replica set. Each deletes what
   it made after the test, also after a failure. One spec runs at a time in the project, so no more
   than three `docs-ci-` services exist at a time: the two services of the run and one more.
 - While the IP allow list spec has its list on the first service, the service takes connections
@@ -517,15 +520,17 @@ object that the same test made, which the fixture learns from the answer of Cons
 
 | Step | What it touches | How the test undoes it |
 | --- | --- | --- |
-| Client credentials page: create a credential, rename it, delete it | A new key pair of the project. The test prints at most the last four characters of its public key. | The test deletes it with the controls of the page. The teardown does not use the page: it deletes the credential by its public key with the call that the delete button sends, and confirms that the key is gone. When a test loses track of a credential, no later test of the run creates one. |
-| Fork page, CI/CD section: create a credential | The same | The same |
-| Members page: invite, resend, remove the invitation | An invitation to `DOCTEST_INPUT_INVITE_EMAIL`, with the role Viewer. Console sends an email to that address. | The test removes the invitation with the controls of the page. The teardown does not use the page: it reads the invitations with a call of its own, cancels the invitation of the test by its ID with the call of the remove control, and confirms that it is gone. |
-| Members page: change the role of a member | The role of the member `DOCTEST_INPUT_ROLE_EMAIL` | The test sets the role back with the drop-down of the page. The teardown does not use the page: it reads the role with a call of its own, sets the role of before by the user ID with the call of the role control when it differs, and confirms it. |
+| Client credentials page: create a credential, rename it, delete it | A new key pair of the project. The test prints at most the last four characters of its public key. | The test deletes it with the controls of the page. When it is still there, the teardown deletes it by its public key with the call that the delete button sends, then with the controls of the page, and confirms that the key is gone. When a test loses track of a credential, no later test of the run creates one. |
+| Fork page, CI/CD section: create a credential | The same | The teardown deletes it by its public key with the call that the delete button sends, then with the controls of the page when the key is still there, and confirms that it is gone. |
+| Members page: invite, resend, remove the invitation | An invitation to `DOCTEST_INPUT_INVITE_EMAIL`, with the role Viewer. Console sends an email to that address. | The test removes the invitation with the controls of the page. The teardown reads the invitations with a call of its own, cancels by its ID each invitation that did not exist before the test invited, with the call of the remove control, and confirms that it is gone. |
+| Members page: change the role of a member | The role of the member `DOCTEST_INPUT_ROLE_EMAIL` | The teardown sets the role of before by the user ID with the call of the role control, then with the drop-down of the page when the role is still other, and confirms it. |
 
-What the runs on GitHub have proved of these cleanups: the reads of the teardowns, and the cancel of
-an invitation by its ID (`CancelProjectInvite`). The delete of a credential by its key
-(`DeletePATRecord`) and the role change by user ID (`UpdateUserRole`) have not run as direct calls:
-in each run, the test did the work with the page, and the teardown only confirmed it.
+Each teardown prints which path did the work: `by direct call` or `by fallback (the controls of the
+page)`. So the log of a run with the switch on shows whether the direct calls `DeletePATRecord` and
+`UpdateUserRole` work: in such a run, the teardown undoes the credential of the fork page and the
+role. A call that fails GraphQL validation prints the message of the error, which names types and
+fields, with any value hidden; any other failure prints the status and the number of errors
+(`callFailure` in `calls.ts`).
 
 The members specs read the addresses from the environment. Each is a secret: no locator, field fill
 or message of the tests holds one.
@@ -539,8 +544,9 @@ When an address is not set, the step that needs it skips with a reason. If an in
 `DOCTEST_INPUT_INVITE_EMAIL` exists before the test, the test skips: it touches only its own.
 
 These steps are on by default, because they act on the run's own services or create nothing: the
-IP allow list (a `docs-ci-` list with the range `203.0.113.0/24`, on the run's first service, then
-detached and deleted), the fork (a `docs-ci-` fork of the run's second service, then deleted), and
+IP allow list (a `docs-ci-` list with the range `203.0.113.0/24`, on the run's first service; the
+test detaches it with the page, and the teardown deletes it with the call of Console, then with the
+page when the list is still there; a `docs-ci-` list of an earlier run fails the test), the fork (a `docs-ci-` fork of the run's second service, then deleted), and
 the steps that only read a page or open a dialog that creates nothing.
 
 The code turns these steps off: when `DOCS_TEST_PROJECT_ACTIONS` is not set, they skip, as in a
@@ -607,7 +613,8 @@ fences only.
   check passes.
 - The page fixture refuses each Console API call that writes, before it leaves the browser, and
   fails the test with the name of the call. Two kinds of call are allowed for every spec
-  (`guard.ts`): the layout preference of the user, and the statements of the SQL editor.
+  (`guard.ts`): the layout preference of the user, and the statements of the SQL editor on the
+  run's own service.
 - A mutation that acts on the project, such as `CreatePATRecord` or `ConfigureIPAllowList`, has its
   own rule in `PROJECT_RULES` of `guard.ts`. A change or a delete passes only for an object that
   the same test made: the fixture `made` learns its ID from the answer of Console to the create.
