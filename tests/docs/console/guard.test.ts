@@ -532,6 +532,22 @@ test("checks the calls that the teardowns send themselves as any other call", ()
       description: "",
     }),
   ).toBeUndefined();
+  // The second list of the allow list spec: a create with a test name and the documentation range
+  // only.
+  const create = {
+    projectId: P,
+    cidrBlocks: [DOC_RANGE],
+    description: "docs-ci-0000abcd",
+  };
+  expect(send("ConfigureIPAllowList", create)).toBeUndefined();
+  for (const other of [
+    { description: "office" },
+    { cidrBlocks: ["0.0.0.0/0"] },
+    { cidrBlocks: [DOC_RANGE, "10.0.0.0/8"] },
+  ])
+    expect(send("ConfigureIPAllowList", { ...create, ...other })).toBe(
+      "mutation ConfigureIPAllowList that creates a list without a docs-ci- name or with other ranges than the documentation range",
+    );
   // A list of an earlier run, with the same calls.
   expect(
     send("UnbindIPAllowList", {
