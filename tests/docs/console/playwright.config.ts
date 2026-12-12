@@ -105,7 +105,8 @@ export default defineConfig<{ serviceKey: ServiceKey }>({
       testMatch: "service.teardown.ts",
       use: { serviceKey: "replicas" },
     },
-    // One spec at a time on the main service.
+    // One spec at a time on the main service. The IP allow list spec needs this: while its list
+    // is on the service, the service takes connections from the documentation range only.
     {
       name: "console",
       testMatch: "*.spec.ts",
