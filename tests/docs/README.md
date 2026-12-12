@@ -182,6 +182,17 @@ The site build removes each `<TestOnly>` with the remark plugin
 - Each psql of the test runs with the time zone UTC, as on a new Tiger Cloud service, also on a
   server of your own with another time zone. The test sets `PGTZ` (`PSQL_ENV` in `lib/db.ts`), so
   a page needs no fixture for it. A `SET timezone` on the page changes it, as for a reader.
+- The job scheduler of the database is stopped, so a job or a policy that the page creates runs
+  only when a fence runs it, for example with `CALL run_job(...)`, and never between two fences.
+  Without the stop, TimescaleDB starts a scheduler for a new database within a minute, at a moment
+  that the test does not know. A page about jobs that run on their schedule lets the scheduler run:
+
+  ```yaml
+  test:
+    backgroundJobs: true
+  ```
+
+  The owner of a database can stop and start its scheduler, so this works on Tiger Cloud too.
 - With `DOCS_TEST_PGURL`, a failed page keeps its database until the next run, so you can look at
   it. The container is removed at the end of every run.
 

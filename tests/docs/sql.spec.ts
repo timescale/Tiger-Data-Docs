@@ -92,7 +92,7 @@ for (const page of findTestPages(ROOT)) {
       );
     }
 
-    const database = await pageDatabase(page.rel);
+    const database = await pageDatabase(page.rel, page);
     for (const step of steps) {
       const where = `${step.file}:${step.line}`;
       const location = {

@@ -20,6 +20,7 @@ export interface TestPage {
   vars: Record<string, string>;
   products: string[]; // from the `products` frontmatter
   skipCloud?: string; // why the cloud target does not run the page
+  backgroundJobs?: boolean; // the job scheduler of the database runs (see pageDatabase in lib/db.ts)
   machine?: string; // the machine that the shell fences run on (lib/machines.ts)
   variants?: Variant[]; // one test for each, when the page has tabs
   problems: Problem[];
@@ -96,6 +97,7 @@ export function readTestBlock(
 ): {
   vars: Record<string, string>;
   skipCloud?: string;
+  backgroundJobs?: boolean;
   machine?: string;
   variants?: Variant[];
   problems: Problem[];
@@ -103,6 +105,7 @@ export function readTestBlock(
   const problems: Problem[] = [];
   const vars: Record<string, string> = {};
   let skipCloud: string | undefined;
+  let backgroundJobs: boolean | undefined;
   let machine: string | undefined;
   let variants: Variant[] | undefined;
   const problem = (message: string) =>
@@ -116,6 +119,14 @@ export function readTestBlock(
       if (typeof value !== "string" || !value.trim())
         problem("frontmatter `test.skipCloud` must be the reason, as text");
       else skipCloud = value;
+      continue;
+    }
+    if (key === "backgroundJobs") {
+      if (value !== true)
+        problem(
+          "frontmatter `test.backgroundJobs` must be `true`; without it, the job scheduler is stopped",
+        );
+      else backgroundJobs = true;
       continue;
     }
     if (key === "machine") {
@@ -136,7 +147,7 @@ export function readTestBlock(
   }
   if (machine && variants)
     problem("frontmatter `test` takes `machine` or `variants`, not both");
-  return { vars, skipCloud, machine, variants, problems };
+  return { vars, skipCloud, backgroundJobs, machine, variants, problems };
 }
 
 // A map of placeholder names to values. A bad entry is a problem, and the map leaves it out.

@@ -67,6 +67,22 @@ test("skipCloud needs a reason", () => {
   }
 });
 
+test("backgroundJobs lets the job scheduler run, and takes only true", () => {
+  expect(readTestBlock({}, "p.mdx").backgroundJobs).toBeUndefined();
+  expect(readTestBlock({ backgroundJobs: true }, "p.mdx")).toEqual({
+    vars: {},
+    backgroundJobs: true,
+    problems: [],
+  });
+  for (const value of [false, "true", 1, null]) {
+    expect(
+      readTestBlock({ backgroundJobs: value }, "p.mdx").problems.map((p) => p.message),
+    ).toEqual([
+      "frontmatter `test.backgroundJobs` must be `true`; without it, the job scheduler is stopped",
+    ]);
+  }
+});
+
 test("reports a test block that is not an object", () => {
   expect(readTestBlock(null, "p.mdx").problems.map((p) => p.message)).toEqual([
     "frontmatter `test` must be an object, for example `test: {}`",

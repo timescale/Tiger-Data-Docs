@@ -97,7 +97,7 @@ async function runOnCloud(page: TestPage): Promise<void> {
   problems.unshift(...page.problems);
   if (problems.length)
     throw new Error(problems.map((p) => `${p.file}:${p.line}: ${p.message}`).join("\n"));
-  const database = await pageDatabase(page.rel);
+  const database = await pageDatabase(page.rel, page);
   for (const step of steps) {
     const reason =
       step.kind === "skip"

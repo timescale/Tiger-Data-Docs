@@ -541,16 +541,44 @@ $reset$;
   check(`reset ${database}`, await psql(database, ["-f", "-"], sql));
 }
 
+// Stop or start the job scheduler of a database: the background worker that runs the jobs and the
+// policies on their schedule. The owner of the database can do this without more privileges, so
+// the admin role of a Tiger Cloud service can do it in tsdb. A stopped scheduler stays stopped
+// until a start: the launcher of TimescaleDB does not start it again.
+export async function setScheduler(
+  database: string,
+  running: boolean,
+): Promise<void> {
+  const call = running ? "start_background_workers" : "stop_background_workers";
+  check(
+    `${running ? "start" : "stop"} the job scheduler of ${database}`,
+    await psql(database, ["-c", `SELECT _timescaledb_functions.${call}()`]),
+  );
+}
+
 // The database of a page: a new one on the local target, tsdb after a reset on Tiger Cloud.
-export async function pageDatabase(rel: string): Promise<string> {
+//
+// The job scheduler of the database is stopped, so a job or a policy that the page creates runs
+// only when a fence runs it, and not between two fences, where it changes what the next fence
+// sees. Without the stop, the launcher starts a scheduler for a new database within a minute, at a
+// moment that the test does not know. With `backgroundJobs`, the scheduler runs from the start of
+// the page, for a page about jobs that run on their schedule. On Tiger Cloud, the scheduler stops
+// before the reset, so no job of the page before runs during the reset.
+export async function pageDatabase(
+  rel: string,
+  { backgroundJobs = false }: { backgroundJobs?: boolean } = {},
+): Promise<string> {
   if (target() === "cloud") {
     const { baseline } = readService();
     if (!baseline) throw new Error("the setup did not record what tsdb holds");
+    await setScheduler(CLOUD_DATABASE, false);
     await resetDatabase(CLOUD_DATABASE, baseline);
+    if (backgroundJobs) await setScheduler(CLOUD_DATABASE, true);
     return CLOUD_DATABASE;
   }
   const name = databaseName(rel);
   await createDatabase(name);
+  await setScheduler(name, backgroundJobs);
   return name;
 }
 

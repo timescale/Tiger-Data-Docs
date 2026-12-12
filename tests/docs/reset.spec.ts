@@ -10,6 +10,7 @@ import {
   readLeftovers,
   releaseDatabase,
   resetDatabase,
+  setScheduler,
   target,
 } from "./lib/db.ts";
 
@@ -31,6 +32,28 @@ test("psql runs in UTC, also when the database sets another time zone", async ()
   );
   const shown = await psql(database, ["-tA", "-c", "SHOW TimeZone"]);
   expect(shown.stdout.trim()).toBe("UTC");
+  await releaseDatabase(database);
+});
+
+// The number of job schedulers of the database, as pg_stat_activity shows them.
+async function schedulers(database: string): Promise<string> {
+  const result = await psql(database, [
+    "-tA",
+    "-c",
+    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND backend_type = 'TimescaleDB Background Worker Scheduler'",
+  ]);
+  return result.stdout.trim();
+}
+
+test("the job scheduler runs only for a page with backgroundJobs", async () => {
+  test.setTimeout(120_000);
+  const database = await pageDatabase("reset.spec.ts/scheduler", {
+    backgroundJobs: true,
+  });
+  await expect.poll(() => schedulers(database), { timeout: 30_000 }).toBe("1");
+  // pageDatabase stops it with this call for a page without backgroundJobs.
+  await setScheduler(database, false);
+  await expect.poll(() => schedulers(database), { timeout: 30_000 }).toBe("0");
   await releaseDatabase(database);
 });
 
