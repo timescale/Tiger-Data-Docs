@@ -10,8 +10,7 @@
 // Each procedure, or part of one, that no test runs is a named skip with its reason: in the
 // bindPage call, and at the end of this file.
 
-import { randomBytes } from "node:crypto";
-import { cloudClient, PREFIX, readCredentials } from "../lib/cloud.ts";
+import { cloudClient, readCredentials } from "../lib/cloud.ts";
 import {
   bindPage,
   captioned,
@@ -23,14 +22,12 @@ import {
   selectService,
   test,
 } from "./console.ts";
+import { runServiceName } from "./service.ts";
 import {
   CREDENTIAL_MUTATIONS,
   createCredential,
   credentialLabels,
-  credentialName,
-  deleteCredential,
   removeCredentials,
-  renameCredential,
 } from "./credentials.ts";
 
 const doc = bindPage("src/partials/_fork-services.mdx", {
@@ -67,14 +64,15 @@ const api = () => cloudClient(readCredentials());
 test.describe("forks", () => {
   test.use({ allowedMutations: ["CreateServiceFork"] });
 
-  const forkName = `${PREFIX}${randomBytes(4).toString("hex")}`;
+  // The tag of the run is in the name, so the cleanup step of the workflow finds the fork too.
+  const forkName = runServiceName();
 
   // Delete the fork by the ID that Console gave, or by its name when the answer did not come.
   // A fork that is still being made can refuse the delete, so try again until it goes.
   test.afterEach(async ({ made }) => {
     const ids = async () => [
       ...new Set([
-        ...made.forkIds,
+        ...made.serviceIds,
         ...(await api().listServices())
           .filter((s) => s.name === forkName)
           .map((s) => s.service_id),
@@ -86,7 +84,7 @@ test.describe("forks", () => {
         async () => {
           const left = (await api().listServices()).filter(
             (s) =>
-              (made.forkIds.includes(s.service_id) || s.name === forkName) &&
+              (made.serviceIds.includes(s.service_id) || s.name === forkName) &&
               s.status !== "DELETING" &&
               s.status !== "DELETED",
           );
@@ -137,12 +135,12 @@ test.describe("forks", () => {
       "CreateServiceFork",
     );
     await expect
-      .poll(() => made.forkIds.length, {
+      .poll(() => made.serviceIds.length, {
         message: "Console gives the ID of the fork",
       })
       .toBe(1);
     expect(
-      (await api().getService(made.forkIds[0])).name,
+      (await api().getService(made.serviceIds[0])).name,
       "the name of the fork",
     ).toBe(forkName);
 
@@ -206,15 +204,17 @@ test.describe("credentials for the CI/CD secret", () => {
     await removeCredentials(page, made);
   });
 
-  test("create a client credential, then remove it", async ({ page, made }) => {
+  test("create a client credential for the CI/CD secret", async ({
+    page,
+    made,
+  }) => {
     needProjectActions();
     await page.goto(SETTINGS_URL);
     await expectPath(page, /^\/projects\/<project>\/settings$/);
-    const accessKey = await createCredential(page, made, CREDENTIALS);
-    // The page then stores the keys in GitHub. The test renames the credential to a test name
-    // and deletes it, with the controls of the client credentials page.
-    await renameCredential(page, made, accessKey, credentialName(accessKey));
-    await deleteCredential(page, made, accessKey);
+    await createCredential(page, made, CREDENTIALS);
+    // The page then stores the keys in GitHub, and says nothing about a delete. The teardown
+    // deletes the credential with the call of Console, and with the controls of the client
+    // credentials page when the call fails (removeCredentials).
   });
 });
 

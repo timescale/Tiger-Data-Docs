@@ -22,7 +22,12 @@ import {
   type Procedures,
 } from "../lib/labels.ts";
 import { CONSOLE_URL, projectId } from "./auth.ts";
-import { callBody, type CallName } from "./calls.ts";
+import {
+  callBody,
+  callFailure,
+  type CallName,
+  type GraphQLError,
+} from "./calls.ts";
 import {
   LEARNED,
   type LearnedAnswer,
@@ -140,10 +145,12 @@ export const test = base.extend<{
     use({
       accessKeys: [],
       listIds: [],
+      leftoverListIds: [],
       inviteIds: [],
       credentials: [],
-      forkIds: [],
+      serviceIds: [],
       invited: false,
+      invitesBefore: [],
       member: { userId: "", roleBefore: "" },
     }),
 
@@ -489,22 +496,25 @@ export async function callConsole(
           body,
         });
         const json = await response.json().catch(() => undefined);
-        return {
-          status: response.status,
-          data: json?.data ?? null,
-          errors: json?.errors?.length ?? 0,
-        };
+        // The message and the code of each error only: callFailure decides what goes to the log.
+        const errors = Array.isArray(json?.errors)
+          ? json.errors.map(
+              (e: { message?: unknown; extensions?: { code?: unknown } }) => ({
+                message: String(e?.message ?? ""),
+                extensions: { code: String(e?.extensions?.code ?? "") },
+              }),
+            )
+          : [];
+        return { status: response.status, data: json?.data ?? null, errors };
       } catch {
         // The guard aborted the call, and printed why.
-        return { status: 0, data: null, errors: 0 };
+        return { status: 0, data: null, errors: [] as GraphQLError[] };
       }
     },
     callBody(name, variables),
   );
-  if (answer.status !== 200 || answer.errors || !answer.data)
-    throw new Error(
-      `${name} failed: HTTP ${answer.status}, ${answer.errors} errors`,
-    );
+  if (answer.status !== 200 || answer.errors.length || !answer.data)
+    throw new Error(callFailure(name, answer.status, answer.errors));
   return answer.data as Record<string, unknown>;
 }
 
