@@ -116,6 +116,26 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # The macOS runner has no MacPorts. The guide tells the reader to
+      # download and run the MacPorts installer package, so this step does
+      # that for the macos-macports machine only: a pinned release, checked
+      # against its SHA-256 (from MacPorts-2.12.7.chk.txt of the release)
+      # before it runs. The installer adds /opt/local/bin and /opt/local/sbin
+      # to the PATH of a new terminal. GITHUB_PATH does the same for the next
+      # steps.
+      - name: Install MacPorts (macos-macports machine only)
+        if: ${{ matrix.machine == 'macos-macports' }}
+        env:
+          PKG_URL: https://github.com/macports/macports-base/releases/download/v2.12.7/MacPorts-2.12.7-15-Sequoia.pkg
+          PKG_SHA256: 87b2e87ed7adc4aca947b42eb7ff991614cc0edfccb486237f2bbc75f28aae63
+        run: |
+          pkg="$RUNNER_TEMP/MacPorts.pkg"
+          curl --fail --silent --show-error --location --output "$pkg" "$PKG_URL"
+          echo "$PKG_SHA256  $pkg" | shasum --algorithm 256 --check
+          sudo installer -pkg "$pkg" -target /
+          echo /opt/local/sbin >> "$GITHUB_PATH"
+          echo /opt/local/bin >> "$GITHUB_PATH"
+
       # The Docker pages run psql on the runner, as the install guide says.
       - name: Show the tools of the runner
         if: ${{ matrix.machine == 'docker' }}
