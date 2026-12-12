@@ -360,20 +360,18 @@ export async function openSqlEditor(
       // the page for a moment after the click. But Console makes the new run, with the status
       // "Compiling..." or "Querying...", before it sends the statement (the Console bundle). So
       // when the statement of this click goes out, the status on the page is of this run.
-      const sent = page.waitForRequest(
-        (request) =>
-          request.method() === "POST" &&
-          /^\/api\/execute(Session)?Query$/.test(
-            new URL(request.url()).pathname,
-          ),
-        { timeout: 60_000 },
+      await actThenWait(
+        page.waitForRequest(
+          (request) =>
+            request.method() === "POST" &&
+            /^\/api\/execute(Session)?Query$/.test(
+              new URL(request.url()).pathname,
+            ),
+          { timeout: 60_000 },
+        ),
+        () =>
+          panel.getByRole("button", { name: runLabel, exact: true }).click(),
       );
-      // When the click fails, the step fails there, and nothing waits for the statement. Mark the
-      // wait as handled, so that its time-out later does not fail the test outside that step: a
-      // retry loop such as expectQuery then tries again.
-      sent.catch(() => {});
-      await panel.getByRole("button", { name: runLabel, exact: true }).click();
-      await sent;
       await expect(panel.getByText(/^(Success|Failed)$/)).toBeVisible({
         timeout: 60_000,
       });
@@ -388,6 +386,20 @@ export async function openSqlEditor(
       ).toBeVisible();
     },
   };
+}
+
+// Do an action that a wait, started before it, waits for: the click that sends a request, for
+// example. When the action fails, the step fails with its error, and nothing waits on the wait
+// any more. The wait is marked as handled, so that its time-out later does not fail the test
+// outside the step, for example outside a retry loop such as expectQuery. When the action takes,
+// the step waits, with the time limit of the wait.
+export async function actThenWait<T>(
+  wait: Promise<T>,
+  action: () => Promise<unknown>,
+): Promise<T> {
+  wait.catch(() => {});
+  await action();
+  return wait;
 }
 
 // The overview of the test service, by its ID. Use it to come back to a service that a spec has
@@ -625,15 +637,16 @@ export async function loadAndRead(
   path: string,
   operationName: string,
 ): Promise<Record<string, unknown>> {
-  const answer = page.waitForResponse(
-    (response) =>
-      new URL(response.url()).pathname === "/api/query" &&
-      operations(response.request().postData()).some(
-        (op) => op.operationName === operationName,
-      ),
+  const response = await actThenWait(
+    page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === "/api/query" &&
+        operations(response.request().postData()).some(
+          (op) => op.operationName === operationName,
+        ),
+    ),
+    () => page.goto(path),
   );
-  await page.goto(path);
-  const response = await answer;
   const sent = operations(response.request().postData());
   const answers = [await response.json()].flat() as {
     data?: Record<string, unknown>;
@@ -652,15 +665,17 @@ export async function clickAndWaitFor(
   control: Locator,
   operationName: string,
 ): Promise<void> {
-  const answer = page.waitForResponse(
-    (response) =>
-      new URL(response.url()).pathname === "/api/query" &&
-      (response.request().postData() ?? "").includes(
-        `"operationName":"${operationName}"`,
-      ),
+  const answer = await actThenWait(
+    page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === "/api/query" &&
+        (response.request().postData() ?? "").includes(
+          `"operationName":"${operationName}"`,
+        ),
+    ),
+    () => control.click(),
   );
-  await control.click();
-  expect((await answer).ok(), `the answer to ${operationName}`).toBe(true);
+  expect(answer.ok(), `the answer to ${operationName}`).toBe(true);
 }
 
 // Bind the spec to its page (bindPage in lib/labels.ts): the labels and fences of the page, and
