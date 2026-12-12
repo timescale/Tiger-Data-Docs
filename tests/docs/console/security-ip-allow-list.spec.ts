@@ -167,9 +167,11 @@ test.afterEach(async ({ page, service, made }) => {
       const left = (await readLists(page)).filter((l) =>
         made.listIds.includes(l.listId),
       );
-      expect(left, "IP allow lists of this test that are still there").toEqual(
-        [],
-      );
+      // The count only: a failed check prints what it compares, and the lists hold addresses.
+      expect(
+        left.length,
+        "IP allow lists of this test that are still there",
+      ).toBe(0);
       console.log(`Removed the IP allow list of this test, ${listName}`);
     } catch (error) {
       throw new Error(
