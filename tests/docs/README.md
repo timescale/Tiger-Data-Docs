@@ -55,7 +55,8 @@ DOCS_TEST_TARGET=cloud TIGER_PUBLIC_KEY=<PUBLIC_KEY> TIGER_SECRET_KEY=<SECRET_KE
   allowed database name"), so the pages take turns in `tsdb`, one at a time. The setup records what
   `tsdb` holds. Before each page, a reset removes everything that is not in that record: jobs,
   continuous aggregates, schemas, extensions, the objects in `public`, and database settings.
-  Roles stay, as they do in the container, so give each role on a page a name of its own.
+  The reset also drops each role whose name starts with a test ID (see
+  [Names outside the database](#names-outside-the-database)), and other roles stay.
   The reset first stops the other sessions of the admin role in `tsdb`: a page that hits the time
   limit can leave a statement running there, with its locks. `reset.spec.ts` tests the reset. The
   local target runs it too, in a new database.
@@ -122,6 +123,26 @@ and line, for example `src/partials/_pgcrypto.mdx:69`.
 The test replaces each `<NAME>` placeholder (upper snake case in angle brackets) with its value from
 `test.vars`. A placeholder without a value fails the test. A word in angle brackets that is not upper
 snake case, such as `<table_name>`, also fails: rename it to `<TABLE_NAME>`.
+
+### Names outside the database
+
+A role belongs to the whole server, not to the database of the page. Pages run at the same time on
+one server, and on Tiger Cloud a role stays after the reset, so two pages that create the same
+role collide. In a value of `test.vars`, `<TEST_ID>` is a name that is unique to the page and to the
+run, such as `docs_1a2b3c4d_9f8e7d6c`. Use it for each role that the page creates:
+
+```yaml
+test:
+  vars:
+    ROLE_NAME: "<TEST_ID>_readaccess"
+```
+
+The visible fence keeps `<ROLE_NAME>`, which a reader fills. A fence in `<TestOnly>` can use
+`<TEST_ID>` itself. The test drops each role whose name starts with the test ID of the page, with
+what the role owns and its privileges: before the page, which removes the roles that an earlier run
+left, and after the page passes. On Tiger Cloud, the reset before each page drops the roles of every
+page. So a page needs no fixture that drops its roles. A role that a page creates under another name
+stays.
 
 ### Fences that do not run
 

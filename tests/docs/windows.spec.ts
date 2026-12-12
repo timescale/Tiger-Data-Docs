@@ -20,10 +20,16 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "@playwright/test";
-import { target, type Result } from "./lib/db.ts";
+import { target, testId, type Result } from "./lib/db.ts";
 import { MACHINES, run, skipReason } from "./lib/machines.ts";
 import { errorMessage } from "./lib/psql-error.ts";
-import { cloudSkipReason, findTestPages, type TestPage, type Variant } from "./lib/resolve.ts";
+import {
+  cloudSkipReason,
+  findTestPages,
+  type TestPage,
+  type Variant,
+  withTestId,
+} from "./lib/resolve.ts";
 import type { Answer, MachineStep } from "./lib/steps.ts";
 import { tail, Terminal } from "./lib/terminal.ts";
 import { windowsPlan, type WindowsPlan } from "./lib/windows.ts";
@@ -231,7 +237,7 @@ async function runVariant(page: TestPage, variant: Variant): Promise<void> {
     throw new Error(`${page.rel} names the ${MACHINE} machine, and windows.spec.ts runs only the Windows path of ${PAGE}`);
   const { plan, problems } = windowsPlan(page.file, {
     root: ROOT,
-    vars: { ...page.vars, ...variant.vars },
+    vars: withTestId({ ...page.vars, ...variant.vars }, testId(page.rel)),
     tabs: variant.tabs,
   });
   problems.unshift(...page.problems);

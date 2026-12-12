@@ -14,7 +14,7 @@
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "@playwright/test";
-import { pageDatabase, releaseDatabase, target } from "./lib/db.ts";
+import { pageDatabase, releaseDatabase, target, testId } from "./lib/db.ts";
 import {
   enabledMachines,
   MACHINES,
@@ -23,7 +23,13 @@ import {
   type Machine,
 } from "./lib/machines.ts";
 import { PsqlSession } from "./lib/psql-session.ts";
-import { cloudSkipReason, findTestPages, type TestPage, type Variant } from "./lib/resolve.ts";
+import {
+  cloudSkipReason,
+  findTestPages,
+  type TestPage,
+  type Variant,
+  withTestId,
+} from "./lib/resolve.ts";
 import { Session } from "./lib/session.ts";
 import { checkFence, runSqlStep } from "./lib/sql-step.ts";
 import { extractMachineSteps, type MachineStep } from "./lib/steps.ts";
@@ -100,7 +106,10 @@ async function runOnCloud(page: TestPage): Promise<void> {
     console.log(`skipped ${page.rel} on Tiger Cloud: ${notOnCloud}`);
     test.skip(true, notOnCloud);
   }
-  const { steps, problems } = extractMachineSteps(page.file, { root: ROOT, vars: page.vars });
+  const { steps, problems } = extractMachineSteps(page.file, {
+    root: ROOT,
+    vars: withTestId(page.vars, testId(page.rel)),
+  });
   problems.unshift(...page.problems);
   if (problems.length)
     throw new Error(problems.map((p) => `${p.file}:${p.line}: ${p.message}`).join("\n"));
@@ -135,7 +144,7 @@ async function runOnCloud(page: TestPage): Promise<void> {
   }
   await session.close();
   cloudSession = undefined;
-  await releaseDatabase(database);
+  await releaseDatabase(database, page.rel);
 }
 
 // The psql of a page on the cloud target, while the test runs.
@@ -199,7 +208,7 @@ async function runVariant(page: TestPage, variant: Variant): Promise<void> {
   const spec = MACHINES[name];
   const { steps, problems } = extractMachineSteps(page.file, {
     root: ROOT,
-    vars: { ...page.vars, ...variant.vars },
+    vars: withTestId({ ...page.vars, ...variant.vars }, testId(page.rel)),
     tabs: variant.tabs.length ? variant.tabs : undefined,
   });
   problems.unshift(...page.problems);

@@ -339,9 +339,12 @@ export async function deleteService(): Promise<void> {
   rmSync(serviceFile());
 }
 
+const hash8 = (text: string) =>
+  createHash("sha256").update(text).digest("hex").slice(0, 8);
+
 // A database name for a page: readable, unique, and in the 63 byte limit of PostgreSQL.
 export function databaseName(rel: string): string {
-  const hash = createHash("sha256").update(rel).digest("hex").slice(0, 8);
+  const hash = hash8(rel);
   const base = rel
     .replace(/\.mdx?$/, "")
     .split("/")
@@ -354,6 +357,50 @@ export function databaseName(rel: string): string {
 
 function check(step: string, result: Result): void {
   if (result.code !== 0) throw new Error(`${step} failed:\n${result.stderr}`);
+}
+
+// A name for the things of a page that live outside its database, such as roles: unique to the
+// page and to the run, so two pages that run at the same time cannot touch the same role. A page
+// uses it as <TEST_ID> in test.vars, for example `ROLE_NAME: <TEST_ID>_reader`. The harness drops
+// the roles whose names start with it (see ROLES and pageRoles). Lower case and digits, so a
+// statement needs no quotes around it.
+export function testId(rel: string, env = process.env): string {
+  return `docs_${hash8(rel)}_${hash8(containerName(env))}`;
+}
+
+// The roles that start with a test ID: those of each page and each run.
+export const ROLES = "^docs_[0-9a-f]{8}_[0-9a-f]{8}(_|$)";
+
+// The roles of one page, from each run.
+export function pageRoles(rel: string): string {
+  return `^docs_${hash8(rel)}_[0-9a-f]{8}(_|$)`;
+}
+
+// Drop each role whose name matches the pattern, with what it owns in the current database, and
+// its privileges there. DROP OWNED needs the privileges of the role. A role that is not a superuser,
+// such as the admin role of a Tiger Cloud service, gets them with the GRANT. It can grant a role
+// that it created.
+function dropRolesSql(pattern: string): string {
+  return `
+DO $roles$
+DECLARE
+  r record;
+BEGIN
+  FOR r IN SELECT rolname FROM pg_roles WHERE rolname ~ '${pattern}' LOOP
+    EXECUTE format('GRANT %I TO current_user', r.rolname);
+    EXECUTE format('DROP OWNED BY %I', r.rolname);
+    EXECUTE format('DROP ROLE %I', r.rolname);
+  END LOOP;
+END
+$roles$;
+`;
+}
+
+export async function dropRoles(database: string, pattern: string): Promise<void> {
+  check(
+    `drop the roles that match ${pattern}`,
+    await psql(database, ["-f", "-"], `SET client_min_messages = warning;\n${dropRolesSql(pattern)}`),
+  );
 }
 
 // The TimescaleDB extensions, as a new service has them.
@@ -397,8 +444,7 @@ export async function dropDatabase(name: string): Promise<void> {
 // database ... is not an allowed database name". So on the cloud target the pages take turns in
 // tsdb, one at a time, and a reset before each page removes what the page before left there. The
 // setup records what tsdb holds before the first page. The reset removes each thing that is not
-// in that record. Roles stay, as they do in the container: each page gives its roles names of its
-// own.
+// in that record, and the roles whose names start with a test ID (see testId). Other roles stay.
 const CLOUD_DATABASE = "tsdb";
 
 // Each thing that a page can leave in tsdb, as a kind and a name. The kind is what DROP takes.
@@ -496,8 +542,10 @@ export async function recordBaseline(): Promise<string> {
   return versions.stdout.trim();
 }
 
-// Remove from a database each thing that is not in the baseline. The cloud target resets tsdb
-// before each page. reset.spec.ts runs the reset on the local target too.
+// Remove from a database each thing that is not in the baseline, and each role whose name matches
+// `roles`. The cloud target resets tsdb before each page, and drops the roles of every page there,
+// because the pages take turns. reset.spec.ts runs the reset on the local target too, where pages
+// run at the same time, so it gives the roles of one page.
 //
 // When a page hits the test timeout, its statement keeps running in the database and keeps its
 // locks. So the reset first stops the other client sessions of its role in the database. A role
@@ -506,6 +554,7 @@ export async function recordBaseline(): Promise<string> {
 export async function resetDatabase(
   database: string,
   baseline: Leftover[],
+  roles?: string,
 ): Promise<void> {
   const order = ORDER.map((kind) => `'${kind}'`).join(", ");
   const sql = `
@@ -537,7 +586,7 @@ BEGIN
   END LOOP;
 END
 $reset$;
-`;
+${roles ? dropRolesSql(roles) : ""}`;
   check(`reset ${database}`, await psql(database, ["-f", "-"], sql));
 }
 
@@ -564,6 +613,9 @@ export async function setScheduler(
 // moment that the test does not know. With `backgroundJobs`, the scheduler runs from the start of
 // the page, for a page about jobs that run on their schedule. On Tiger Cloud, the scheduler stops
 // before the reset, so no job of the page before runs during the reset.
+//
+// The roles of the page from an earlier run go too: a page that failed keeps them, with its
+// database, until the next run of the page.
 export async function pageDatabase(
   rel: string,
   { backgroundJobs = false }: { backgroundJobs?: boolean } = {},
@@ -572,18 +624,22 @@ export async function pageDatabase(
     const { baseline } = readService();
     if (!baseline) throw new Error("the setup did not record what tsdb holds");
     await setScheduler(CLOUD_DATABASE, false);
-    await resetDatabase(CLOUD_DATABASE, baseline);
+    await resetDatabase(CLOUD_DATABASE, baseline, ROLES);
     if (backgroundJobs) await setScheduler(CLOUD_DATABASE, true);
     return CLOUD_DATABASE;
   }
   const name = databaseName(rel);
   await createDatabase(name);
+  await dropRoles(name, pageRoles(rel));
   await setScheduler(name, backgroundJobs);
   return name;
 }
 
-// The local target drops the database of a page that passed. On Tiger Cloud, the reset before the
+// The local target drops the database of a page that passed, then the roles of the page. The
+// roles have no privileges left when their database is gone. On Tiger Cloud, the reset before the
 // next page removes what the page left.
-export async function releaseDatabase(name: string): Promise<void> {
-  if (target() !== "cloud") await dropDatabase(name);
+export async function releaseDatabase(name: string, rel: string): Promise<void> {
+  if (target() === "cloud") return;
+  await dropDatabase(name);
+  await dropRoles("postgres", pageRoles(rel));
 }

@@ -150,6 +150,23 @@ export function readTestBlock(
   return { vars, skipCloud, backgroundJobs, machine, variants, problems };
 }
 
+// The placeholder that the harness fills: a name that is unique to the page and to the run, for a
+// role and other things outside the database of the page (testId in lib/db.ts).
+export const TEST_ID = "TEST_ID";
+
+// The values of the placeholders of a page, with <TEST_ID> filled in each value, and TEST_ID
+// itself, for a fence in <TestOnly>.
+export function withTestId(
+  vars: Record<string, string>,
+  id: string,
+): Record<string, string> {
+  const filled = Object.entries(vars).map(([name, value]) => [
+    name,
+    value.split(`<${TEST_ID}>`).join(id),
+  ]);
+  return { ...Object.fromEntries(filled), [TEST_ID]: id };
+}
+
 // A map of placeholder names to values. A bad entry is a problem, and the map leaves it out.
 function readVars(
   value: unknown,
@@ -164,6 +181,10 @@ function readVars(
   for (const [name, v] of Object.entries(value)) {
     if (!PLACEHOLDER_NAME.test(name))
       problem(`${where} name "${name}" is not upper snake case`);
+    else if (name === TEST_ID)
+      problem(
+        `${where}.${TEST_ID} is set by the test; use it in a value, for example ROLE_NAME: "<${TEST_ID}>_reader"`,
+      );
     else if (typeof v !== "string")
       problem(`${where}.${name} must be a string; put quotes around it`);
     else vars[name] = v;

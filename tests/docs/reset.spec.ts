@@ -6,12 +6,14 @@ import { expect, test } from "@playwright/test";
 import {
   type Leftover,
   pageDatabase,
+  pageRoles,
   psql,
   readLeftovers,
   releaseDatabase,
   resetDatabase,
   setScheduler,
   target,
+  testId,
 } from "./lib/db.ts";
 import { type Fence, PsqlSession } from "./lib/psql-session.ts";
 
@@ -33,7 +35,7 @@ test("psql runs in UTC, also when the database sets another time zone", async ()
   );
   const shown = await psql(database, ["-tA", "-c", "SHOW TimeZone"]);
   expect(shown.stdout.trim()).toBe("UTC");
-  await releaseDatabase(database);
+  await releaseDatabase(database, "reset.spec.ts/time-zone");
 });
 
 // The number of job schedulers of the database, as pg_stat_activity shows them.
@@ -55,7 +57,7 @@ test("the job scheduler runs only for a page with backgroundJobs", async () => {
   // pageDatabase stops it with this call for a page without backgroundJobs.
   await setScheduler(database, false);
   await expect.poll(() => schedulers(database), { timeout: 30_000 }).toBe("0");
-  await releaseDatabase(database);
+  await releaseDatabase(database, "reset.spec.ts/scheduler");
 });
 
 // Fences of a page that is not there, for the messages.
@@ -82,7 +84,7 @@ test("the fences of a page share one psql", async () => {
   } finally {
     await session.close();
   }
-  await releaseDatabase(database);
+  await releaseDatabase(database, "reset.spec.ts/session-state");
 });
 
 test("an error names the line of the page, and stops psql unless the fence expects it", async () => {
@@ -120,7 +122,7 @@ test("an error names the line of the page, and stops psql unless the fence expec
   } finally {
     await session.close();
   }
-  await releaseDatabase(database);
+  await releaseDatabase(database, "reset.spec.ts/session-errors");
 });
 
 test("a transaction that an error aborts stays aborted for the next fence, as for a reader", async () => {
@@ -138,7 +140,58 @@ test("a transaction that an error aborts stays aborted for the next fence, as fo
   } finally {
     await session.close();
   }
-  await releaseDatabase(database);
+  await releaseDatabase(database, "reset.spec.ts/session-transaction");
+});
+
+// The roles whose names start with the text.
+async function rolesLike(database: string, prefix: string): Promise<string[]> {
+  const result = await psql(database, [
+    "-tA",
+    "-c",
+    `SELECT rolname FROM pg_roles WHERE starts_with(rolname, '${prefix}') ORDER BY 1`,
+  ]);
+  return result.stdout.split("\n").filter(Boolean);
+}
+
+test("the reset drops the roles of the pages, with their privileges, and no other role", async () => {
+  const rel = "reset.spec.ts/roles";
+  const database = await pageDatabase(rel);
+  const baseline = await readLeftovers(database);
+  const id = testId(rel);
+  const other = `docs_reset_spec_${id.slice(-8)}`;
+  await run(
+    database,
+    [
+      `CREATE ROLE ${id}_reader`,
+      `CREATE ROLE ${id}_user LOGIN`,
+      `GRANT ${id}_reader TO ${id}_user`,
+      `GRANT USAGE ON SCHEMA public TO ${id}_reader`,
+      `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO ${id}_reader`,
+      "CREATE TABLE public.docs_roles (x int)",
+      `GRANT SELECT ON public.docs_roles TO ${id}_reader`,
+      `CREATE ROLE ${other}`,
+    ].join("; "),
+  );
+  await resetDatabase(database, baseline, pageRoles(rel));
+  expect(await rolesLike(database, id)).toEqual([]);
+  expect(await rolesLike(database, other)).toEqual([other]);
+  await run(database, `DROP ROLE ${other}`);
+  expect(sorted(await readLeftovers(database))).toEqual(sorted(baseline));
+  await releaseDatabase(database, rel);
+});
+
+test("a page drops the roles that an earlier run of it left, and its own when it passes", async () => {
+  const rel = "reset.spec.ts/page-roles";
+  // The test ID of the same page in another run.
+  const earlier = testId(rel, { DOCS_TEST_CONTAINER: "docs-tests-earlier" });
+  let database = await pageDatabase(rel);
+  await run(database, `CREATE ROLE ${earlier}_reader; GRANT USAGE ON SCHEMA public TO ${earlier}_reader`);
+  database = await pageDatabase(rel);
+  expect(await rolesLike(database, earlier)).toEqual([]);
+  await run(database, `CREATE ROLE ${testId(rel)}_reader`);
+  await releaseDatabase(database, rel);
+  // On Tiger Cloud, the reset before the next page drops it.
+  if (!cloud) expect(await rolesLike("postgres", testId(rel))).toEqual([]);
 });
 
 test("the reset removes an extension that creates its own schema", async () => {
@@ -158,7 +211,7 @@ test("the reset removes an extension that creates its own schema", async () => {
   );
   await resetDatabase(database, baseline);
   expect(sorted(await readLeftovers(database))).toEqual(sorted(baseline));
-  await releaseDatabase(database);
+  await releaseDatabase(database, "reset.spec.ts/extension-schema");
 });
 
 test("the reset stops a statement that a page left running", async () => {
@@ -190,5 +243,5 @@ test("the reset stops a statement that a page left running", async () => {
     "terminating connection due to administrator command",
   );
   expect(sorted(await readLeftovers(database))).toEqual(sorted(baseline));
-  await releaseDatabase(database);
+  await releaseDatabase(database, "reset.spec.ts/running-statement");
 });

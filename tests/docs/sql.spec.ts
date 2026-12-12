@@ -5,10 +5,10 @@
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { test } from "@playwright/test";
-import { pageDatabase, releaseDatabase, target } from "./lib/db.ts";
+import { pageDatabase, releaseDatabase, target, testId } from "./lib/db.ts";
 import { extractSteps, type Step } from "./lib/extract.ts";
 import { PsqlSession } from "./lib/psql-session.ts";
-import { cloudSkipReason, findTestPages } from "./lib/resolve.ts";
+import { cloudSkipReason, findTestPages, withTestId } from "./lib/resolve.ts";
 import { checkFence } from "./lib/sql-step.ts";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
@@ -39,7 +39,7 @@ for (const page of findTestPages(ROOT)) {
     test.skip(!!notOnCloud, notOnCloud);
     const { steps, problems } = extractSteps(page.file, {
       root: ROOT,
-      vars: page.vars,
+      vars: withTestId(page.vars, testId(page.rel)),
     });
     problems.unshift(...page.problems);
     if (problems.length) {
@@ -91,6 +91,6 @@ for (const page of findTestPages(ROOT)) {
     await session.close();
     session = undefined;
     // A failed test keeps its database, for inspection, until the next run of the page.
-    await releaseDatabase(database);
+    await releaseDatabase(database, page.rel);
   });
 }
