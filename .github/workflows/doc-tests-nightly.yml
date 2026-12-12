@@ -28,6 +28,13 @@ on:
         type: choice
         options: [all, local, machines, cloud, console]
         default: all
+      fail_on_purpose:
+        description: >-
+          Make one harmless Console test fail on purpose in each Console job
+          (tests/docs/console/fail-on-purpose.spec.ts), to check the upload
+          of the encrypted screenshots of failed tests.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -73,9 +80,10 @@ jobs:
 
   # The Console tests (tests/docs/console/): a browser logs in to Tiger Cloud
   # Console with a password and walks the procedures of the pages, on a new
-  # docs-ci- service that the run creates and deletes. The logs are public, so
-  # the job uploads no trace, screenshot or video, and the tests print no text
-  # of the page.
+  # docs-ci- service that the run creates and deletes. The logs and the
+  # artifacts are public, so the tests print no text of the page, and the job
+  # uploads no trace and no video. It uploads the screenshots of failed tests
+  # only in an AES-256 zip (pack-screenshots.sh).
   console:
     name: Console tests (Tiger Cloud)
     if: ${{ inputs.target != 'local' && inputs.target != 'cloud' && inputs.target != 'machines' }}
@@ -102,7 +110,7 @@ jobs:
 
       - uses: ./.github/actions/setup-toolchain
         with:
-          tools: node,pnpm
+          tools: node,pnpm,7zip
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -118,11 +126,37 @@ jobs:
           TIGER_PUBLIC_KEY: ${{ secrets.TIGER_PUBLIC_KEY }}
           TIGER_SECRET_KEY: ${{ secrets.TIGER_SECRET_KEY }}
           DOCTEST_PROJECT_ID: ${{ vars.DOCTEST_PROJECT_ID }}
+          # A manual run can make one test fail on purpose (fail-on-purpose.spec.ts).
+          DOCS_TEST_CONSOLE_FAIL_ON_PURPOSE: ${{ inputs.fail_on_purpose && 'true' || '' }}
         # The URLs of Console hold the ID of the project. The secrets are
         # masked already.
         run: |
           echo "::add-mask::$DOCTEST_PROJECT_ID"
           pnpm test:console
+
+      # A failed test leaves a screenshot (tests/docs/console/playwright.config.ts).
+      # A screenshot can show an email, a connection string or a key, and the
+      # artifacts of a public repository are public. So this step packs the
+      # screenshots into one zip with AES-256 encryption and deletes the PNG
+      # files, and the next step uploads only the zip, for 7 days. No other
+      # step uploads test-results. Without the password, the job uploads
+      # nothing and says so.
+      - name: Pack the screenshots of failed tests
+        id: screenshots
+        if: ${{ failure() }}
+        env:
+          DOCS_TEST_ARTIFACT_PASSWORD: ${{ secrets.DOCS_TEST_ARTIFACT_PASSWORD }}
+        run: tests/docs/console/pack-screenshots.sh tests/docs/test-results/console "$RUNNER_TEMP/console-screenshots-aws.zip"
+
+      - name: Upload the encrypted screenshots
+        if: ${{ failure() && steps.screenshots.outputs.archive }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: console-screenshots-aws
+          path: ${{ steps.screenshots.outputs.archive }}
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
 
   # The pages with shell fences on the machines that do not run on pull
   # requests (tests/docs/lib/machines.ts), one job for each machine. Each job

@@ -2,8 +2,10 @@
 // Console. See tests/docs/README.md. `pnpm test:docs` does not run them and starts no browser.
 //
 // The repository and its Actions logs are public, and Console shows emails, connection strings
-// and keys. So this config records no trace, screenshot or video, and it keeps the text of the
-// page out of the error files.
+// and keys. So this config records no trace and no video, and it keeps the text of the page out
+// of the error files. In CI, it takes a screenshot of each failed test: the nightly workflow packs
+// the screenshots into a zip with AES-256 encryption, deletes them, and uploads only the zip
+// (pack-screenshots.sh).
 
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -57,7 +59,7 @@ export default defineConfig<{ serviceKey: ServiceKey }>({
     actionTimeout: 20_000,
     navigationTimeout: 60_000,
     trace: trace ? "on" : "off",
-    screenshot: "off",
+    screenshot: process.env.CI ? "only-on-failure" : "off",
     video: "off",
   },
   projects: [
