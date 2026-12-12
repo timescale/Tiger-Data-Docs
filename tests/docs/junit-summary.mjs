@@ -37,8 +37,8 @@ export function summarize(xml) {
     );
     const failure = /<(?:error|failure) message="([^"]*)"/.exec(body);
     const message = failure ? unescape(failure[1]) : "";
-    // The pages: sql.spec.ts runs them.
-    if (attribute.classname !== "sql.spec.ts") {
+    // The pages: sql.spec.ts runs the SQL pages, shell.spec.ts the pages with a machine.
+    if (attribute.classname !== "sql.spec.ts" && attribute.classname !== "shell.spec.ts") {
       // The setup, the teardown, and the tests of the harness. A failure of one of them fails the
       // run, so the summary lists it.
       if (failure)
