@@ -1,5 +1,10 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 import { cannotBoot, enabledMachines, MACHINES, skipReason } from "./machines.ts";
+
+const DOCKERFILES = fileURLToPath(new URL("../machines", import.meta.url));
 
 const HOSTS = Object.keys(MACHINES).filter((name) => MACHINES[name].kind === "host");
 
@@ -50,4 +55,23 @@ test("the windows machine skips with a reason unless the list names it on Window
   expect(skipReason("ubuntu", {}, "linux")).toBe(
     "the ubuntu machine runs only when DOCS_TEST_MACHINES names it",
   );
+});
+
+// The runners pull Docker Hub images through their registry cache. An image of another registry
+// does not use the cache, and that registry can refuse a pull.
+test("each machine image starts from a Docker Hub image", () => {
+  const files = readdirSync(DOCKERFILES).filter((name) => name.endsWith(".Dockerfile"));
+  expect(files.length).toBeGreaterThan(0);
+  for (const file of files) {
+    const from = readFileSync(join(DOCKERFILES, file), "utf8")
+      .split("\n")
+      .filter((line) => /^FROM\s/i.test(line))
+      .map((line) => line.split(/\s+/)[1]);
+    expect(from.length, `${file} has a FROM line`).toBeGreaterThan(0);
+    for (const image of from) {
+      // A registry host has a dot or a port in the part before the first slash.
+      const first = image.includes("/") ? image.split("/")[0] : "";
+      expect(/[.:]/.test(first) || first === "localhost", `${file}: ${image}`).toBe(false);
+    }
+  }
 });
