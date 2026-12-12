@@ -1,9 +1,9 @@
 // The page creates a service in the wizard of Console and connects to it. The test creates its own
 // service, with a docs-ci- name that it types, and deletes it after the test, also after a failure.
 //
-// What the old plan proved: the wizard creates a service; the config file that the wizard gives
+// What the test proves: the wizard creates a service; the config file that the wizard gives
 // holds a service URL that psql connects with; the new service answers SQL in psql and in SQL
-// Editor, as tsdbadmin, in tsdb, with TimescaleDB. The test proves the same with the page's own
+// Editor, as tsdbadmin, in tsdb, with TimescaleDB. It uses the page's own
 // controls and fences.
 
 import { randomBytes } from "node:crypto";

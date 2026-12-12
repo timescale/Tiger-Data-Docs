@@ -1,9 +1,9 @@
 // The page is a partial: the fork pages for AWS and Azure render it.
 //
-// What the old plan proved: Console forks a service, and the fork shows in `Services` with the
+// What the test proves: Console forks a service, and the fork shows in `Services` with the
 // name of the service that it comes from; the recovery fork form asks for the point of recovery
 // and the UTC offset; `Create credentials` gives a public key and a secret key for the CI/CD
-// secret. The test proves the same on the run's own service ("replicas" lane, see
+// secret. It uses the run's own service ("replicas" lane, see
 // playwright.config.ts). The fork gets a docs-ci- name that the test types, so the guard lets the
 // create through, and the API deletes the fork by the ID that Console gives, also after a failure.
 //

@@ -1,10 +1,10 @@
 // The page is a partial. The strict SSL pages for AWS and Azure render it.
 //
-// What the old plan proved: psql connects with sslmode=verify-full against the trust store of the
+// What the test proves: psql connects with sslmode=verify-full against the trust store of the
 // system; the page's openssl command writes the certificate bundle; whatsmychaincert.com makes the
 // full chain from it; psql connects with sslmode=verify-full against that chain; the issuer is
-// Google Trust Services; the connection uses SSL. The test proves the same on the run's service,
-// with the page's commands, in the terminal of a reader.
+// Google Trust Services; the connection uses SSL. It uses the run's service,
+// the page's commands, and the terminal of a reader.
 //
 // Not run: "Copy the bundle to your clipboard" (pbcopy, xclip, clip.exe). The terminal has no
 // clipboard, so the test pastes the file into the box of the site.

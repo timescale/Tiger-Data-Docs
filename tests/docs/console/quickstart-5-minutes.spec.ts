@@ -1,9 +1,9 @@
-// What the old plan proved: SQL Editor and psql with the service URL both connect to a service,
+// What the test proves: SQL Editor and psql with the service URL both connect to a service,
 // and the SQL of step 3 creates a hypertable, inserts three rows of one office sensor that span two
-// hours, and reads them. The test proves the same on the run's service, with the page's fences.
+// hours, and reads them. It uses the run's service, and the page's fences.
 //
 // Step 1 creates a service in the wizard, as the create-service page does. Its spec covers the
-// wizard, so this test starts with a service that exists, as the old plan did.
+// wizard, so this test starts with a service that exists.
 
 import { bindPage } from "../lib/labels.ts";
 import {

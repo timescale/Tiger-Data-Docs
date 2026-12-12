@@ -1,6 +1,6 @@
 // The page is a partial: the members pages for AWS and Azure render it.
 //
-// What the old plan proved: `Members` > `Invite new member` invites an address; `Resend
+// What the tests prove: `Members` > `Invite new member` invites an address; `Resend
 // invitation` sends it again; `⋮` > `Remove` removes the invitation; the `⋮` menu of a member
 // offers `Transfer project ownership`; the role of a member changes in the drop-down of the row;
 // `Security` > `Authentication` shows `Enhanced authentication`.

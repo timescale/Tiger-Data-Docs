@@ -1,9 +1,9 @@
 // The page is a partial. The connection pooling pages for AWS and Azure render it.
 //
-// What the old plan proved: Console adds a pooler; a role that the page creates connects through
+// What the test proves: Console adds a pooler; a role that the page creates connects through
 // the pooler with the page's command, and gets the statement_timeout of the page; tsdbadmin reads
-// the statistics of pgBouncer; Console removes the pooler. The test proves the same on the run's
-// service, with the page's fences and controls.
+// the statistics of pgBouncer; Console removes the pooler. It uses the run's
+// service, and the page's fences and controls.
 
 import { randomBytes } from "node:crypto";
 import type { Page } from "@playwright/test";

@@ -1,6 +1,6 @@
 // The test runs on the "replicas" service of the run, after the HA and read scaling specs.
 //
-// What the old plan proved, and how the test proves it now:
+// What the test proves, and how:
 // - The psql tab loads the sample data: the page's connection command, the two tables, direct
 //   compress and the two \COPY statements, in the terminal of a reader, then a quick look.
 // - Continuous aggregates: the page's view, refresh policy and query (the test runs them in psql:

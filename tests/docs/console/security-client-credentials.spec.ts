@@ -1,6 +1,6 @@
 // The page is a partial: the client credentials pages for AWS and Azure render it.
 //
-// What the old plan proved: `Settings` > `Create credentials` gives a `Public key` and a
+// What the tests prove: `Settings` > `Create credentials` gives a `Public key` and a
 // `Secret key`; `Rename credential` gives the credential a new name; `Delete` deletes it after
 // the reader types its name. The first test reads the settings page and creates nothing. The
 // second test proves the rest with a real credential, only when DOCS_TEST_PROJECT_ACTIONS is

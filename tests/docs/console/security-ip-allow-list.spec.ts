@@ -1,7 +1,7 @@
 // The page is a partial: the IP allow list pages for AWS and Azure render it.
 //
-// What the old plan proved: Console creates an IP allow list with a range, and attaches it to a
-// service with `Apply` and the word `APPLY`. The test proves the same on the run's own service,
+// What the test proves: Console creates an IP allow list with a range, and attaches it to a
+// service with `Apply` and the word `APPLY`. It uses the run's own service,
 // and it proves that the list works: while the list is on the service, psql from the test cannot
 // connect, and after the test removes the list, psql connects again.
 //
