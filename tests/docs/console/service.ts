@@ -1,0 +1,101 @@
+// The Tiger Cloud services of a Console run. A setup creates each through the API (lib/cloud.ts),
+// the specs open it in Console by its exact name, and its teardown deletes it.
+//
+// The project holds services that other people use. So a spec gets a service only from
+// readService(), which refuses a name that does not start with docs-ci-, and lib/cloud.ts deletes
+// only such a service.
+
+import { randomBytes } from "node:crypto";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  cloudClient,
+  isTestService,
+  PREFIX,
+  readCredentials,
+} from "../lib/cloud.ts";
+
+// The key of a service of the run. The config sets it for each project.
+export type ServiceKey = "main";
+
+// The variable that names an existing docs-ci- service for each key. The run uses that service
+// and does not delete it: a developer keeps one service while writing a spec.
+const REUSE: Record<ServiceKey, string> = {
+  main: "DOCS_TEST_CONSOLE_SERVICE",
+};
+
+export interface TestService {
+  id: string;
+  name: string;
+  created: boolean; // false for a service that REUSE names: the run does not delete it
+}
+
+// The setup, the specs and the teardown run in different processes. playwright.config.ts gives
+// them one run name, so they read the same file. The file holds no secret.
+function serviceFile(key: ServiceKey): string {
+  const run = process.env.DOCS_TEST_CONSOLE_RUN;
+  if (!run)
+    throw new Error(
+      "DOCS_TEST_CONSOLE_RUN is not set; run the tests with `pnpm test:console`",
+    );
+  return join(tmpdir(), `${run}-${key}.json`);
+}
+
+function checked(service: TestService): TestService {
+  if (!isTestService(service.name))
+    throw new Error(
+      `refused to use service ${service.id}: its name does not start with "${PREFIX}"`,
+    );
+  return service;
+}
+
+// Create the service of this key, or take the one that its REUSE variable names, and wait until
+// it is READY.
+export async function createService(key: ServiceKey): Promise<TestService> {
+  const client = cloudClient(readCredentials());
+  const reuse = process.env[REUSE[key]];
+  let service: TestService;
+  if (reuse) {
+    const found = (await client.listServices()).find((s) => s.name === reuse);
+    if (!found)
+      throw new Error(`${REUSE[key]}: no service is named "${reuse}"`);
+    service = checked({ id: found.service_id, name: reuse, created: false });
+  } else {
+    const name = `${PREFIX}${randomBytes(4).toString("hex")}`;
+    const created = await client.createService(name);
+    service = checked({ id: created.service_id, name, created: true });
+  }
+  // Write the file first, so the teardown can delete the service when the wait fails.
+  writeFileSync(serviceFile(key), JSON.stringify(service));
+  await client.waitForReady(service.id);
+  return service;
+}
+
+export function readService(key: ServiceKey): TestService {
+  return checked(JSON.parse(readFileSync(serviceFile(key), "utf8")));
+}
+
+// Delete the service of this key, with its read replica sets and HA replicas, if this run created
+// it.
+export async function deleteService(
+  key: ServiceKey,
+): Promise<string | undefined> {
+  let service: TestService;
+  try {
+    service = readService(key);
+  } catch (error) {
+    // No file: the setup did not get as far as creating a service.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+  if (service.created) {
+    // The API refuses to delete a service with a read replica set, so delete those first. The HA
+    // replicas go with the service.
+    const client = cloudClient(readCredentials());
+    await client.deleteReplicaSets(service.id);
+    await client.deleteService(service.id);
+  }
+  rmSync(serviceFile(key));
+  return service.created ? `deleted ${service.name}` : `kept ${service.name}`;
+}

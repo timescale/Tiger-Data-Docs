@@ -1,0 +1,83 @@
+// The Console tests: one spec for each page or partial whose procedure happens in Tiger Cloud
+// Console. See tests/docs/README.md. `pnpm test:docs` does not run them and starts no browser.
+//
+// The repository and its Actions logs are public, and Console shows emails, connection strings
+// and keys. So this config records no trace, screenshot or video, and it keeps the text of the
+// page out of the error files.
+
+import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
+import { defineConfig, type ReporterDescription } from "@playwright/test";
+import { CONSOLE_URL, ENV_FILE, STATE_FILE } from "./auth.ts";
+import type { ServiceKey } from "./service.ts";
+
+// A local run reads the credentials from a git-ignored file. CI sets them in the environment,
+// and a value in the environment wins over the file.
+if (existsSync(ENV_FILE)) process.loadEnvFile(ENV_FILE);
+
+// The setup, the specs and the teardown run in different processes. They get the environment of
+// the main process, so they all read the same service file (see service.ts).
+process.env.DOCS_TEST_CONSOLE_RUN ??= `docs-console-${randomBytes(4).toString("hex")}`;
+
+// Without this, Playwright writes an accessibility snapshot of the whole page, with all its text,
+// to error-context.md next to a failure.
+process.env.PLAYWRIGHT_NO_COPY_PROMPT = "1";
+
+// A trace holds the cookies of the session, the request headers and the text of each page. A
+// developer can turn traces on locally, never in CI.
+const trace = process.env.DOCS_TEST_CONSOLE_TRACE === "on";
+if (trace && process.env.CI)
+  throw new Error(
+    "DOCS_TEST_CONSOLE_TRACE is for local runs only: a trace holds the session cookies",
+  );
+
+const reporter: ReporterDescription[] = [
+  ["list"],
+  ["junit", { outputFile: "../test-results/console-junit.xml" }],
+];
+if (process.env.GITHUB_ACTIONS) reporter.push(["github"]);
+
+export default defineConfig<{ serviceKey: ServiceKey }>({
+  testDir: ".",
+  outputDir: "../test-results/console",
+  // One test at a time: the specs share one login and one service, and Console keeps the text of
+  // the SQL editor for each user and service.
+  workers: 1,
+  forbidOnly: !!process.env.CI,
+  retries: 0,
+  timeout: 120_000,
+  expect: { timeout: 20_000 },
+  // Stop before the 30-minute limit of the job in .github/workflows/doc-tests-nightly.yml, so the
+  // teardown deletes the service.
+  globalTimeout: 25 * 60_000,
+  reporter,
+  use: {
+    baseURL: CONSOLE_URL,
+    viewport: { width: 1440, height: 900 },
+    actionTimeout: 20_000,
+    navigationTimeout: 60_000,
+    trace: trace ? "on" : "off",
+    screenshot: "off",
+    video: "off",
+  },
+  projects: [
+    { name: "login", testMatch: "login.setup.ts" },
+    {
+      name: "service",
+      testMatch: "service.setup.ts",
+      teardown: "service teardown",
+      use: { serviceKey: "main" },
+    },
+    {
+      name: "service teardown",
+      testMatch: "service.teardown.ts",
+      use: { serviceKey: "main" },
+    },
+    {
+      name: "console",
+      testMatch: "*.spec.ts",
+      dependencies: ["login", "service"],
+      use: { storageState: STATE_FILE, serviceKey: "main" },
+    },
+  ],
+});
