@@ -344,8 +344,20 @@ export async function openSqlEditor(
       await page.keyboard.insertText(sql);
       // A write that misses leaves the last statement in the editor. Then it must not run.
       await expect(editor).toContainText(sql);
+      // The result must be the result of this click. The status of the last statement can stay on
+      // the page for a moment after the click. But Console makes the new run, with the status
+      // "Compiling..." or "Querying...", before it sends the statement (the Console bundle). So
+      // when the statement of this click goes out, the status on the page is of this run.
+      const sent = page.waitForRequest(
+        (request) =>
+          request.method() === "POST" &&
+          /^\/api\/execute(Session)?Query$/.test(
+            new URL(request.url()).pathname,
+          ),
+        { timeout: 60_000 },
+      );
       await panel.getByRole("button", { name: runLabel, exact: true }).click();
-      // The click replaces the last result with "Querying...", so the result below is new.
+      await sent;
       await expect(panel.getByText(/^(Success|Failed)$/)).toBeVisible({
         timeout: 60_000,
       });
