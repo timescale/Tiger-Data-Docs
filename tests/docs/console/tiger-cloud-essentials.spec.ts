@@ -72,6 +72,39 @@ const TIME = doc.label("time");
 const PROCESS_FILE = doc.label("Process file");
 const CRYPTO_ASSETS = doc.label("crypto_assets");
 
+// "Upload a file using Tiger Console" has the same steps for a CSV file from a local machine. The
+// test of the Console tab runs them, so its labels must be on that page too.
+const LOCAL =
+  "Select your service in Console, then click Actions > Import data > Import from your computer > From a local machine";
+const FROM_S3 =
+  "Select your service in Console, then click Actions > Import data > Import from S3 > From S3";
+const importPage = bindPage("src/content/docs/migrate/import-console.mdx", {
+  covers: [`${LOCAL} > From CSV`],
+  skips: {
+    [`${LOCAL} > From Parquet`]: "the test imports CSV files only",
+    [`${LOCAL} > From a text file`]: "the test imports CSV files only",
+    [`${FROM_S3} > From CSV`]: "it needs an S3 bucket that Console can read",
+    [`${FROM_S3} > From Parquet`]:
+      "it needs an S3 bucket that Console can read",
+  },
+});
+for (const label of [
+  ACTIONS,
+  IMPORT_DATA,
+  FROM_COMPUTER,
+  DELIMITER,
+  SKIP_HEADERS,
+  NEXT_STEP,
+  DESTINATION,
+  NEW_TABLE,
+  TABLE,
+  COLUMN_MAPPING,
+  HYPERTABLE_PARTITION,
+  PROCESS_FILE,
+  "Continue",
+])
+  importPage.label(label);
+
 // Small files with the names and the columns of the sample data, which the test writes.
 const TICK_FILE = "tutorial_sample_tick.csv";
 const TICK_ROWS = `time,symbol,price,day_volume
@@ -514,3 +547,6 @@ test.afterEach(async ({ page, service }) => {
   await openServiceOverview(page, service);
   await removeHaReplica(page, service, ha);
 });
+
+// The parts of covered procedures, and the instructions outside a procedure, that no test runs.
+test.skip("Upload a file using Tiger Console, From CSV, click Explorer to find the data: the test reads the rows with psql", () => {});
