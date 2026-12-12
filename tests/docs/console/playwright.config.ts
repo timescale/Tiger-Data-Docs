@@ -37,9 +37,15 @@ if (trace && process.env.CI)
     "DOCS_TEST_CONSOLE_TRACE is for local runs only: a trace holds the session cookies",
   );
 
-// The specs of the "replicas" lane: the specs that add an HA replica or a read replica set to the
-// service of the lane. The lane runs one spec at a time.
-const REPLICA_SPECS = ["ha-high-availability.spec.ts", "ha-read-scaling.spec.ts"];
+// The specs of the "replicas" lane. Each spec that makes a service beside the two services of the
+// run is in this lane: the wizard makes one, and read scaling makes a read replica set. The lane
+// runs one spec at a time, so at most three docs-ci- services exist at once. The wizard spec uses
+// no service of the run (it sets serviceKey "none").
+const REPLICA_SPECS = [
+  "create-service.spec.ts",
+  "ha-high-availability.spec.ts",
+  "ha-read-scaling.spec.ts",
+];
 
 const reporter: ReporterDescription[] = [
   ["list"],
@@ -107,8 +113,8 @@ export default defineConfig<{ serviceKey: ServiceKey }>({
       workers: 1,
       use: { storageState: STATE_FILE, serviceKey: "main" },
     },
-    // The specs that make a replica take the longest. They run on their own service, beside the
-    // other specs.
+    // The specs that make a service or a replica take the longest. They run on their own service,
+    // beside the other specs.
     {
       name: "console replicas",
       testMatch: REPLICA_SPECS,
