@@ -301,7 +301,9 @@ step. The test needs `python3` on this computer for the terminal (`lib/pty-bridg
 When a command opens `psql`, the next `sql` fences go to that psql, as a reader types them, until
 a shell fence comes. A shell fence that starts with a backslash (`\password postgres`) goes to
 psql too. Any other shell fence quits psql first. A `sql` fence when no psql is open runs in a
-psql of its own, on the `postgres` database of the machine.
+psql of its own, on the `postgres` database of the machine. A fence in `<TestOnly>`, and a fence
+with `expect=rows` or `expect=no-rows`, always run in that psql of their own, as the superuser:
+they do not see the user, the database or the open transaction of the psql that the page opened.
 
 A command that asks a question waits for an answer. Give the answers in the fence meta. The test
 types the reply each time the prompt text appears. `<Enter>`, `<Ctrl-C>` and `<Ctrl-D>` are keys.
