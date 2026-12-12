@@ -2,7 +2,7 @@
 name: write-doc-test
 description: Make a docs page testable, or fix its test. Opt the page in with `test:` frontmatter, mark its code fences, add hidden fixtures and checks in a TestOnly block, or bind a Console spec to the page. Use when a page needs a test, when a doc test fails, or when asked to "test this page" or "make this page testable".
 user-invocable: true
-allowed-tools: Read, Grep, Glob, Edit, Write, Bash(pnpm test:docs:*), Bash(pnpm test:console:*), Bash(pnpm build:*), Bash(pnpm lint:content:*), Bash(pnpm lint:prose:*)
+allowed-tools: Read, Grep, Glob, Edit, Write, Bash(pnpm test:docs:*), Bash(pnpm test:console --list:*), Bash(pnpm build:*), Bash(pnpm lint:content:*), Bash(pnpm lint:prose:*)
 argument-hint: "[page path or docs URL]"
 effort: high
 ---
