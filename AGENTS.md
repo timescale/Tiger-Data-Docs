@@ -160,7 +160,7 @@ Use root-absolute internal links of the form `/section/page`, with no `.mdx` ext
 ### Before you finish
 
 - Run `pnpm build` to compile every page (it fails on MDX or component errors).
-- Run `pnpm lint:prose` to check changed files against the style rules (requires Vale locally: `brew install vale`).
+- Run `pnpm lint:prose` to check changed files against the style rules (requires Vale locally: `mise install vale` or `brew install vale`).
 - When you introduce a new term, add a glossary entry in `src/lib/glossary-data.ts`.
 - Task-specific authoring skills live in `.claude/skills/` (for example, writing a tutorial or an integration guide). Use them when they fit.
 
