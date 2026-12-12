@@ -146,6 +146,15 @@ pg_dump -U <SOURCE_DB_USERNAME> -W \
 ```
 </NumberedItem>
 <NumberedItem title={`Restore the dumped data from the dump_pre_data.bak file into your ${C.SELF_LONG} instance`}>
+<TestOnly>
+The server of the machine writes each error to `/tmp/postgres.log`. The check after the restore
+reads the log from this point.
+
+```bash user=postgres
+wc -c < /tmp/postgres.log > pre_data_restore.offset
+```
+</TestOnly>
+
 To avoid permissions errors, include the `--no-owner` flag:
 
 ```bash answer="Password: => <PASSWORD>" expect=error error="_materialized_hypertable_"
@@ -153,6 +162,17 @@ pg_restore -U <USERNAME> -W \
 -h <HOST> -p <PORT> --no-owner -Fc \
 -v -d <DATABASE> dump_pre_data.bak
 ```
+
+<TestOnly>
+The restore gets only the errors that the troubleshooting section says to ignore: `already exists`,
+and one error for the one continuous aggregate. The check shows each other error.
+
+```bash user=postgres
+tail -c +"$(($(cat pre_data_restore.offset) + 1))" /tmp/postgres.log | grep 'ERROR:' > pre_data_restore.errors || true
+if grep -v -e 'already exists' -e '_materialized_hypertable_' pre_data_restore.errors; then false; fi
+test "$(grep -c '_materialized_hypertable_' pre_data_restore.errors)" = 1
+```
+</TestOnly>
 </NumberedItem>
 </NumberedList>
 
@@ -341,6 +361,14 @@ pg_dump -U <SOURCE_DB_USERNAME> -W \
 ```
 </NumberedItem>
 <NumberedItem title={`Restore the dumped schema post-data from the dump_post_data.dump file into your ${C.SELF_LONG} instance`}>
+<TestOnly>
+The check after the restore reads the log of the server from this point.
+
+```bash user=postgres
+wc -c < /tmp/postgres.log > post_data_restore.offset
+```
+</TestOnly>
+
 Using your connection details. To avoid permissions errors, include the `--no-owner` flag:
 
 ```bash answer="Password: => <PASSWORD>" expect=error error="already exists"
@@ -350,9 +378,12 @@ pg_restore -U <USERNAME> -W \
 ```
 
 <TestOnly>
-The index of the source is on the target.
+The restore gets only the error that the troubleshooting section says to ignore: `already exists`.
+The check shows each other error. The index of the source is on the target.
 
 ```bash user=postgres
+tail -c +"$(($(cat post_data_restore.offset) + 1))" /tmp/postgres.log | grep 'ERROR:' > post_data_restore.errors || true
+if grep -v 'already exists' post_data_restore.errors; then false; fi
 test "$(psql -X -d <DATABASE> -tAc "SELECT count(*) FROM pg_indexes WHERE tablename = 'fill_measurements' AND indexname = 'fill_measurements_sensor_idx'")" = 1
 ```
 </TestOnly>
