@@ -23,7 +23,9 @@ DOCS_TEST_IMAGE=timescale/timescaledb-ha:pg18 pnpm test:docs
 ```
 
 Each weekday, `.github/workflows/doc-tests-nightly.yml` runs the tests against several images, so a
-new release that breaks a page shows up in a tracking issue with the `doc-tests` label.
+new release that breaks a page shows up in a tracking issue with the `doc-tests` label. It also
+runs the pages with shell fences on each machine that does not run by default (see
+[Pages with shell fences](#pages-with-shell-fences)).
 
 To use a server of your own, set `DOCS_TEST_PGURL` to a `postgres://` URL. The tests then use the
 `psql` on your machine and create one database for each page on that server, and they ignore
@@ -281,7 +283,7 @@ init system, `sudo` and a time zone, and nothing else: the guide must install ea
 uses. The `source` machine is the exception: it also has what the guide to build from source lists
 as its prerequisites, and the commands of the guide build TimescaleDB. The RPM packages of TimescaleDB, the Fedora packages of PostgreSQL and the image of Arch
 Linux exist for x86_64 only, so the `redhat`, `rocky`, `fedora` and `arch` machines run as amd64:
-natively on an x64 computer, and under Rosetta on Apple silicon. The `arch` machine
+on an x64 runner in the nightly workflow, and under Rosetta on Apple silicon. The `arch` machine
 does not boot under Rosetta, because its systemd exits at start there.
 
 The `docker` machine uses the Docker of this computer, so its pages take a lock and run one at a

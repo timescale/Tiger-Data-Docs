@@ -10,7 +10,7 @@
 // A page names its machine in `test.machine`, or one machine for each variant in `test.variants`.
 // Only the `timescaledb` machine runs by default. The others are slower, or use the Docker of this
 // computer, so they run only when DOCS_TEST_MACHINES names them (a list separated by commas, or
-// `all`).
+// `all`). The nightly workflow does that.
 
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -64,8 +64,8 @@ export const MACHINES: Record<string, Spec> = {
     dockerfile: "source.Dockerfile",
   },
   // The RPM packages of TimescaleDB, the Fedora packages of PostgreSQL and the image of Arch Linux
-  // exist for x86_64 only. These machines run as amd64: natively on an x64 computer, and under
-  // Rosetta on Apple silicon.
+  // exist for x86_64 only. These machines run as amd64: natively on an x64 computer, as the
+  // nightly workflow runs them, and under Rosetta on Apple silicon.
   redhat: {
     kind: "systemd",
     description: "Red Hat UBI 9 (amd64) with systemd, sudo and the user reader",
