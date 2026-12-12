@@ -30,6 +30,19 @@ on:
           Tiger Cloud service. Empty means local.
         type: string
         default: ""
+      region:
+        description: >-
+          With the cloud target, the region of the new service, for example
+          the Azure region az-germanywestcentral. Empty means the region of the runners
+          (tests/docs/lib/cloud.ts).
+        type: string
+        default: ""
+      pages:
+        description: >-
+          Run only the pages whose path holds this text, for example
+          "tiger-cloud-azure/". Empty means all pages.
+        type: string
+        default: ""
   workflow_dispatch:
     inputs:
       image:
@@ -52,7 +65,7 @@ permissions:
 jobs:
   sql:
     # Without an image and a target, the name is the same as before the inputs existed.
-    name: SQL, ${{ inputs.target == 'cloud' && 'Tiger Cloud' || 'local TimescaleDB' }} (${{ inputs.image && format('{0}, {1}', matrix.shard, inputs.image) || matrix.shard }})
+    name: SQL, ${{ inputs.target == 'cloud' && 'Tiger Cloud' || 'local TimescaleDB' }}${{ inputs.region && format(' {0}', inputs.region) || '' }} (${{ inputs.image && format('{0}, {1}', matrix.shard, inputs.image) || matrix.shard }})
     runs-on: runs-on/fleet=linux-2cpu/env=ue1
     # An empty name means no environment. The job uses the environment only
     # for its secrets. Without `deployment: false`, it creates a deployment
@@ -102,6 +115,8 @@ jobs:
           SHARD: ${{ matrix.shard }}
           DOCS_TEST_IMAGE: ${{ inputs.image }}
           DOCS_TEST_TARGET: ${{ inputs.target }}
+          DOCS_TEST_CLOUD_REGION: ${{ inputs.region }}
+          PAGES: ${{ inputs.pages }}
           TIGER_PUBLIC_KEY: ${{ secrets.TIGER_PUBLIC_KEY }}
           TIGER_SECRET_KEY: ${{ secrets.TIGER_SECRET_KEY }}
           DOCTEST_PROJECT_ID: ${{ vars.DOCTEST_PROJECT_ID }}
@@ -120,6 +135,10 @@ jobs:
           if [ "$DOCS_TEST_TARGET" = cloud ]; then
             projects+=(--project shell)
           fi
+          # A page filter keeps the setup and the teardown of the database.
+          if [ -n "$PAGES" ]; then
+            projects+=(--grep "$PAGES")
+          fi
           pnpm test:docs "${projects[@]}" --shard "$SHARD"
 
       # The jobs of one workflow run share the artifact names. Each image and
@@ -132,10 +151,14 @@ jobs:
           INDEX: ${{ strategy.job-index }}
           IMAGE: ${{ inputs.image }}
           TARGET: ${{ inputs.target }}
+          REGION: ${{ inputs.region }}
         run: |
           name="doc-tests-junit-$INDEX"
           if [ "$TARGET" = cloud ]; then
             name="$name-cloud"
+          fi
+          if [ -n "$REGION" ]; then
+            name="$name-$REGION"
           fi
           if [ -n "$IMAGE" ]; then
             name="$name-$(printf '%s' "$IMAGE" | tr -c 'A-Za-z0-9._-' '-')"

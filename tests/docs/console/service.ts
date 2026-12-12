@@ -14,6 +14,8 @@ import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  AWS_REGION,
+  AZURE_REGION,
   cloudClient,
   isTestService,
   PREFIX,
@@ -21,14 +23,22 @@ import {
 } from "../lib/cloud.ts";
 
 // "none" is for a project whose specs need no service of the run, such as the wizard that creates
-// its own.
-export type ServiceKey = "main" | "replicas" | "none";
+// its own. "azure" is the service of the Azure lane (playwright.config.ts).
+export type ServiceKey = "main" | "replicas" | "azure" | "none";
 
 // The variable that names an existing docs-ci- service for each key. The run uses that service
 // and does not delete it: a developer keeps one service while writing a spec.
 const REUSE: Record<Exclude<ServiceKey, "none">, string> = {
   main: "DOCS_TEST_CONSOLE_SERVICE",
   replicas: "DOCS_TEST_CONSOLE_REPLICA_SERVICE",
+  azure: "DOCS_TEST_CONSOLE_AZURE_SERVICE",
+};
+
+// The region of the service of each key.
+const REGION: Record<Exclude<ServiceKey, "none">, string> = {
+  main: AWS_REGION,
+  replicas: AWS_REGION,
+  azure: AZURE_REGION,
 };
 
 export interface TestService {
@@ -71,7 +81,7 @@ export async function createService(key: ServiceKey): Promise<TestService> {
     service = checked({ id: found.service_id, name: reuse, created: false });
   } else {
     const name = `${PREFIX}${randomBytes(4).toString("hex")}`;
-    const created = await client.createService(name);
+    const created = await client.createService(name, REGION[key]);
     service = checked({ id: created.service_id, name, created: true });
   }
   // Write the file first, so the teardown can delete the service when the wait fails.
