@@ -155,17 +155,32 @@ test("create a service in the wizard, then connect to it", async ({
 
 // Delete the service that the wizard created, also after a failure or a timeout, and the config
 // file, which holds its password.
+// Delete the service of the wizard, also after a failure, and wait until the API says that it is
+// being deleted. A delete that does not go through fails the test, and says what to delete by hand.
 test.afterEach(async () => {
   if (configFile) rmSync(configFile, { force: true });
+  if (!(await created())) return;
   await expect
     .poll(
       async () => {
-        const service = await created();
-        if (service) await api().deleteService(service.id);
-        return service === undefined;
+        const left = (await api().listServices()).filter(
+          (s) =>
+            s.name === name &&
+            s.status !== "DELETING" &&
+            s.status !== "DELETED",
+        );
+        for (const service of left)
+          await api()
+            .deleteService(service.service_id)
+            .catch(() => {});
+        return left.length === 0;
       },
-      { timeout: 60_000, intervals: [5_000] },
+      {
+        message: `the service of the wizard, ${name}, is deleted. If not, delete it in Console`,
+        timeout: 300_000,
+        intervals: [5_000],
+      },
     )
-    .toBe(true)
-    .catch(() => {});
+    .toBe(true);
+  console.log(`Deleted the service of the wizard, ${name}`);
 });
