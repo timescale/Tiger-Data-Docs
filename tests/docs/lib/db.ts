@@ -64,8 +64,8 @@ function run(
 
 const url = () => process.env.DOCS_TEST_PGURL;
 
-export function containerName(): string {
-  const name = process.env.DOCS_TEST_CONTAINER;
+export function containerName(env = process.env): string {
+  const name = env.DOCS_TEST_CONTAINER;
   if (!name)
     throw new Error(
       "DOCS_TEST_CONTAINER is not set; run the tests with `pnpm test:docs`",
@@ -73,55 +73,84 @@ export function containerName(): string {
   return name;
 }
 
-// Run psql on one database. psql reads the SQL from `input` when it is given.
-export function psql(
+// The environment of each psql that the harness starts. The time zone is UTC, as on a new Tiger
+// Cloud service. A server of your own can use another time zone, and then a time without an offset,
+// or an interval of days, selects other rows. libpq sends PGTZ when it connects, so the session
+// starts in UTC, also when the server or the database sets another time zone. A SET on the page
+// changes it, as it does for a reader.
+export const PSQL_ENV = { PGTZ: "UTC" };
+
+// A psql command: the program, its arguments and its environment. `hide` removes from the output
+// what must not go to the logs. `files` tells where psql reads a file that \i names: in the
+// container of the run, or on this computer.
+export interface PsqlCommand {
+  command: string;
+  args: string[];
+  env: NodeJS.ProcessEnv;
+  hide: (text: string) => string;
+  files: "container" | "host";
+}
+
+// The psql command for one database on the target of the run.
+export function psqlCommand(
   database: string,
   args: string[],
-  input?: string,
-): Promise<Result> {
+  env: NodeJS.ProcessEnv = process.env,
+): PsqlCommand {
   const common = ["-X", "-q", "-v", "ON_ERROR_STOP=1", ...args];
-  if (target() === "cloud") {
+  // docker exec copies a variable that `-e NAME` names from its own environment, so no argument
+  // holds a value.
+  const names = (vars: object) =>
+    Object.keys(vars).flatMap((name) => ["-e", name]);
+  if (target(env) === "cloud") {
     // psql reads the connection from the environment, so no argument holds the password.
     const service = readService();
     const connection = {
+      ...PSQL_ENV,
       PGHOST: service.host,
       PGPORT: String(service.port),
       PGUSER: "tsdbadmin",
       PGPASSWORD: cloudPassword(),
       PGSSLMODE: "require",
     };
-    const names = Object.keys(connection).flatMap((name) => ["-e", name]);
     // The host name of the service changes in each run. The output that goes to the logs and to the
     // JUnit file shows a placeholder for it.
-    const hide = (text: string) => text.split(service.host).join("<host>");
-    return run(
-      "docker",
-      [
+    return {
+      command: "docker",
+      args: [
         "exec",
         "-i",
-        ...names,
-        containerName(),
+        ...names(connection),
+        containerName(env),
         "psql",
         "-d",
         database,
         ...common,
       ],
-      input,
-      { ...process.env, ...connection },
-    ).then((r) => ({ ...r, stdout: hide(r.stdout), stderr: hide(r.stderr) }));
+      env: { ...env, ...connection },
+      hide: (text) => text.split(service.host).join("<host>"),
+      files: "container",
+    };
   }
-  const server = url();
+  const server = env.DOCS_TEST_PGURL;
   if (server) {
     const target = new URL(server);
     target.pathname = `/${database}`;
-    return run("psql", ["-d", target.toString(), ...common], input);
+    return {
+      command: "psql",
+      args: ["-d", target.toString(), ...common],
+      env: { ...env, ...PSQL_ENV },
+      hide: (text) => text,
+      files: "host",
+    };
   }
-  return run(
-    "docker",
-    [
+  return {
+    command: "docker",
+    args: [
       "exec",
       "-i",
-      containerName(),
+      ...names(PSQL_ENV),
+      containerName(env),
       "psql",
       "-U",
       "postgres",
@@ -129,8 +158,21 @@ export function psql(
       database,
       ...common,
     ],
-    input,
-  );
+    env: { ...env, ...PSQL_ENV },
+    hide: (text) => text,
+    files: "container",
+  };
+}
+
+// Run psql on one database. psql reads the SQL from `input` when it is given.
+export async function psql(
+  database: string,
+  args: string[],
+  input?: string,
+): Promise<Result> {
+  const { command, args: argv, env, hide } = psqlCommand(database, args);
+  const result = await run(command, argv, input, env);
+  return { ...result, stdout: hide(result.stdout), stderr: hide(result.stderr) };
 }
 
 export async function startContainer(): Promise<void> {

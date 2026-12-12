@@ -1,6 +1,6 @@
-// Tests of the reset that runs before each page on the cloud target (see lib/db.ts). The local
-// target runs them in a new database, so a pull request checks the reset too. The cloud target
-// runs them in tsdb, as a page.
+// Tests of the database of a page (see lib/db.ts): the reset that runs before each page on the
+// cloud target, and the settings that each page gets. The local target runs them in a new
+// database, so a pull request checks them too. The cloud target runs them in tsdb, as a page.
 
 import { expect, test } from "@playwright/test";
 import {
@@ -22,6 +22,17 @@ async function run(database: string, sql: string): Promise<void> {
   const result = await psql(database, ["-c", sql]);
   if (result.code !== 0) throw new Error(`${sql} failed:\n${result.stderr}`);
 }
+
+test("psql runs in UTC, also when the database sets another time zone", async () => {
+  const database = await pageDatabase("reset.spec.ts/time-zone");
+  await run(
+    database,
+    "DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET timezone = %L', current_database(), 'Asia/Tokyo'); END $$",
+  );
+  const shown = await psql(database, ["-tA", "-c", "SHOW TimeZone"]);
+  expect(shown.stdout.trim()).toBe("UTC");
+  await releaseDatabase(database);
+});
 
 test("the reset removes an extension that creates its own schema", async () => {
   // The script of pg_repack creates the schema "repack". The image of the local target has it.

@@ -20,7 +20,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { IMAGE, type Result } from "./db.ts";
+import { IMAGE, PSQL_ENV, type Result } from "./db.ts";
 import { parseProcStat, procStatScript, type TerminalOwner } from "./session.ts";
 
 const MACHINE_DIR = fileURLToPath(new URL("../machines/", import.meta.url));
@@ -258,10 +258,23 @@ function containerMachine(
       parseProcStat((await run("docker", ["exec", name, "sh", "-c", procStatScript(pid)])).stdout),
     run: (script, as = user) =>
       run("docker", ["exec", "-i", "-u", as, "-w", home, name, "bash", "-e", "-c", script]),
+    // The environment of the psql of the harness (PSQL_ENV in lib/db.ts), with `-e NAME=value`.
     psql: (args, input) =>
       run(
         "docker",
-        ["exec", "-i", "-u", "postgres", "-w", "/tmp", name, "psql", ...PSQL, ...args],
+        [
+          "exec",
+          "-i",
+          "-u",
+          "postgres",
+          "-w",
+          "/tmp",
+          ...Object.entries(PSQL_ENV).flatMap(([key, value]) => ["-e", `${key}=${value}`]),
+          name,
+          "psql",
+          ...PSQL,
+          ...args,
+        ],
         { input },
       ),
     stop: async () => {

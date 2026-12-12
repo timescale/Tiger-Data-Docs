@@ -179,6 +179,9 @@ The site build removes each `<TestOnly>` with the remark plugin
 - Every page gets a new, empty database. On Tiger Cloud, it gets `tsdb` after a reset.
 - Each fence runs in its own `psql -v ON_ERROR_STOP=1` session, so `SET` and transactions do not
   carry over from one fence to the next.
+- Each psql of the test runs with the time zone UTC, as on a new Tiger Cloud service, also on a
+  server of your own with another time zone. The test sets `PGTZ` (`PSQL_ENV` in `lib/db.ts`), so
+  a page needs no fixture for it. A `SET timezone` on the page changes it, as for a reader.
 - With `DOCS_TEST_PGURL`, a failed page keeps its database until the next run, so you can look at
   it. The container is removed at the end of every run.
 
