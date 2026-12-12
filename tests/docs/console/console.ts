@@ -368,6 +368,10 @@ export async function openSqlEditor(
           ),
         { timeout: 60_000 },
       );
+      // When the click fails, the step fails there, and nothing waits for the statement. Mark the
+      // wait as handled, so that its time-out later does not fail the test outside that step: a
+      // retry loop such as expectQuery then tries again.
+      sent.catch(() => {});
       await panel.getByRole("button", { name: runLabel, exact: true }).click();
       await sent;
       await expect(panel.getByText(/^(Success|Failed)$/)).toBeVisible({
@@ -464,14 +468,19 @@ export async function expectRestarted(
 }
 
 // Run a query that returns one row when the check passes. Try again on a new load of the page
-// until it does.
+// until it does. Each attempt passes only when the click on `Run` sends the statement and the
+// statement comes back with Success and one row (SqlEditor.run). While the service restarts, an
+// attempt can fail: the `Run` button does not take the click, or Console sends no statement. When
+// the check needed more than one attempt, say so in the log, with the number of attempts.
 export async function expectQuery(
   page: Page,
   service: TestService,
   sql: string,
   timeout: number,
 ): Promise<void> {
+  let attempts = 0;
   await expect(async () => {
+    attempts++;
     await openServiceOverview(page, service);
     const editor = await openSqlEditor(page, "SQL Editor", service);
     await editor.run(sql, 1);
@@ -479,6 +488,8 @@ export async function expectQuery(
     timeout,
     intervals: [5_000, 10_000],
   });
+  if (attempts > 1)
+    console.log(`The service answered in SQL Editor on attempt ${attempts}`);
 }
 
 // Open the react-select drop-down that sits in `box` and choose `option`. The select has no name of
