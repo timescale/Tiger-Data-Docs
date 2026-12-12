@@ -427,6 +427,16 @@ test("lets a drawer run its statement on the run's own service only", () => {
   );
 });
 
+test("refuses a mutation without a name", () => {
+  for (const text of [
+    "mutation { deleteService(id: 1) }",
+    "mutation($id: ID!) { x }",
+  ])
+    expect(
+      refusal("POST", `${API}/query`, call({ variables: {}, query: text })),
+    ).toBe("mutation ");
+});
+
 test("refuses a call that it cannot read, and any other write", () => {
   expect(refusal("POST", `${API}/query`, "not json")).toBe(
     "an /api/query call that is not JSON",

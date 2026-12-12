@@ -81,7 +81,7 @@ SELECT 1 FROM conditions HAVING count(*) = 4
 ```
 </TestOnly>
 
-If you `INSERT` unsorted data, call [`convert_to_columnstore('<chunk_name>', recompress => true)`](/reference/timescaledb/hypercore/convert_to_columnstore)
+If you `INSERT` unsorted data, call [`convert_to_columnstore('<CHUNK_NAME>', recompress => true)`](/reference/timescaledb/hypercore/convert_to_columnstore)
 on the {C.CHUNK} to reorder and optimize your data.
 
 ## Insert and return data
@@ -110,7 +110,7 @@ time                          | location | temperature | humidity
 (1 row)
 ```
 
-If you `INSERT` unsorted data, call [`convert_to_columnstore('<chunk_name>', recompress => true)`](/reference/timescaledb/hypercore/convert_to_columnstore)
+If you `INSERT` unsorted data, call [`convert_to_columnstore('<CHUNK_NAME>', recompress => true)`](/reference/timescaledb/hypercore/convert_to_columnstore)
 on the {C.CHUNK} to reorder and optimize your data.
 
 <TestOnly>
@@ -215,7 +215,7 @@ Cloud, psql runs in the container of the test, so the server cannot read this fi
 </TestOnly>
 
 <Callout variant="note">
-On {C.CLOUD_LONG}, `COPY ... FROM '<file>'` and `COPY ... FROM PROGRAM` are not available: the database user cannot read files or run programs on the server. Load a file from your own machine with the psql `\copy` command instead, which streams the file through standard input:
+On {C.CLOUD_LONG}, `COPY ... FROM '<FILE>'` and `COPY ... FROM PROGRAM` are not available: the database user cannot read files or run programs on the server. Load a file from your own machine with the psql `\copy` command instead, which streams the file through standard input:
 
 ```sql
 \copy conditions(time, location, temperature, humidity) FROM 'data.csv' WITH (FORMAT CSV, HEADER)
@@ -228,7 +228,7 @@ SELECT 1 FROM conditions WHERE time = '2026-01-04 00:00:00+00' AND location = 'o
 ```
 </TestOnly>
 
-If you `COPY` unsorted data, call [`convert_to_columnstore('<chunk_name>', recompress => true)`](/reference/timescaledb/hypercore/convert_to_columnstore)
+If you `COPY` unsorted data, call [`convert_to_columnstore('<CHUNK_NAME>', recompress => true)`](/reference/timescaledb/hypercore/convert_to_columnstore)
 on the {C.CHUNK} to reorder and optimize your data.
 
 ### Skip {C.CAGG} invalidation during bulk loads
@@ -241,10 +241,13 @@ skip it for the current session or transaction, set `timescaledb.skip_cagg_inval
 `SET LOCAL` inside a transaction so the setting reverts automatically when the transaction ends:
 
 <TestOnly>
+A continuous aggregate that counts the rows of each day, refreshed before the load.
+
 ```sql
 CREATE MATERIALIZED VIEW conditions_daily WITH (timescaledb.continuous) AS
-  SELECT time_bucket('1 day', time) AS day, avg(temperature) AS avg_temp FROM conditions GROUP BY day
+  SELECT time_bucket('1 day', time) AS day, avg(temperature) AS avg_temp, count(*) AS readings FROM conditions GROUP BY day
   WITH NO DATA;
+CALL refresh_continuous_aggregate('conditions_daily', NULL, NULL);
 ```
 </TestOnly>
 
@@ -255,6 +258,18 @@ COPY conditions FROM '/path/to/data.csv' WITH (FORMAT CSV, HEADER);
 COMMIT;
 ```
 
+<TestOnly>
+The load added the two rows of the file again. A normal refresh does not see them.
+
+```sql
+CALL refresh_continuous_aggregate('conditions_daily', NULL, NULL);
+```
+
+```sql expect=rows skipCloud="checks rows that a COPY from a file loads, which Tiger Cloud does not run"
+SELECT 1 FROM conditions_daily WHERE day = '2026-01-01' AND readings = 2
+```
+</TestOnly>
+
 Because no invalidations are recorded, a normal refresh treats the loaded buckets as up-to-date. After
 the load, refresh the time ranges you touched with `force => true` to bring each {C.CAGG} back in sync:
 
@@ -263,14 +278,14 @@ CALL refresh_continuous_aggregate('conditions_daily', '<LOAD_START>', '<LOAD_END
 ```
 
 <TestOnly>
-The second load added the two rows of the file again, and the refresh counts all four.
+The table has four rows for the day, and the forced refresh counts all four.
 
 ```sql expect=rows skipCloud="checks rows that a COPY from a file loads, which Tiger Cloud does not run"
 SELECT 1 FROM conditions WHERE time >= '2026-01-01' AND time < '2026-01-02' HAVING count(*) = 4
 ```
 
 ```sql expect=rows skipCloud="checks rows that a COPY from a file loads, which Tiger Cloud does not run"
-SELECT 1 FROM conditions_daily WHERE day = '2026-01-01' AND avg_temp = 73.5
+SELECT 1 FROM conditions_daily WHERE day = '2026-01-01' AND readings = 4
 ```
 </TestOnly>
 
