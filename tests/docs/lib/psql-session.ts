@@ -150,8 +150,8 @@ export class PsqlSession {
     const page = (line: string) => `psql:${fence.file}:${fence.line + Number(line) - 1}:`;
     return {
       code: out && err ? 0 : this.code!,
-      stdout,
-      stderr: stderr.replace(where, (_, line: string) => page(line)),
+      stdout: this.command.hide(stdout),
+      stderr: this.command.hide(stderr.replace(where, (_, line: string) => page(line))),
       rows: out && err ? Number(out[1]) : NaN,
     };
   }

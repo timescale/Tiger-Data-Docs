@@ -25,6 +25,7 @@ export interface Step {
   warning?: string; // for kind "warning": text that a WARNING message must contain
   notice?: string; // for kind "notice": text that a NOTICE message must contain
   reason?: string; // for kind "skip"
+  skipCloud?: string; // why the cloud target does not run this fence
 }
 
 interface Node {
@@ -100,6 +101,7 @@ type Meta = {
   warning?: string;
   notice?: string;
   reason?: string;
+  skipCloud?: string;
 };
 
 // Read the test keys from the fence meta. Report each problem, and return null when there is one.
@@ -116,6 +118,7 @@ function readMeta(
     warning: undefined,
     notice: undefined,
   };
+  let skipCloud: string | undefined;
   let ok = true;
   const fail = (message: string) => {
     problem(message);
@@ -131,9 +134,10 @@ function readMeta(
     if (key === "notest") notest = value;
     else if (key === "expect") expect = value;
     else if (key === "error" || key === "warning" || key === "notice") texts[key] = value;
+    else if (key === "skipcloud") skipCloud = value;
     else
       fail(
-        `unknown fence meta "${option.key}"; the test knows notest, expect, error, warning and notice`,
+        `unknown fence meta "${option.key}"; the test knows notest, expect, error, warning, notice and skipCloud`,
       );
   }
   if (notest !== undefined) {
@@ -143,8 +147,14 @@ function readMeta(
       );
     if (expect !== undefined || Object.values(texts).some((t) => t !== undefined))
       fail("notest excludes the fence; remove expect and its text: error, warning or notice");
+    if (skipCloud !== undefined)
+      fail("notest excludes the fence on every target; remove skipCloud");
     return ok ? { kind: "skip", reason: notest } : null;
   }
+  if (skipCloud !== undefined && !skipCloud.trim())
+    fail(
+      'skipCloud needs the reason, with the error: skipCloud="why Tiger Cloud cannot run this fence"',
+    );
   if (expect !== undefined && !EXPECT_VALUES.has(expect)) {
     fail(`unknown expect value "${expect}"; use rows, no-rows, error, warning or notice`);
   }
@@ -155,7 +165,7 @@ function readMeta(
   }
   if (!ok) return null;
   // The checks above leave at most the text of the expect value.
-  return { kind: (expect as StepKind) ?? "run", ...texts };
+  return { kind: (expect as StepKind) ?? "run", skipCloud, ...texts };
 }
 
 // Replace the placeholders in a fence. Report a placeholder with no value, and a word in angle
@@ -237,6 +247,7 @@ export function extractSteps(
         error: meta.error,
         warning: meta.warning,
         notice: meta.notice,
+        skipCloud: meta.skipCloud,
       });
     };
 
