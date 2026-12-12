@@ -3,13 +3,16 @@ title: Telemetry and version checking
 description: Learn what telemetry TimescaleDB collects and how to disable it
 products: [self_hosted]
 keywords: [settings, telemetry]
+test:
+  machine: timescaledb
+  vars: { DATABASE_NAME: postgres }
 ---
 
 import * as C from "@constants";
 import { Callout } from "@stainless-api/docs/components";
 import { NumberedList, NumberedItem } from "@components/NumberedList";
 import PrivacyPolicy from "../../../../../partials/_privacy-policy.mdx";
-import TestPlan from "@components/TestPlan.astro";
+import TestOnly from "@components/TestOnly.astro";
 
 {C.TIMESCALE_DB} collects anonymous usage data to help us better understand and assist
 our users. It also helps us provide some services, such as automated version
@@ -231,6 +234,21 @@ and opening the file.
 ```yaml
 timescaledb.telemetry_level=off
 ```
+
+<TestOnly>
+The TimescaleDB image sets the parameter to `basic` when it creates the server. This puts the line
+above in the configuration file instead.
+
+```sql expect=rows
+SELECT 1 FROM pg_settings WHERE name = 'timescaledb.telemetry_level' AND setting = 'basic'
+```
+
+```bash
+conf="$(psql -X -tAc 'SHOW config_file')"
+sed -i '/^timescaledb.telemetry_level/d' "$conf"
+echo "timescaledb.telemetry_level=off" >> "$conf"
+```
+</TestOnly>
 </NumberedItem>
 <NumberedItem title="Reload the configuration file">
 Connect with `psql` as a superuser and run:
@@ -238,6 +256,24 @@ Connect with `psql` as a superuser and run:
 ```sql
 SELECT pg_reload_conf();
 ```
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM pg_settings WHERE name = 'timescaledb.telemetry_level' AND setting = 'off'
+```
+
+`ALTER SYSTEM` comes next. The file goes back to `basic` first, so the statement has something to
+change.
+
+```bash
+sed -i 's/^timescaledb.telemetry_level=off$/timescaledb.telemetry_level=basic/' "$(psql -X -tAc 'SHOW config_file')"
+psql -X -c 'SELECT pg_reload_conf()'
+```
+
+```sql expect=rows
+SELECT 1 FROM pg_settings WHERE name = 'timescaledb.telemetry_level' AND setting = 'basic'
+```
+</TestOnly>
 
 You can also run `pg_ctl reload` from a shell. On Debian and Ubuntu package installs, `pg_ctl` is not on
 the path; use `pg_ctlcluster <VERSION> main reload` instead.
@@ -248,6 +284,32 @@ as above:
 ```sql
 ALTER SYSTEM SET timescaledb.telemetry_level = off;
 ```
+
+<TestOnly>
+```sql
+SELECT pg_reload_conf();
+```
+
+```sql expect=rows
+SELECT 1 FROM pg_settings WHERE name = 'timescaledb.telemetry_level' AND setting = 'off'
+```
+
+The statement for one database, from the text below:
+
+```sql
+ALTER SYSTEM RESET timescaledb.telemetry_level;
+SELECT pg_reload_conf();
+ALTER DATABASE <DATABASE_NAME> SET timescaledb.telemetry_level = off;
+```
+
+```sql expect=rows
+SELECT 1 WHERE current_setting('timescaledb.telemetry_level') = 'off'
+```
+
+```sql
+ALTER DATABASE <DATABASE_NAME> RESET timescaledb.telemetry_level;
+```
+</TestOnly>
 
 This disables telemetry for the whole instance. To change it for one database only, run
 `ALTER DATABASE <DATABASE_NAME> SET timescaledb.telemetry_level = off;` instead.
@@ -266,6 +328,24 @@ and opening the file.
 ```yaml
 timescaledb.telemetry_level=basic
 ```
+
+<TestOnly>
+Telemetry is off in the file first, so the line above has something to change.
+
+```bash
+conf="$(psql -X -tAc 'SHOW config_file')"
+sed -i 's/^timescaledb.telemetry_level=basic$/timescaledb.telemetry_level=off/' "$conf"
+psql -X -c 'SELECT pg_reload_conf()'
+```
+
+```sql expect=rows
+SELECT 1 FROM pg_settings WHERE name = 'timescaledb.telemetry_level' AND setting = 'off'
+```
+
+```bash
+sed -i 's/^timescaledb.telemetry_level=off$/timescaledb.telemetry_level=basic/' "$(psql -X -tAc 'SHOW config_file')"
+```
+</TestOnly>
 </NumberedItem>
 <NumberedItem title="Reload the configuration file">
 Connect with `psql` as a superuser and run:
@@ -273,6 +353,21 @@ Connect with `psql` as a superuser and run:
 ```sql
 SELECT pg_reload_conf();
 ```
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM pg_settings WHERE name = 'timescaledb.telemetry_level' AND setting = 'basic'
+```
+
+```sql
+ALTER SYSTEM SET timescaledb.telemetry_level = off;
+SELECT pg_reload_conf();
+```
+
+```sql expect=rows
+SELECT 1 FROM pg_settings WHERE name = 'timescaledb.telemetry_level' AND setting = 'off'
+```
+</TestOnly>
 
 You can also run `pg_ctl reload` from a shell. On Debian and Ubuntu package installs, `pg_ctl` is not on
 the path; use `pg_ctlcluster <VERSION> main reload` instead.
@@ -284,37 +379,31 @@ as above:
 ALTER SYSTEM SET timescaledb.telemetry_level = basic;
 ```
 
+<TestOnly>
+```sql
+SELECT pg_reload_conf();
+```
+
+```sql expect=rows
+SELECT 1 FROM pg_settings WHERE name = 'timescaledb.telemetry_level' AND setting = 'basic'
+```
+
+The statement for one database, from the text below:
+
+```sql
+ALTER DATABASE <DATABASE_NAME> SET timescaledb.telemetry_level = off;
+```
+
+```sql
+ALTER DATABASE <DATABASE_NAME> SET timescaledb.telemetry_level = basic;
+```
+
+```sql expect=rows
+SELECT 1 WHERE current_setting('timescaledb.telemetry_level') = 'basic'
+```
+</TestOnly>
+
 This enables telemetry for the whole instance. To change it for one database only, run
 `ALTER DATABASE <DATABASE_NAME> SET timescaledb.telemetry_level = basic;` instead.
 </NumberedItem>
 </NumberedList>
-
-<TestPlan>
-target: self-hosted
-
-1. fork the service
-2. run SQL: `CREATE EXTENSION IF NOT EXISTS timescaledb;`
-3. expect rows: `SELECT 1 FROM pg_settings WHERE name = 'timescaledb.telemetry_level' AND setting = 'basic'`
-4. run command: `echo "timescaledb.telemetry_level=off" | sudo -u postgres tee -a "$(sudo -u postgres psql -d postgres -tAc 'SHOW config_file;')"`
-5. run SQL: `SELECT pg_reload_conf();`
-6. expect rows: `SELECT 1 FROM pg_settings WHERE name = 'timescaledb.telemetry_level' AND setting = 'off'`
-7. run SQL: `ALTER SYSTEM SET timescaledb.telemetry_level=basic;`
-8. run SQL: `SELECT pg_reload_conf();`
-9. expect rows: `SELECT 1 FROM pg_settings WHERE name = 'timescaledb.telemetry_level' AND setting = 'basic'`
-10. run SQL: `ALTER SYSTEM RESET timescaledb.telemetry_level;`
-11. run command: `sudo -u postgres sed -i 's/^timescaledb.telemetry_level=off$/timescaledb.telemetry_level=basic/' "$(sudo -u postgres psql -d postgres -tAc 'SHOW config_file;')"`
-12. run SQL: `SELECT pg_reload_conf();`
-13. expect rows: `SELECT 1 FROM pg_settings WHERE name = 'timescaledb.telemetry_level' AND setting = 'basic'`
-14. run SQL: `ALTER SYSTEM SET timescaledb.telemetry_level=off;`
-15. run SQL: `SELECT pg_reload_conf();`
-16. expect rows: `SELECT 1 FROM pg_settings WHERE name = 'timescaledb.telemetry_level' AND setting = 'off'`
-17. run SQL: `ALTER SYSTEM RESET timescaledb.telemetry_level;`
-18. run SQL: `SELECT pg_reload_conf();`
-19. expect rows: `SELECT 1 FROM pg_settings WHERE name = 'timescaledb.telemetry_level' AND setting = 'basic'`
-20. run SQL: `ALTER DATABASE postgres SET timescaledb.telemetry_level = off;`
-21. expect rows: `SELECT 1 WHERE current_setting('timescaledb.telemetry_level') = 'off'`
-22. run SQL: `ALTER DATABASE postgres SET timescaledb.telemetry_level = basic;`
-23. expect rows: `SELECT 1 WHERE current_setting('timescaledb.telemetry_level') = 'basic'`
-24. run SQL: `ALTER DATABASE postgres RESET timescaledb.telemetry_level;`
-
-</TestPlan>
