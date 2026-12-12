@@ -10,7 +10,7 @@ effort: medium
 
 # Create a pull request
 
-Run this repo's checks, commit, push, and open a **draft** PR using `.github/pull_request_template.md`. This repo has no test suite, no secrets scanner, and no Claude auto-review bot: don't invent steps that don't apply here. Do not skip or reorder the steps below.
+Run this repo's checks, commit, push, and open a **draft** PR using `.github/pull_request_template.md`. CI runs the doc tests (`pnpm test:docs`, and `pnpm test:console --list` for the labels of the Console specs), the content lint tests (`pnpm test:lint`), a secrets scan, and a Claude review once the PR leaves draft, so this skill adds no steps for them. Do not skip or reorder the steps below.
 
 **PRs are opened as draft by default.** The `git-bounce` workflow (`.github/workflows/pr-checklist-check.yml`) only enforces the PR-template checklist once a PR leaves draft, so keeping work in draft avoids a red check on unfinished work. After the checks pass and the PR is created, the skill asks whether to flip it to ready.
 

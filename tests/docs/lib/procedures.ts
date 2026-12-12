@@ -110,7 +110,7 @@ export function findProcedures(pageFile: string, root: string): Procedure[] {
           if (node.children) walk(node.children);
           continue;
         }
-        if (node.name === "TestPlan" || node.name === "TestOnly") continue;
+        if (node.name === "TestOnly") continue;
         if (node.name === "NumberedList") {
           add(node, file);
           continue;

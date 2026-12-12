@@ -16,7 +16,7 @@ const PAGE = [
   "",
   'import * as C from "@constants";',
   'import Shared from "../../partials/_shared.mdx";',
-  'import TestPlan from "@components/TestPlan.astro";',
+  'import TestOnly from "@components/TestOnly.astro";',
   "",
   list("Open the page"),
   "",
@@ -51,9 +51,9 @@ const PAGE = [
   "",
   "<Shared />",
   "",
-  "<TestPlan>",
-  list("An old plan, which renders nothing"),
-  "</TestPlan>",
+  "<TestOnly>",
+  list("A hidden block, which renders nothing"),
+  "</TestOnly>",
   "",
 ].join("\n");
 
