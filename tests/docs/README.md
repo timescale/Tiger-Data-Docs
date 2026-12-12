@@ -482,6 +482,15 @@ pnpm test:console --list                # load the specs and check their labels,
 - While the IP allow list spec has its list on the first service, the service takes connections
   from the documentation range `203.0.113.0/24` only. No other spec uses the service then: the
   project `console` runs one spec at a time.
+- `DOCS_TEST_CONSOLE_CLOUD=azure pnpm test:console` runs the Azure lane instead: the specs in
+  `AZURE_SPECS` of `console/playwright.config.ts`, one at a time, on one service in the Azure
+  region `az-germanywestcentral` (`lib/cloud.ts`): the region where the project already has an Azure
+  service. These are the specs of the sources that a page under
+  `tiger-cloud-azure/` renders, and that act on a service; the specs of project objects (settings,
+  members, client credentials) do the same on both clouds, and run on AWS only. The Azure
+  PrivateLink spec runs in the Azure lane only. With one service and one spec at a time, no more
+  than two `docs-ci-` services exist at a time. `DOCS_TEST_CONSOLE_AZURE_SERVICE` names a service
+  to keep, as for the other lanes.
 - The setup sets a password on each service: `DOCS_TEST_CONSOLE_DB_PASSWORD`, or a random one. CI
   sets it and masks it.
 - `--project console` or `-g <name>` runs only some specs, and the run creates only the services
@@ -534,7 +543,8 @@ the steps that only read a page or open a dialog that creates nothing.
 
 The code turns these steps off: when `DOCS_TEST_PROJECT_ACTIONS` is not set, they skip, as in a
 local run. In CI, the job `console` reads it from the variable of the same name of the environment
-`doc-tests-cloud`, which is `true`: so the scheduled run runs these steps. A manual run sets the switch for that run alone, with the input `project_actions`, which is
+`doc-tests-cloud`, which is `true`: so the scheduled run runs these steps. The Azure job runs none of
+them. A manual run sets the switch for that run alone, with the input `project_actions`, which is
 `false` unless you give it:
 
 ```bash
@@ -638,8 +648,12 @@ fences only.
 - A file that Console downloads, such as the config file of a service, holds a password. Save it
   with `testInfo.outputPath()`, in the git-ignored output folder, and delete it after the test.
 
-Each weekday, the nightly workflow runs the Console tests in the job `console`, with the secrets of
-the GitHub environment `doc-tests-cloud`. To run only the Console tests by hand:
+Each weekday, the nightly workflow runs the Console tests in the job `console`, then the Azure lane
+in the job `console-azure`, with the secrets of the GitHub environment `doc-tests-cloud`. The two
+jobs share one concurrency group, so one runs at a time. The job `doc-tests-cloud-azure` also runs
+the SQL of the pages under `tiger-cloud-azure/` (pgcrypto, PostGIS, the read-only role) on a new
+service in the Azure region: an extension or a role can differ by cloud. To run only the Console
+tests by hand (`target=console` runs both clouds, `target=azure` the Azure jobs alone):
 
 ```bash
 gh workflow run doc-tests-nightly.yml -f target=console
@@ -651,8 +665,8 @@ The jobs upload no trace and no video: a trace holds the session cookies and the
 In CI, Playwright takes a screenshot of each failed test. After the tests, the job packs the
 screenshots into one zip with AES-256 encryption (`console/pack-screenshots.sh`, with 7-Zip from
 `mise.toml`), deletes the PNG files, and uploads only the zip, as the artifact
-`console-screenshots-aws`, for 7 days. The password is the secret `DOCS_TEST_ARTIFACT_PASSWORD` of
-the environment `doc-tests-cloud`. Without it, the job uploads
+`console-screenshots-aws` or `console-screenshots-azure`, for 7 days. The password is the secret
+`DOCS_TEST_ARTIFACT_PASSWORD` of the environment `doc-tests-cloud`. Without it, the job uploads
 nothing, and a notice says so. The artifacts of this repository are public: the encryption is what
 keeps the screenshots private.
 
