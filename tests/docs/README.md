@@ -409,15 +409,21 @@ pnpm test:console --list                # load the specs and check their labels,
 - Each run creates two services through the API: the smallest size, in `us-east-1`, named
   `docs-ci-` and eight random characters. Each takes about one minute, and its teardown deletes it,
   with its HA replicas and read replica sets. The project `console` uses the first service: the
-  specs that read, and the specs that change the service itself. The project `console replicas`
-  uses the second: the specs that add an HA replica or a read replica set, which take the longest.
-  The two projects run at the same time, and the specs of one project run one at a time. A spec
-  selects its service by its exact name, and the run refuses a service whose name does not start
-  with `docs-ci-`: the project holds services that other people use.
-- The project `console wizard` creates a service of its own in the wizard of Console, with a
-  `docs-ci-` name that the test types, and deletes it after the test, also after a failure. The
-  second service waits until the wizard is done, so no more than two `docs-ci-` services exist at
-  a time. When the wizard fails, the run skips the specs of the second service.
+  specs that read, the specs that change the service itself, and the specs of project objects.
+  The project `console replicas` uses the second: the specs that make a service or a replica,
+  which take the longest. A spec selects its service by its exact name, and the run refuses a
+  service whose name does not start with `docs-ci-`: the project holds services that other people
+  use.
+- Playwright runs the projects in phases, and a project starts when the whole phase before it
+  ends. So both services come first, and then the two projects run at the same time. The specs of
+  one project run one at a time.
+- In `console replicas`, the wizard spec and the fork spec each make a service with a `docs-ci-`
+  name that the test types, and the read scaling spec makes a read replica set. Each deletes what
+  it made after the test, also after a failure. One spec runs at a time in the project, so no more
+  than three `docs-ci-` services exist at a time: the two services of the run and one more.
+- While the IP allow list spec has its list on the first service, the service takes connections
+  from the documentation range `203.0.113.0/24` only. No other spec uses the service then: the
+  project `console` runs one spec at a time.
 - The setup sets a password on each service: `DOCS_TEST_CONSOLE_DB_PASSWORD`, or a random one. CI
   sets it and masks it.
 - `--project console` or `-g <name>` runs only some specs, and the run creates only the services

@@ -35,11 +35,13 @@ if (trace && process.env.CI)
     "DOCS_TEST_CONSOLE_TRACE is for local runs only: a trace holds the session cookies",
   );
 
-// The specs that create a service of their own, through the wizard of Console.
-const WIZARD_SPECS = ["create-service.spec.ts"];
-
-// The specs that run on the "replicas" service.
+// The specs of the "replicas" lane. Each spec that makes a service beside the two services of the
+// run is in this lane: the wizard makes one, the fork makes one, and read scaling makes a read
+// replica set. The lane runs one spec at a time, so at most three docs-ci- services exist at once.
+// The wizard spec uses no service of the run (it sets serviceKey "none").
 const REPLICA_SPECS = [
+  "create-service.spec.ts",
+  "fork-services.spec.ts",
   "ha-high-availability.spec.ts",
   "ha-read-scaling.spec.ts",
   "tiger-cloud-essentials.spec.ts",
@@ -75,6 +77,10 @@ export default defineConfig<{ serviceKey: ServiceKey }>({
     screenshot: "off",
     video: "off",
   },
+  // Playwright runs the projects in phases: a project starts when the whole phase before it ends.
+  // So both services of the run are made in the first phase, and both lanes run in the second
+  // phase, side by side. A lane that waited for a project of the other lane would wait for the
+  // whole other lane.
   projects: [
     { name: "login", testMatch: "login.setup.ts" },
     {
@@ -88,20 +94,10 @@ export default defineConfig<{ serviceKey: ServiceKey }>({
       testMatch: "service.teardown.ts",
       use: { serviceKey: "main" },
     },
-    // The wizard spec creates its own service through Console and deletes it. The replica service
-    // waits until the wizard is done, so that no more than two docs-ci- services exist at a time.
-    {
-      name: "console wizard",
-      testMatch: WIZARD_SPECS,
-      dependencies: ["login"],
-      workers: 1,
-      use: { storageState: STATE_FILE, serviceKey: "none" },
-    },
     {
       name: "replica service",
       testMatch: "service.setup.ts",
       teardown: "replica service teardown",
-      dependencies: ["console wizard"],
       use: { serviceKey: "replicas" },
     },
     {
@@ -109,16 +105,18 @@ export default defineConfig<{ serviceKey: ServiceKey }>({
       testMatch: "service.teardown.ts",
       use: { serviceKey: "replicas" },
     },
+    // One spec at a time on the main service. The IP allow list spec needs this: while its list
+    // is on the service, the service takes connections from the documentation range only.
     {
       name: "console",
       testMatch: "*.spec.ts",
-      testIgnore: [...REPLICA_SPECS, ...WIZARD_SPECS],
+      testIgnore: REPLICA_SPECS,
       dependencies: ["login", "service"],
       workers: 1,
       use: { storageState: STATE_FILE, serviceKey: "main" },
     },
-    // The specs that add an HA replica or a read replica set take the longest. They run on their
-    // own service, beside the other specs.
+    // The specs that make a service or a replica take the longest. They run on their own service,
+    // beside the other specs.
     {
       name: "console replicas",
       testMatch: REPLICA_SPECS,
