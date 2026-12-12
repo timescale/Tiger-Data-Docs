@@ -145,6 +145,29 @@ const layoutSchema = z.object({
   widePage: z.boolean().optional(),
 });
 
+/**
+ * Opts the page in to the SQL tests in `tests/docs/`: the test runs every `sql` fence of the page.
+ * `vars` gives the values for the `<NAME>` placeholders in the fences; in a value, `<TEST_ID>` is a
+ * name that is unique to the page and the run, for a role. The test stops the job scheduler of the
+ * database, so a job or a policy runs only when a fence runs it; `backgroundJobs: true` lets the
+ * scheduler run, for a page about jobs that run on their schedule. The object is strict, so an
+ * unknown key fails the build. See `tests/docs/README.md`.
+ */
+// TEST_ID is the placeholder that the test fills: a name unique to the page and the run.
+const testVars = z
+  .record(z.string().regex(/^[A-Z][A-Z0-9_]*$/), z.string())
+  .refine((vars) => !Object.hasOwn(vars, "TEST_ID"), {
+    message: "TEST_ID is set by the test; use it in a value, for example ROLE_NAME: <TEST_ID>_reader",
+  });
+const testSchema = z.object({
+  test: z
+    .strictObject({
+      vars: testVars.optional(),
+      backgroundJobs: z.literal(true).optional(),
+    })
+    .optional(),
+});
+
 export const collections = {
   docs: defineCollection({
     loader: docsLoader(),
@@ -156,7 +179,8 @@ export const collections = {
         .merge(productsSchema)
         .merge(learnMoreSchema)
         .merge(noindexSchema)
-        .merge(layoutSchema),
+        .merge(layoutSchema)
+        .merge(testSchema),
     }),
   }),
 };
