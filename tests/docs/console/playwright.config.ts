@@ -21,6 +21,10 @@ if (existsSync(ENV_FILE)) process.loadEnvFile(ENV_FILE);
 // the main process, so they all read the same service file (see service.ts).
 process.env.DOCS_TEST_CONSOLE_RUN ??= `docs-console-${randomBytes(4).toString("hex")}`;
 
+// The password of tsdbadmin on each service of the run (see service.ts). In CI, the workflow sets
+// it and masks it.
+process.env.DOCS_TEST_CONSOLE_DB_PASSWORD ??= randomBytes(24).toString("hex");
+
 // Without this, Playwright writes an accessibility snapshot of the whole page, with all its text,
 // to error-context.md next to a failure.
 process.env.PLAYWRIGHT_NO_COPY_PROMPT = "1";
@@ -33,6 +37,10 @@ if (trace && process.env.CI)
     "DOCS_TEST_CONSOLE_TRACE is for local runs only: a trace holds the session cookies",
   );
 
+// The specs of the "replicas" lane: the specs that add an HA replica or a read replica set to the
+// service of the lane. The lane runs one spec at a time.
+const REPLICA_SPECS = ["ha-high-availability.spec.ts", "ha-read-scaling.spec.ts"];
+
 const reporter: ReporterDescription[] = [
   ["list"],
   ["junit", { outputFile: "../test-results/console-junit.xml" }],
@@ -42,9 +50,10 @@ if (process.env.GITHUB_ACTIONS) reporter.push(["github"]);
 export default defineConfig<{ serviceKey: ServiceKey }>({
   testDir: ".",
   outputDir: "../test-results/console",
-  // One test at a time: the specs share one login and one service, and Console keeps the text of
-  // the SQL editor for each user and service.
-  workers: 1,
+  // One worker for each service of the run (see service.ts and the projects below). The specs of
+  // one service run one at a time: Console keeps the text of the SQL editor for each user and
+  // service, and a spec that pauses or restarts the service must not overlap another.
+  workers: 2,
   forbidOnly: !!process.env.CI,
   retries: 0,
   timeout: 120_000,
@@ -62,6 +71,9 @@ export default defineConfig<{ serviceKey: ServiceKey }>({
     screenshot: process.env.CI ? "only-on-failure" : "off",
     video: "off",
   },
+  // Playwright runs the projects in phases: a project starts when the whole phase before it ends.
+  // So the services of the run are made in the first phase, and the lanes run in the second
+  // phase. A lane that waited for a project of another lane would wait for the whole other lane.
   projects: [
     { name: "login", testMatch: "login.setup.ts" },
     {
@@ -76,10 +88,33 @@ export default defineConfig<{ serviceKey: ServiceKey }>({
       use: { serviceKey: "main" },
     },
     {
+      name: "replica service",
+      testMatch: "service.setup.ts",
+      teardown: "replica service teardown",
+      use: { serviceKey: "replicas" },
+    },
+    {
+      name: "replica service teardown",
+      testMatch: "service.teardown.ts",
+      use: { serviceKey: "replicas" },
+    },
+    // One spec at a time on the main service.
+    {
       name: "console",
       testMatch: "*.spec.ts",
+      testIgnore: REPLICA_SPECS,
       dependencies: ["login", "service"],
+      workers: 1,
       use: { storageState: STATE_FILE, serviceKey: "main" },
+    },
+    // The specs that make a replica take the longest. They run on their own service, beside the
+    // other specs.
+    {
+      name: "console replicas",
+      testMatch: REPLICA_SPECS,
+      dependencies: ["login", "replica service"],
+      workers: 1,
+      use: { storageState: STATE_FILE, serviceKey: "replicas" },
     },
   ],
 });

@@ -469,15 +469,25 @@ pnpm test:console --list                # load the specs and check their labels,
 
 - The first run logs in with the password and saves the session to `tests/docs/.auth/state.json`.
   A later run uses the saved session while Console accepts it, and logs in again when it does not.
-- Each run creates one service through the API: the smallest size, in `us-east-1`, named
-  `docs-ci-` and eight random characters. It takes about one minute, and the teardown deletes it,
-  with its HA replicas and read replica sets. A spec selects the service by its exact name, and
-  the run refuses a service whose name does not start with `docs-ci-`: the project holds services
-  that other people use. The specs run one at a time.
-- `--project console` or `-g <name>` runs only some specs.
+- Each run creates two services through the API: the smallest size, in `us-east-1`, named
+  `docs-ci-` and eight random characters. Each takes about one minute, and its teardown deletes it,
+  with its HA replicas and read replica sets. The project `console` uses the first service: the
+  specs that read and the specs that change the service itself. The project `console replicas`
+  uses the second: the specs that add a replica, which take the longest. A spec selects its
+  service by its exact name, and the run refuses a service whose name does not start with
+  `docs-ci-`: the project holds services that other people use.
+- Playwright runs the projects in phases, and a project starts when the whole phase before it
+  ends. So both services come first, and then the two projects run at the same time. The specs of
+  one project run one at a time.
+- In `console replicas`, the read scaling spec makes a read replica set, and deletes it after the
+  test, also after a failure. One spec runs at a time in the project.
+- The setup sets a password on each service: `DOCS_TEST_CONSOLE_DB_PASSWORD`, or a random one. CI
+  sets it and masks it.
+- `--project console` or `-g <name>` runs only some specs, and the run creates only the services
+  that they need.
 - To keep one service while you write a spec, create a `docs-ci-` service and set
-  `DOCS_TEST_CONSOLE_SERVICE` to its name. The run uses it and does not delete it. Delete it when
-  you finish.
+  `DOCS_TEST_CONSOLE_SERVICE` (or `DOCS_TEST_CONSOLE_REPLICA_SERVICE` for the replica specs) to its
+  name. The run uses it and does not delete it. Delete it when you finish.
 - `DOCS_TEST_CONSOLE_TRACE=on` records a trace of each test in `tests/docs/test-results/console/`.
   Open one with `pnpm exec playwright show-trace <TRACE_ZIP>`. A trace holds the session cookies, the
   request headers and the text of each page: do not share it or commit it. CI refuses the variable.
@@ -522,8 +532,9 @@ A module that several specs share binds a page with `bindLabels` of `lib/labels.
 fences only.
 
 - Use `test` and the helpers of `console.ts`: `openProject`, `selectService` (the run's service, by
-  its exact name), `openSqlEditor` (it checks that the editor runs on the run's service), and
-  `expectPath`.
+  its exact name), `openSqlEditor` (it checks that the editor runs on the run's service),
+  `expectPath`, `chooseOption` (a Console drop-down), and `expectServing` (wait
+  until the service runs SQL again).
 - A statement that the page shows in a `sql` fence comes from `doc.fence("SELECT ...")`, which
   fails the spec as it loads when no fence of the page has that statement.
 - Find controls by role and accessible name, and use web-first assertions. Do not use fixed waits
@@ -536,6 +547,26 @@ fences only.
 - The page fixture refuses each Console API call that writes, before it leaves the browser, and
   fails the test with the name of the call. Two kinds of call are allowed for every spec
   (`guard.ts`): the layout preference of the user, and the statements of the SQL editor.
+- A spec that changes its own service names the Console mutations that it sends, with
+  `test.use({ allowedMutations: ["ToggleService"] })`. The guard lets such a mutation through only
+  when its variables name the run's service or one of its read replica sets, when each value of a
+  key such as `serviceId` is one of them, and when a new service that it names starts with
+  `docs-ci-`. A spec learns the name of a mutation from the refusal. A mutation that the spec also
+  names in `replicaSetOnlyMutations` passes for a read replica set of the run's service only, never
+  for the service itself: the read scaling spec may delete its replica set, not its service.
+- The specs of a project run one after the other on one service, and the teardown deletes the
+  service at the end of the run. Not every spec puts its service back. A new spec that changes
+  something the next specs use puts it back in the test, and in a `test.afterEach` for a test
+  that fails half way. A spec that needs a plain state makes it, for example it drops a table
+  before it creates it. Today:
+  - Put back in the test and after a failure: the HA replica (`ha-high-availability`), the read
+    replica set (`ha-read-scaling`), a paused service (`service-management`), and passwordless
+    access (`security-passwordless-access`).
+  - Put back in the test only: the compute size (`change-resources`) and the environment
+    (`service-management`).
+  - Not put back: `timescaledb.max_background_workers`, one higher (`customize-configuration`);
+    the table `sensor_readings`, its retention job and the extension `pg_stat_statements`
+    (`monitoring`); the roles `readaccess` and `read_user` (`ha-read-scaling`).
 
 Each weekday, the nightly workflow runs the Console tests in the job `console`, with the secrets of
 the GitHub environment `doc-tests-cloud`. To run only the Console tests by hand:

@@ -1,6 +1,10 @@
 // The Tiger Cloud services of a Console run. A setup creates each through the API (lib/cloud.ts),
 // the specs open it in Console by its exact name, and its teardown deletes it.
 //
+// A run has two services, so that the long replica specs run beside the others:
+// - "main": the specs that read, and the specs that change the service itself.
+// - "replicas": the specs that add an HA replica or a read replica set.
+//
 // The project holds services that other people use. So a spec gets a service only from
 // readService(), which refuses a name that does not start with docs-ci-, and lib/cloud.ts deletes
 // only such a service.
@@ -16,13 +20,13 @@ import {
   readCredentials,
 } from "../lib/cloud.ts";
 
-// The key of a service of the run. The config sets it for each project.
-export type ServiceKey = "main";
+export type ServiceKey = "main" | "replicas";
 
 // The variable that names an existing docs-ci- service for each key. The run uses that service
 // and does not delete it: a developer keeps one service while writing a spec.
 const REUSE: Record<ServiceKey, string> = {
   main: "DOCS_TEST_CONSOLE_SERVICE",
+  replicas: "DOCS_TEST_CONSOLE_REPLICA_SERVICE",
 };
 
 export interface TestService {
@@ -69,7 +73,37 @@ export async function createService(key: ServiceKey): Promise<TestService> {
   // Write the file first, so the teardown can delete the service when the wait fails.
   writeFileSync(serviceFile(key), JSON.stringify(service));
   await client.waitForReady(service.id);
+  // The specs that connect with psql use this password (see connection()).
+  await client.updatePassword(service.id, databasePassword());
   return service;
+}
+
+// The password of the tsdbadmin role of each service of the run. playwright.config.ts sets it, or
+// the workflow sets and masks it. It is never in a file.
+export function databasePassword(): string {
+  const password = process.env.DOCS_TEST_CONSOLE_DB_PASSWORD;
+  if (!password) throw new Error("DOCS_TEST_CONSOLE_DB_PASSWORD is not set");
+  return password;
+}
+
+// How a reader connects to the service: its host, its port, and the service URL as the config
+// file of the service gives it, which holds the password.
+export async function connection(service: TestService): Promise<{
+  host: string;
+  port: number;
+  url: string;
+}> {
+  const { endpoint } = await cloudClient(readCredentials()).getService(
+    service.id,
+  );
+  if (!endpoint?.host || !endpoint.port)
+    throw new Error(`service ${service.id} has no endpoint`);
+  const password = encodeURIComponent(databasePassword());
+  return {
+    host: endpoint.host,
+    port: endpoint.port,
+    url: `postgres://tsdbadmin:${password}@${endpoint.host}:${endpoint.port}/tsdb?sslmode=require`,
+  };
 }
 
 export function readService(key: ServiceKey): TestService {
