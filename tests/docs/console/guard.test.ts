@@ -1,13 +1,22 @@
 import { expect, test } from "@playwright/test";
 import { callBody } from "./calls.ts";
-import { type Allowance, DOC_RANGE, refusal } from "./guard.ts";
+import { type Allowance, DOC_RANGE, type Made, refusal } from "./guard.ts";
 
 const API = "https://console.cloud.tigerdata.com/api";
 const call = (operation: object) => JSON.stringify(operation);
 const query = (operationName: string, variables = {}) =>
   call({ operationName, variables, query: `query ${operationName} { x }` });
-// An allowance for the run's service ours000001 in the project proj000001. The test made the
-// credential KEYOURS, the list 41 and the invitation inv-ours.
+// The test made the credential KEYOURS, the list 41 and the invitation inv-ours. The list 77 is a
+// list of an earlier run.
+const made = (more: Partial<Made> = {}): Made => ({
+  accessKeys: ["KEYOURS"],
+  listIds: [41],
+  leftoverListIds: [77],
+  inviteIds: ["inv-ours"],
+  serviceIds: [],
+  ...more,
+});
+// An allowance for the run's service ours000001 in the project proj000001.
 const allow = (
   mutations: string[],
   more: Partial<Allowance> = {},
@@ -18,12 +27,7 @@ const allow = (
   serviceId: "ours000001",
   replicaSetIds: [],
   projectId: "proj000001",
-  made: {
-    accessKeys: ["KEYOURS"],
-    listIds: [41],
-    inviteIds: ["inv-ours"],
-    serviceIds: [],
-  },
+  made: made(),
   inviteEmail: "invitee@example.com",
   roleUserId: "user-member",
   ...more,
@@ -99,17 +103,14 @@ test("lets SQL Editor act on the run's own service and its replica sets only", (
 
 test("lets SQL Editor act on a service that the same test made, as the wizard spec does", () => {
   // The wizard spec has no service of the run. Console told the test the ID of its new service.
-  const wizard = (made: string[]) =>
-    allow([], {
-      serviceId: "",
-      made: { accessKeys: [], listIds: [], inviteIds: [], serviceIds: made },
-    });
-  const session = (serviceId: string, made: string[]) =>
+  const wizard = (serviceIds: string[]) =>
+    allow([], { serviceId: "", made: made({ serviceIds }) });
+  const session = (serviceId: string, serviceIds: string[]) =>
     refusal(
       "POST",
       `${API}/createSession`,
       JSON.stringify({ projectId: "proj000001", serviceId }),
-      wizard(made),
+      wizard(serviceIds),
     );
   const refused =
     "POST /api/createSession for a service that is not the run's own";
@@ -136,14 +137,7 @@ test("lets SQL Editor act on a service that the same test made, as the wizard sp
       "POST",
       `${API}/query`,
       mutation("PauseService", { serviceId: "wizard0001" }),
-      allow(["PauseService"], {
-        made: {
-          accessKeys: [],
-          listIds: [],
-          inviteIds: [],
-          serviceIds: ["wizard0001"],
-        },
-      }),
+      allow(["PauseService"], { made: made({ serviceIds: ["wizard0001"] }) }),
     ),
   ).toBe("mutation PauseService for a service that is not the run's own");
 });
@@ -383,8 +377,10 @@ test("lets through an IP allow list with a test name and the documentation range
   // Delete: the list of the test, no ranges and no name.
   const remove = { projectId: P, listId: 41, cidrBlocks: [], description: "" };
   expect(project("ConfigureIPAllowList", remove)).toBeUndefined();
+  const notOurs =
+    "for an IP allow list that this test did not create and that is not a list of an earlier run";
   expect(project("ConfigureIPAllowList", { ...remove, listId: 42 })).toBe(
-    "mutation ConfigureIPAllowList for an IP allow list that this test did not create",
+    `mutation ConfigureIPAllowList ${notOurs}`,
   );
   expect(project("ConfigureIPAllowList", { ...create, listId: 41 })).toBe(
     "mutation ConfigureIPAllowList that changes a list instead of deleting it",
@@ -395,10 +391,44 @@ test("lets through an IP allow list with a test name and the documentation range
     expect(project(name, { ...bind, serviceId: "other00001" })).toBe(
       `mutation ${name} for a service that is not the run's own`,
     );
-    expect(project(name, { ...bind, listId: 42 })).toBe(
-      `mutation ${name} for an IP allow list that this test did not create`,
-    );
   }
+  const other = { projectId: P, serviceId: "ours000001", listId: 42 };
+  expect(project("BindIPAllowList", other)).toBe(
+    "mutation BindIPAllowList for an IP allow list that this test did not create",
+  );
+  expect(project("UnbindIPAllowList", other)).toBe(
+    `mutation UnbindIPAllowList ${notOurs}`,
+  );
+});
+
+test("lets the test detach a list of an earlier run from the run's service and delete it, nothing else", () => {
+  const leftover = { projectId: P, serviceId: "ours000001", listId: 77 };
+  const remove = { projectId: P, listId: 77, cidrBlocks: [], description: "" };
+  expect(project("UnbindIPAllowList", leftover)).toBeUndefined();
+  expect(project("ConfigureIPAllowList", remove)).toBeUndefined();
+  // Not from another service, never attached, never changed.
+  expect(
+    project("UnbindIPAllowList", { ...leftover, serviceId: "other00001" }),
+  ).toBe("mutation UnbindIPAllowList for a service that is not the run's own");
+  expect(project("BindIPAllowList", leftover)).toBe(
+    "mutation BindIPAllowList for an IP allow list that this test did not create",
+  );
+  for (const change of [
+    { cidrBlocks: [DOC_RANGE] },
+    { cidrBlocks: ["0.0.0.0/0"] },
+    { description: "docs-ci-0000" },
+  ])
+    expect(project("ConfigureIPAllowList", { ...remove, ...change })).toBe(
+      "mutation ConfigureIPAllowList that changes a list instead of deleting it",
+    );
+  // Without the read that finds it, the list is not the test's to delete.
+  const none = { made: made({ leftoverListIds: [] }) };
+  expect(project("ConfigureIPAllowList", remove, none)).toBe(
+    "mutation ConfigureIPAllowList for an IP allow list that this test did not create and that is not a list of an earlier run",
+  );
+  expect(project("UnbindIPAllowList", leftover, none)).toBe(
+    "mutation UnbindIPAllowList for an IP allow list that this test did not create and that is not a list of an earlier run",
+  );
 });
 
 test("lets through an invitation to the configured address only, and changes to the invitation of the test", () => {
@@ -502,6 +532,22 @@ test("checks the calls that the teardowns send themselves as any other call", ()
       description: "",
     }),
   ).toBeUndefined();
+  // A list of an earlier run, with the same calls.
+  expect(
+    send("UnbindIPAllowList", {
+      projectId: P,
+      serviceId: "ours000001",
+      listId: 77,
+    }),
+  ).toBeUndefined();
+  expect(
+    send("ConfigureIPAllowList", {
+      projectId: P,
+      listId: 77,
+      cidrBlocks: [],
+      description: "",
+    }),
+  ).toBeUndefined();
   // Anything else does not.
   expect(
     send("UnbindIPAllowList", {
@@ -518,7 +564,7 @@ test("checks the calls that the teardowns send themselves as any other call", ()
       description: "",
     }),
   ).toBe(
-    "mutation ConfigureIPAllowList for an IP allow list that this test did not create",
+    "mutation ConfigureIPAllowList for an IP allow list that this test did not create and that is not a list of an earlier run",
   );
   expect(send("DeletePATRecord", { accessKey: "KEYOTHER", projectId: P })).toBe(
     "mutation DeletePATRecord for a client credential that this test did not create",

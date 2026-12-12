@@ -1,7 +1,9 @@
 import { expect, test } from "@playwright/test";
 import {
   invitesOfTest,
+  type IpList,
   ipLists,
+  isLeftoverList,
   learnAnswer,
   type MadeByTest,
 } from "./learn.ts";
@@ -10,6 +12,7 @@ const ADDRESSES = { invite: "invitee@example.com", role: "member@example.com" };
 const fresh = (): MadeByTest => ({
   accessKeys: [],
   listIds: [],
+  leftoverListIds: [],
   inviteIds: [],
   serviceIds: [],
   credentials: [],
@@ -125,7 +128,14 @@ test("learns a new allow list, not a change of a list", () => {
       listId: 41,
     },
   );
+  // A read of the lists teaches nothing: only the spec finds a list of an earlier run.
+  learn(made, "GetAllIpAllowList", {
+    getIPAllowLists: [
+      { listId: 9, description: "docs-ci-0000abcd", cidrBlocks: [] },
+    ],
+  });
   expect(made.listIds).toEqual([41]);
+  expect(made.leftoverListIds).toEqual([]);
 });
 
 test("learns the service of the wizard and a fork, once each, and no service from an answer with errors", () => {
@@ -198,6 +208,62 @@ test("reads an IP allow list without services, as Console gives it, as a list wi
   // A project with no list.
   expect(ipLists({ getIPAllowLists: null })).toEqual([]);
   expect(ipLists({})).toEqual([]);
+});
+
+test("a list of an earlier run has a test name, the documentation range only, and no service but the run's", () => {
+  const RUN = "svc-run";
+  const list = (more: Partial<IpList> = {}): IpList => ({
+    listId: 9,
+    description: "docs-ci-0000abcd",
+    cidrBlocks: ["203.0.113.0/24"],
+    associatedServices: [],
+    ...more,
+  });
+  // The list that a failed teardown leaves: detached, as Console gives it, with null.
+  const [detached] = ipLists({
+    getIPAllowLists: [
+      {
+        listId: 9,
+        description: "docs-ci-0000abcd",
+        cidrBlocks: ["203.0.113.0/24"],
+        associatedServices: null,
+      },
+    ],
+  });
+  expect(isLeftoverList(detached, RUN)).toBe(true);
+  expect(isLeftoverList(list(), RUN)).toBe(true);
+  expect(isLeftoverList(list({ associatedServices: [RUN] }), RUN)).toBe(true);
+  // Each list that the test must not touch.
+  const never: [string, IpList, string][] = [
+    ["someone else's name", list({ description: "office" }), RUN],
+    ["the prefix alone", list({ description: "docs-ci-" }), RUN],
+    ["the prefix in other case", list({ description: "DOCS-CI-0000" }), RUN],
+    ["the prefix not first", list({ description: " docs-ci-0000" }), RUN],
+    ["no name", list({ description: "" }), RUN],
+    ["no range", list({ cidrBlocks: [] }), RUN],
+    ["another range", list({ cidrBlocks: ["10.0.0.0/8"] }), RUN],
+    ["a part of the range", list({ cidrBlocks: ["203.0.113.0/25"] }), RUN],
+    [
+      "the range and another range",
+      list({ cidrBlocks: ["203.0.113.0/24", "0.0.0.0/0"] }),
+      RUN,
+    ],
+    [
+      "the range two times",
+      list({ cidrBlocks: ["203.0.113.0/24", "203.0.113.0/24"] }),
+      RUN,
+    ],
+    ["another service", list({ associatedServices: ["svc-other"] }), RUN],
+    [
+      "the run's service and another service",
+      list({ associatedServices: [RUN, "svc-other"] }),
+      RUN,
+    ],
+    ["a service, and no run's service", list({ associatedServices: [""] }), ""],
+    ["no ID", list({ listId: NaN }), RUN],
+  ];
+  for (const [why, candidate, serviceId] of never)
+    expect(isLeftoverList(candidate, serviceId), why).toBe(false);
 });
 
 test("the invitations of the test are the ones that did not exist before", () => {

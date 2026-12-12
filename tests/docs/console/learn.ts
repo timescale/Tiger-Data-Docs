@@ -1,8 +1,11 @@
 // What a test made in the project, as Console tells it in its answers. The page fixture of
 // console.ts reads each answer of Console with learnAnswer. The guard reads the Made fields
-// (guard.ts), and the teardowns read the rest, to remove what the test made.
+// (guard.ts), and the teardowns read the rest, to remove what the test made. The IP allow list
+// spec also reads the lists of the project here (ipLists), and finds the lists of an earlier run
+// (isLeftoverList).
 
-import type { Made } from "./guard.ts";
+import { isTestService } from "../lib/cloud.ts";
+import { DOC_RANGE, type Made } from "./guard.ts";
 
 // What one test made in the project, from the answers of Console to the mutations and queries of
 // the page. The guard reads it (guard.ts), and the teardowns read it to remove what the test made.
@@ -62,6 +65,21 @@ export function ipLists(data: Record<string, unknown>): IpList[] {
       associatedServices: array(list.associatedServices).map(String),
     };
   });
+}
+
+// Is the list a leftover of an earlier run of the IP allow list spec? Each of these must be true:
+// it has an ID, its name starts with docs-ci-, its ranges are the documentation range only, and it
+// is attached to no service or to the run's own service only. Such a list is an object of the
+// tests by its name, and it lets no real network in. The spec deletes it, and the guard lets the
+// delete through for it only (Made.leftoverListIds in guard.ts).
+export function isLeftoverList(list: IpList, serviceId: string): boolean {
+  return (
+    Number.isInteger(list.listId) &&
+    isTestService(list.description) &&
+    list.cidrBlocks.length === 1 &&
+    list.cidrBlocks[0] === DOC_RANGE &&
+    list.associatedServices.every((id) => serviceId !== "" && id === serviceId)
+  );
 }
 
 // One answer of Console to one operation. A mutation that returns no object, such as a rename,

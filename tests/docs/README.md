@@ -546,8 +546,23 @@ When an address is not set, the step that needs it skips with a reason. If an in
 These steps are on by default, because they act on the run's own services or create nothing: the
 IP allow list (a `docs-ci-` list with the range `203.0.113.0/24`, on the run's first service; the
 test detaches it with the page, and the teardown deletes it with the call of Console, then with the
-page when the list is still there; a `docs-ci-` list of an earlier run fails the test), the fork (a `docs-ci-` fork of the run's second service, then deleted), and
-the steps that only read a page or open a dialog that creates nothing.
+page when the list is still there), the fork (a `docs-ci-` fork of the run's second service, then
+deleted), and the steps that only read a page or open a dialog that creates nothing.
+
+When the teardown of the IP allow list spec fails, its list stays in the project. So before the
+test creates its list, it reads the lists, and it deletes each list of an earlier run with the calls
+of Console, confirms that it is gone, and prints `Deleted the IP allow list of an earlier run`. A
+list is of an earlier run only when each of these is true: its name starts with `docs-ci-`, its
+only range is `203.0.113.0/24`, and it is attached to no service or to the run's own service only
+(`isLeftoverList` in `console/learn.ts`). This is not a sweep of the project. The rule selects only
+lists that the tests made, by the name contract that the cleanup of `docs-ci-` services uses too,
+and such a list lets no real network in. The guard keeps the IDs of these lists apart from the ID
+of the test's own list, and lets a call through for them only to detach one from the run's service
+and to delete it, never to change or attach it. The test never touches any other list: a
+`docs-ci-` list with another range or on another service fails the test with its name, and a list
+with the range and another name makes the test skip. The two Console jobs of CI share one
+concurrency group, so two runs in CI never overlap. Do not run this spec locally while CI runs it:
+to each run, a detached list of the other run looks like a list of an earlier run.
 
 The code turns these steps off: when `DOCS_TEST_PROJECT_ACTIONS` is not set, they skip, as in a
 local run. In CI, the job `console` reads it from the variable of the same name of the environment
@@ -619,6 +634,8 @@ fences only.
 - A mutation that acts on the project, such as `CreatePATRecord` or `ConfigureIPAllowList`, has its
   own rule in `PROJECT_RULES` of `guard.ts`. A change or a delete passes only for an object that
   the same test made: the fixture `made` learns its ID from the answer of Console to the create.
+  The one other case is the delete of an IP allow list of an earlier run (see
+  [Tests that act on the project](#tests-that-act-on-the-project)).
 - Some values must not show in a log: an address, a key, or a name that can look like a key.
   Playwright prints a locator and the value of a failed `fill` in its errors. So find the row of
   such a value with `markRows`, which marks it in the page, and type such a value with

@@ -32,6 +32,10 @@ export const DOC_RANGE = "203.0.113.0/24";
 export interface Made {
   accessKeys: string[]; // client credentials
   listIds: number[]; // IP allow lists
+  // IP allow lists of an earlier run, which the test may detach from the run's service and
+  // delete, and not change. The spec finds them in a read before it creates its own list
+  // (isLeftoverList in learn.ts).
+  leftoverListIds: number[];
   inviteIds: string[]; // invitations
   serviceIds: string[]; // services: the service of the wizard, or a fork
 }
@@ -62,7 +66,13 @@ const NOTHING: Allowance = {
   serviceId: "",
   replicaSetIds: [],
   projectId: "",
-  made: { accessKeys: [], listIds: [], inviteIds: [], serviceIds: [] },
+  made: {
+    accessKeys: [],
+    listIds: [],
+    leftoverListIds: [],
+    inviteIds: [],
+    serviceIds: [],
+  },
   inviteEmail: "",
   roleUserId: "",
 };
@@ -90,6 +100,14 @@ const madeList = (variables: Variables, allowance: Allowance) =>
   allowance.made.listIds.includes(Number(variables.listId))
     ? undefined
     : "for an IP allow list that this test did not create";
+
+// The list of the test, or a list of an earlier run: the test may detach and delete these.
+const removableList = (variables: Variables, allowance: Allowance) =>
+  [...allowance.made.listIds, ...allowance.made.leftoverListIds].includes(
+    Number(variables.listId),
+  )
+    ? undefined
+    : "for an IP allow list that this test did not create and that is not a list of an earlier run";
 
 const madeInvite = (variables: Variables, allowance: Allowance) =>
   typeof variables.inviteId === "string" &&
@@ -122,7 +140,8 @@ const PROJECT_RULES: Record<
       : `with a name without the prefix ${PREFIX}`),
   DeletePATRecord: (v, a) => inProject(v, a) ?? madeCredential(v, a),
   // Console creates a list without listId, and deletes a list with listId, no ranges and no
-  // name. It changes a list with listId and ranges, which no spec does.
+  // name. It changes a list with listId and ranges, which no spec does. A list of an earlier run
+  // may be deleted too, never changed or attached.
   ConfigureIPAllowList: (v, a) => {
     const why = inProject(v, a);
     if (why) return why;
@@ -134,7 +153,7 @@ const PROJECT_RULES: Record<
         ? undefined
         : `that creates a list without a ${PREFIX} name or with other ranges than the documentation range`;
     return (
-      madeList(v, a) ??
+      removableList(v, a) ??
       (ranges === "[]" && v.description === ""
         ? undefined
         : "that changes a list instead of deleting it")
@@ -143,7 +162,7 @@ const PROJECT_RULES: Record<
   BindIPAllowList: (v, a) =>
     inProject(v, a) ?? onRunService(v, a) ?? madeList(v, a),
   UnbindIPAllowList: (v, a) =>
-    inProject(v, a) ?? onRunService(v, a) ?? madeList(v, a),
+    inProject(v, a) ?? onRunService(v, a) ?? removableList(v, a),
   // The invitation gives the least role, Viewer, which is the default of the dialog.
   InviteProjectMember: (v, a) =>
     inProject(v, a) ??

@@ -8,8 +8,9 @@
 // The list is a project object. The test gives it a docs-ci- name and the documentation range
 // 203.0.113.0/24 (TEST-NET-3 of RFC 5737), which matches no real network. Console tells the test
 // the ID of the new list, and the guard lets the test detach and delete that list only. The
-// teardown deletes it, also after a failure: see the afterEach. A list of an earlier run that is
-// still there fails the test.
+// teardown deletes it, also after a failure: see the afterEach. Before the test creates its list,
+// it deletes each list of an earlier run whose teardown did not (isLeftoverList in learn.ts). It
+// never touches another list.
 //
 // The main service is the service of this spec. The "console" project runs one spec at a time, so
 // no other spec uses the service while the list is on it (playwright.config.ts).
@@ -19,10 +20,10 @@
 
 import { randomBytes } from "node:crypto";
 import type { Page } from "@playwright/test";
-import { PREFIX } from "../lib/cloud.ts";
+import { isTestService, PREFIX } from "../lib/cloud.ts";
 import { projectId } from "./auth.ts";
 import { DOC_RANGE } from "./guard.ts";
-import { type IpList, ipLists } from "./learn.ts";
+import { type IpList, ipLists, isLeftoverList } from "./learn.ts";
 import {
   bindPage,
   callConsole,
@@ -159,29 +160,42 @@ async function listsNow(page: Page): Promise<IpList[]> {
   );
 }
 
-// Detach the lists of the test from the service, and delete them, with the calls of Console
-// (calls.ts). The guard lets them through for the lists of the test, on the run's service only.
-async function removeListDirect(
+// Detach a list from the run's service when it is attached, and delete it, with the calls of
+// Console (calls.ts). The guard lets them through for the list of the test and for a list of an
+// earlier run, on the run's service only.
+async function deleteListDirect(
   page: Page,
   service: TestService,
-  made: MadeByTest,
+  list: IpList,
 ): Promise<void> {
-  for (const listId of made.listIds) {
-    const list = (await listsNow(page)).find((l) => l.listId === listId);
-    if (!list) continue;
-    if (list.associatedServices.includes(service.id))
-      await callConsole(page, "UnbindIPAllowList", {
-        projectId: projectId(),
-        serviceId: service.id,
-        listId,
-      });
-    await callConsole(page, "ConfigureIPAllowList", {
+  if (list.associatedServices.includes(service.id))
+    await callConsole(page, "UnbindIPAllowList", {
       projectId: projectId(),
-      listId,
-      cidrBlocks: [],
-      description: "",
+      serviceId: service.id,
+      listId: list.listId,
     });
-  }
+  await callConsole(page, "ConfigureIPAllowList", {
+    projectId: projectId(),
+    listId: list.listId,
+    cidrBlocks: [],
+    description: "",
+  });
+}
+
+// Is each list with one of the IDs gone in a new read? A removed list can show for a moment in the
+// next read, so wait up to 30 seconds.
+async function gone(page: Page, ids: number[]): Promise<boolean> {
+  return expect
+    .poll(
+      async () =>
+        (await listsNow(page)).filter((l) => ids.includes(l.listId)).length,
+      { timeout: 30_000, intervals: [2_000] },
+    )
+    .toBe(0)
+    .then(
+      () => true,
+      () => false,
+    );
 }
 
 // Wait until psql of the test connects: the next spec on the service needs it.
@@ -206,32 +220,23 @@ test.afterEach(async ({ page, service, made }) => {
     if (!made.listIds.length) return;
     // A Console page gives the calls the session and the origin of the run.
     await openProject(page);
-    const left = async () =>
-      (await listsNow(page)).filter((l) => made.listIds.includes(l.listId))
-        .length;
-    // A removed list can show for a moment in the next read.
-    const gone = () =>
-      expect
-        .poll(left, { timeout: 30_000, intervals: [2_000] })
-        .toBe(0)
-        .then(
-          () => true,
-          () => false,
-        );
-    if (!(await left())) {
+    const ours = (await listsNow(page)).filter((l) =>
+      made.listIds.includes(l.listId),
+    );
+    if (!ours.length) {
       console.log(`The IP allow list of this test, ${listName}, is gone`);
       if (terminal) await expectConnects(terminal);
       return;
     }
     let path = "direct call";
     try {
-      await removeListDirect(page, service, made);
+      for (const list of ours) await deleteListDirect(page, service, list);
     } catch (error) {
       console.log(
         `The calls of Console did not remove the IP allow list of this test: ${(error as Error).message}`,
       );
     }
-    if (!(await gone())) {
+    if (!(await gone(page, made.listIds))) {
       path = "fallback (the controls of the page)";
       try {
         await removeList(page, service, made);
@@ -241,7 +246,7 @@ test.afterEach(async ({ page, service, made }) => {
         );
       }
     }
-    if (!(await gone()))
+    if (!(await gone(page, made.listIds)))
       throw new Error(
         `The IP allow list of this test, ${listName}, is still in the project or on the service. Detach it in Console > the service > Operations > Security > IP Allow List, and delete it in Security > IP Allow Lists.`,
       );
@@ -261,20 +266,47 @@ test("create an IP allow list, attach it to the service, and see that it works",
   made,
 }) => {
   test.setTimeout(900_000);
-  // A list with a test name and the range of the test is from an earlier run whose teardown did
-  // not delete it: the test fails, so that the list does not stay. A list with the range and
-  // another name is someone else's: the test does not touch it.
-  const before = (await readLists(page)).filter((list) =>
-    list.cidrBlocks.some((c) => c === DOC_RANGE),
-  );
+  // The lists of the project before the test, by a call of Console. A Console page gives the call
+  // the session and the origin of the run.
+  await openProject(page);
+  const before = await listsNow(page);
+  // A list of an earlier run whose teardown did not delete it: the test deletes it with the calls
+  // of Console, and confirms. The guard lets the calls through for these lists only.
+  const leftovers = before.filter((list) => isLeftoverList(list, service.id));
+  made.leftoverListIds = leftovers.map((list) => list.listId);
+  for (const list of leftovers) {
+    try {
+      await deleteListDirect(page, service, list);
+    } catch (error) {
+      console.log(
+        `The calls of Console did not delete the IP allow list of an earlier run, ${list.description}: ${(error as Error).message}`,
+      );
+    }
+    if (!(await gone(page, [list.listId])))
+      throw new Error(
+        `The IP allow list of an earlier run, ${list.description}, is still in the project. Delete it in Console > Security > IP Allow Lists.`,
+      );
+    console.log(
+      `Deleted the IP allow list of an earlier run, ${list.description}`,
+    );
+  }
+  // A list with a test name and other ranges, or on another service, is not a list of an earlier
+  // run that the test may delete. The test never touches it, and fails with its name.
   expect(
     before
-      .filter((list) => String(list.description).startsWith(PREFIX))
+      .filter(
+        (list) =>
+          isTestService(list.description) && !isLeftoverList(list, service.id),
+      )
       .map((list) => list.description),
-    "IP allow lists of an earlier run of this test. Delete each one in Console > Security > IP Allow Lists",
+    "IP allow lists with a docs-ci- name, and other ranges or on another service. Delete each one in Console > Security > IP Allow Lists",
   ).toEqual([]);
+  // A list with the range and another name is someone else's: the test does not touch it.
   test.skip(
-    before.length > 0,
+    before.some(
+      (list) =>
+        list.cidrBlocks.includes(DOC_RANGE) && !isTestService(list.description),
+    ),
     `a list with the range ${DOC_RANGE} exists already in the project`,
   );
   const { url } = await connection(service);
