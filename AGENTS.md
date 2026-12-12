@@ -150,11 +150,12 @@ Use root-absolute internal links of the form `/section/page` (for example `/get-
 
 ### Testing a page
 
-A page tests itself: the code fences that a reader sees are the test, so the page and its test cannot drift apart. The reference is [`tests/docs/README.md`](./tests/docs/README.md). What runs on a pull request and each weekday is in [CI checks](#ci-checks).
+A page tests itself: the code fences that a reader sees are the test, so the page and its test cannot drift apart. The method is the `write-doc-test` skill (`.claude/skills/write-doc-test/SKILL.md`), and the reference is [`tests/docs/README.md`](./tests/docs/README.md). What runs on a pull request and each weekday is in [CI checks](#ci-checks).
 
 - **Fences.** A `test:` block in the frontmatter opts a page in. `pnpm test:docs` (needs Docker) then runs every `sql` fence of the page and of its partials in page order, in one psql, on a new database in a local TimescaleDB container. The `bash`, `shell` and `sh` fences run in one terminal on the machine that `test.machine` names; a page with tabs names a machine for each path in `test.variants`. Fence meta sets the check (`expect=rows|no-rows|error|warning|notice`) or the reason why a fence does not run (`notest`, `skipCloud`). Fixtures and checks that a reader does not need go in `<TestOnly>`, which renders nothing. Placeholders get their values from `test.vars`, and `<TEST_ID>` gives a role a name that is unique to the page and the run. With `DOCS_TEST_TARGET=cloud` and a Tiger Cloud API key, the same pages run on a new Tiger Cloud service.
 - **Console procedures.** A procedure in Tiger Cloud Console is prose, so its test is a Playwright spec in `tests/docs/console/`, one for each page or partial, that takes each label from the code font of its page: a renamed control fails the spec. `pnpm test:console` runs the specs and needs the Console login and an API key.
 - **Host machines.** The `macos-homebrew`, `macos-macports` and `windows` machines install packages on the computer that runs the test, so `DOCS_TEST_MACHINES=all` leaves them out. Never run one on your own computer.
+- **Fix the page for the reader.** Change a page when a reader who follows it would fail, never to make a test pass.
 
 ### SQL in examples
 
@@ -178,7 +179,7 @@ A page tests itself: the code fences that a reader sees are the test, so the pag
 - Run `pnpm build` to compile every page (it fails on MDX or component errors).
 - Run `pnpm lint:prose` to check changed files against the style rules (requires Vale locally: `mise install vale` or `brew install vale`).
 - When you introduce a new term, add a glossary entry in `src/lib/glossary-data.ts`.
-- Task-specific authoring skills live in `.claude/skills/` (for example, writing a tutorial or an integration guide). Use them when they fit.
+- Task-specific authoring skills live in `.claude/skills/` (for example, writing a tutorial, an integration guide or a doc test). Use them when they fit.
 
 ## Content conventions
 
@@ -241,6 +242,7 @@ Deeper, authoritative guides in the repo. Prefer these over re-deriving conventi
 - [`README.md`](./README.md): development quickstart, running the site locally, and where content lives.
 - [`README-component.md`](./README-component.md): full component usage guide (callouts, buttons, partials, Prerequisites) with copy-paste examples.
 - [`src/components/LearnMore.README.md`](./src/components/LearnMore.README.md): the per-page right-rail "Learn more" card.
+- [`tests/docs/README.md`](./tests/docs/README.md): the doc tests: how a page opts in, fence meta, machines, and Console specs.
 - [`.claude/references/deprecated-compression-apis.md`](./.claude/references/deprecated-compression-apis.md): the deprecated-to-current compression API mapping.
 - `src/content/docs/get-started/contributing.mdx`: the human-facing contributor and writing-style guide.
 - [`.github/templates/template-tutorial.mdx`](./.github/templates/template-tutorial.mdx): starting-point MDX for a new tutorial (copy into a content directory). The `write-docs-tutorial` skill builds on it.
