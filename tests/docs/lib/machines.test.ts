@@ -59,19 +59,35 @@ test("the windows machine skips with a reason unless the list names it on Window
 
 // The runners pull Docker Hub images through their registry cache. An image of another registry
 // does not use the cache, and that registry can refuse a pull.
+// The images that the FROM lines of a Dockerfile name. A word that starts with "--" is a flag of
+// FROM, for example --platform=linux/amd64.
+function fromImages(dockerfile: string): string[] {
+  return dockerfile
+    .split("\n")
+    .filter((line) => /^FROM\s/i.test(line))
+    .map((line) => line.split(/\s+/).slice(1).find((word) => !word.startsWith("--")) ?? "");
+}
+
+// A registry host has a dot or a port in the part before the first slash. docker.io is the host
+// of Docker Hub.
+function isDockerHub(image: string): boolean {
+  const name = image.replace(/^docker\.io\//, "");
+  const first = name.includes("/") ? name.split("/")[0] : "";
+  return name !== "" && !/[.:]/.test(first) && first !== "localhost";
+}
+
 test("each machine image starts from a Docker Hub image", () => {
+  const withFlag = "# a comment\nFROM --platform=linux/amd64 quay.io/x/y AS base\nRUN true";
+  expect(fromImages(withFlag)).toEqual(["quay.io/x/y"]);
+  expect(isDockerHub("quay.io/x/y")).toBe(false);
+  expect(isDockerHub("localhost:5000/x")).toBe(false);
+  expect(isDockerHub("docker.io/library/debian:13")).toBe(true);
+  expect(isDockerHub("rockylinux/rockylinux:9")).toBe(true);
   const files = readdirSync(DOCKERFILES).filter((name) => name.endsWith(".Dockerfile"));
   expect(files.length).toBeGreaterThan(0);
   for (const file of files) {
-    const from = readFileSync(join(DOCKERFILES, file), "utf8")
-      .split("\n")
-      .filter((line) => /^FROM\s/i.test(line))
-      .map((line) => line.split(/\s+/)[1]);
+    const from = fromImages(readFileSync(join(DOCKERFILES, file), "utf8"));
     expect(from.length, `${file} has a FROM line`).toBeGreaterThan(0);
-    for (const image of from) {
-      // A registry host has a dot or a port in the part before the first slash.
-      const first = image.includes("/") ? image.split("/")[0] : "";
-      expect(/[.:]/.test(first) || first === "localhost", `${file}: ${image}`).toBe(false);
-    }
+    for (const image of from) expect(isDockerHub(image), `${file}: ${image}`).toBe(true);
   }
 });
