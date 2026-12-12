@@ -286,7 +286,11 @@ async function importFile(
       .filter({ has: page.getByRole("cell", { name: TIME, exact: true }) });
     const partitionOn = time.getByRole("checkbox");
     await expect(partitionOn).not.toBeChecked();
-    await time.locator("label").filter({ has: partitionOn }).click();
+    // The locator in `has` is relative to each label, so it names the checkbox alone.
+    await time
+      .locator("label")
+      .filter({ has: page.getByRole("checkbox") })
+      .click();
     await expect(partitionOn).toBeChecked();
   }
   await clickAndWaitFor(
