@@ -10,8 +10,7 @@
 // Each procedure, or part of one, that no test runs is a named skip with its reason: in the
 // bindPage call, and at the end of this file.
 
-import { randomBytes } from "node:crypto";
-import { cloudClient, PREFIX, readCredentials } from "../lib/cloud.ts";
+import { cloudClient, readCredentials } from "../lib/cloud.ts";
 import {
   bindPage,
   captioned,
@@ -23,6 +22,7 @@ import {
   selectService,
   test,
 } from "./console.ts";
+import { runServiceName } from "./service.ts";
 import {
   CREDENTIAL_MUTATIONS,
   createCredential,
@@ -67,7 +67,8 @@ const api = () => cloudClient(readCredentials());
 test.describe("forks", () => {
   test.use({ allowedMutations: ["CreateServiceFork"] });
 
-  const forkName = `${PREFIX}${randomBytes(4).toString("hex")}`;
+  // The tag of the run is in the name, so the cleanup step of the workflow finds the fork too.
+  const forkName = runServiceName();
 
   // Delete the fork by the ID that Console gave, or by its name when the answer did not come.
   // A fork that is still being made can refuse the delete, so try again until it goes.

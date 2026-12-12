@@ -47,6 +47,24 @@ export interface TestService {
   created: boolean; // false for a service that REUSE names: the run does not delete it
 }
 
+// The tag of this run: the end of its name, DOCS_TEST_CONSOLE_RUN. playwright.config.ts sets the
+// name, or the workflow sets it for the step that deletes the services of the run.
+export function runTag(): string {
+  const run = process.env.DOCS_TEST_CONSOLE_RUN;
+  if (!run)
+    throw new Error(
+      "DOCS_TEST_CONSOLE_RUN is not set; run the tests with `pnpm test:console`",
+    );
+  return run.replace(/^docs-console-/, "");
+}
+
+// The name of a service that this run makes: the prefix, the tag of the run, and a random part.
+// The step of the workflow that deletes the services of the run finds each service by the tag,
+// also a service whose create answer never came (servicesOfRun in lib/cloud.ts).
+export function runServiceName(): string {
+  return `${PREFIX}${runTag()}-${randomBytes(2).toString("hex")}`;
+}
+
 // The setup, the specs and the teardown run in different processes. playwright.config.ts gives
 // them one run name, so they read the same file. The file holds no secret.
 function serviceFile(key: ServiceKey): string {
@@ -80,11 +98,17 @@ export async function createService(key: ServiceKey): Promise<TestService> {
       throw new Error(`${REUSE[key]}: no service is named "${reuse}"`);
     service = checked({ id: found.service_id, name: reuse, created: false });
   } else {
-    const name = `${PREFIX}${randomBytes(4).toString("hex")}`;
+    const name = runServiceName();
+    // Write the name before the create. When the answer is lost, or when the server makes the
+    // service and answers with an error, the teardown finds the service by its name.
+    writeFileSync(
+      serviceFile(key),
+      JSON.stringify({ id: "", name, created: true }),
+    );
     const created = await client.createService(name, REGION[key]);
     service = checked({ id: created.service_id, name, created: true });
   }
-  // Write the file first, so the teardown can delete the service when the wait fails.
+  // Write the ID before the wait, so the teardown can delete the service when the wait fails.
   writeFileSync(serviceFile(key), JSON.stringify(service));
   await client.waitForReady(service.id);
   // The specs that connect with psql use this password (see connection()).
@@ -137,13 +161,24 @@ export async function deleteService(
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
   }
+  let result = `kept ${service.name}`;
   if (service.created) {
-    // The API refuses to delete a service with a read replica set, so delete those first. The HA
-    // replicas go with the service.
     const client = cloudClient(readCredentials());
-    await client.deleteReplicaSets(service.id);
-    await client.deleteService(service.id);
+    // A file with no ID: the create answer did not come. Find the service by its name. A service
+    // that is being deleted already needs nothing more.
+    const found = (await client.listServices()).filter(
+      (s) =>
+        (service.id ? s.service_id === service.id : s.name === service.name) &&
+        s.status !== "DELETING" &&
+        s.status !== "DELETED",
+    );
+    const { failed } = await client.deleteServices(found);
+    if (failed.length)
+      throw new Error(`could not delete ${service.name}: ${failed[0].error}`);
+    result = found.length
+      ? `deleted ${service.name}`
+      : `found no service named ${service.name}`;
   }
   rmSync(serviceFile(key));
-  return service.created ? `deleted ${service.name}` : `kept ${service.name}`;
+  return result;
 }

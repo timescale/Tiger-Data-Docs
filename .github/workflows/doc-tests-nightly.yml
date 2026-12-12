@@ -105,10 +105,11 @@ jobs:
   # The Console tests (tests/docs/console/): a browser logs in to Tiger Cloud
   # Console with a password and walks the procedures of the pages, on two new
   # docs-ci- services that the run creates and deletes, with their replicas.
-  # The tests take about 9 minutes on a laptop. One run on the runner, with
-  # the project actions on, took 10.8 minutes when they took 7.5 on a laptop.
-  # So the 25 minutes of globalTimeout in tests/docs/console/playwright.config.ts
-  # and the 30 minutes of the job leave about twice the time. The logs and the
+  # A job takes about 17 minutes on the runner. The longest budget of one test
+  # is 40 minutes (tiger-cloud-essentials.spec.ts). So the globalTimeout of
+  # tests/docs/console/playwright.config.ts is 45 minutes, and the job has 65:
+  # 45 for the tests, about 6 for the install steps, 10 for the step that
+  # deletes the services of the run, and a margin. The logs and the
   # artifacts are public, so the tests print no text of the page, and the job
   # uploads no trace and no video. It uploads the screenshots of failed tests
   # only in an AES-256 zip (pack-screenshots.sh).
@@ -117,7 +118,7 @@ jobs:
     if: ${{ inputs.target != 'local' && inputs.target != 'cloud' && inputs.target != 'machines' && inputs.target != 'azure' }}
     runs-on: runs-on/fleet=linux-2cpu/env=ue1
     environment: doc-tests-cloud
-    timeout-minutes: 30
+    timeout-minutes: 65
     # Each Console run logs in with the same account, and Console keeps some
     # state for each user, such as the switches of a page. Two runs at the same
     # time can fail each other. So one group for all branches and all triggers:
@@ -153,6 +154,13 @@ jobs:
       - name: Pull the TimescaleDB image
         run: docker pull "$(node -e 'import("./tests/docs/lib/db.ts").then((m) => console.log(m.IMAGE))')"
 
+      # The tag of the run names each service that the run makes
+      # (tests/docs/console/service.ts), so the step that deletes the services
+      # of the run finds them all. The value is random, not from the event.
+      - name: Name the run
+        run: | # zizmor: ignore[github-env]
+          echo "DOCS_TEST_CONSOLE_RUN=docs-console-$(openssl rand -hex 4)" >> "$GITHUB_ENV"
+
       - name: Run the Console tests
         env:
           CONSOLE_EMAIL: ${{ secrets.CONSOLE_EMAIL }}
@@ -179,6 +187,22 @@ jobs:
           echo "::add-mask::$DOCS_TEST_CONSOLE_DB_PASSWORD"
           export DOCS_TEST_CONSOLE_DB_PASSWORD
           pnpm test:console
+
+      # Playwright runs no teardown project after its global timeout, so this
+      # step deletes each service of the run, with its replicas, also when the
+      # tests failed or timed out. It finds them by the tag of the run in their
+      # names (tests/docs/console/cleanup-run.ts). Its worst case is about 9
+      # minutes (lib/cloud.ts).
+      - name: Delete the services of this run
+        if: ${{ always() }}
+        timeout-minutes: 10
+        env:
+          TIGER_PUBLIC_KEY: ${{ secrets.TIGER_PUBLIC_KEY }}
+          TIGER_SECRET_KEY: ${{ secrets.TIGER_SECRET_KEY }}
+          DOCTEST_PROJECT_ID: ${{ vars.DOCTEST_PROJECT_ID }}
+        run: |
+          echo "::add-mask::$DOCTEST_PROJECT_ID"
+          node tests/docs/console/cleanup-run.ts
 
       # A failed test leaves a screenshot (tests/docs/console/playwright.config.ts).
       # A screenshot can show an email, a connection string or a key, and the
@@ -215,7 +239,7 @@ jobs:
     if: ${{ !cancelled() && inputs.target != 'local' && inputs.target != 'cloud' && inputs.target != 'machines' }}
     runs-on: runs-on/fleet=linux-2cpu/env=ue1
     environment: doc-tests-cloud
-    timeout-minutes: 30
+    timeout-minutes: 65
     # Each Console run logs in with the same account, and Console keeps some
     # state for each user, such as the switches of a page. Two runs at the same
     # time can fail each other. So one group for all branches and all triggers:
@@ -251,6 +275,13 @@ jobs:
       - name: Pull the TimescaleDB image
         run: docker pull "$(node -e 'import("./tests/docs/lib/db.ts").then((m) => console.log(m.IMAGE))')"
 
+      # The tag of the run names each service that the run makes
+      # (tests/docs/console/service.ts), so the step that deletes the services
+      # of the run finds them all. The value is random, not from the event.
+      - name: Name the run
+        run: | # zizmor: ignore[github-env]
+          echo "DOCS_TEST_CONSOLE_RUN=docs-console-$(openssl rand -hex 4)" >> "$GITHUB_ENV"
+
       - name: Run the Console tests
         env:
           CONSOLE_EMAIL: ${{ secrets.CONSOLE_EMAIL }}
@@ -271,6 +302,22 @@ jobs:
           echo "::add-mask::$DOCS_TEST_CONSOLE_DB_PASSWORD"
           export DOCS_TEST_CONSOLE_DB_PASSWORD
           pnpm test:console
+
+      # Playwright runs no teardown project after its global timeout, so this
+      # step deletes each service of the run, with its replicas, also when the
+      # tests failed or timed out. It finds them by the tag of the run in their
+      # names (tests/docs/console/cleanup-run.ts). Its worst case is about 9
+      # minutes (lib/cloud.ts).
+      - name: Delete the services of this run
+        if: ${{ always() }}
+        timeout-minutes: 10
+        env:
+          TIGER_PUBLIC_KEY: ${{ secrets.TIGER_PUBLIC_KEY }}
+          TIGER_SECRET_KEY: ${{ secrets.TIGER_SECRET_KEY }}
+          DOCTEST_PROJECT_ID: ${{ vars.DOCTEST_PROJECT_ID }}
+        run: |
+          echo "::add-mask::$DOCTEST_PROJECT_ID"
+          node tests/docs/console/cleanup-run.ts
 
       # A failed test leaves a screenshot (tests/docs/console/playwright.config.ts).
       # A screenshot can show an email, a connection string or a key, and the
@@ -431,7 +478,9 @@ jobs:
     environment:
       name: doc-tests-cloud
       deployment: false
-    timeout-minutes: 5
+    # The deletes run at the same time; their worst case is about 9 minutes
+    # (deleteServices in tests/docs/lib/cloud.ts), and the install about 2.
+    timeout-minutes: 15
     steps:
       - uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2.7.1
 

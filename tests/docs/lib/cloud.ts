@@ -55,6 +55,28 @@ export function isTestService(name: string): boolean {
   return name.startsWith(PREFIX) && name.length > PREFIX.length;
 }
 
+// The test services that are older than maxAge, and that are not being deleted already.
+export function staleServices(services: Service[], maxAge: number, now: number): Service[] {
+  return services.filter(
+    (s) =>
+      isTestService(s.name) &&
+      s.status !== "DELETING" &&
+      s.status !== "DELETED" &&
+      now - Date.parse(s.created) > maxAge,
+  );
+}
+
+// The services that one run made, which are not being deleted already. Each service that a run
+// makes has the tag of the run after the prefix in its name (tests/docs/console/service.ts).
+export function servicesOfRun(services: Service[], tag: string): Service[] {
+  // An empty or odd tag would select the services of other runs.
+  if (!/^[a-z0-9]{6,}$/.test(tag)) throw new Error(`"${tag}" is not the tag of a run`);
+  return services.filter(
+    (s) =>
+      s.name.startsWith(`${PREFIX}${tag}-`) && s.status !== "DELETING" && s.status !== "DELETED",
+  );
+}
+
 // An error that a later attempt of the same request can fix: no answer, HTTP 429, or HTTP 5xx.
 class TransientError extends Error {}
 
@@ -179,10 +201,40 @@ export function cloudClient(
     }
   }
 
+  // Delete each service, with its read replica sets first: the API refuses to delete a service
+  // that still has one. The HA replicas go with the service. Each service goes on its own and at
+  // the same time, so one that fails or is slow does not stop the others. The wait for the
+  // replica sets is shorter than the default, so the worst case is about 9 minutes: 5 for the
+  // replica sets and 2 for each of the two requests of the delete. Returns the names of the
+  // deleted services, and the name and the error of each service that is not deleted. A refusal
+  // by the name guard is such an error too.
+  async function deleteServices(
+    services: Service[],
+    { replicaSetTimeout = 300_000 } = {},
+  ): Promise<{
+    deleted: string[];
+    failed: { name: string; error: string }[];
+  }> {
+    const results = await Promise.allSettled(
+      services.map(async (service) => {
+        await deleteReplicaSets(service.service_id, { timeout: replicaSetTimeout });
+        await deleteService(service.service_id);
+      }),
+    );
+    const deleted: string[] = [];
+    const failed: { name: string; error: string }[] = [];
+    results.forEach((result, i) => {
+      if (result.status === "fulfilled") deleted.push(services[i].name);
+      else failed.push({ name: services[i].name, error: String(result.reason) });
+    });
+    return { deleted, failed };
+  }
+
   return {
     getService,
     deleteService,
     deleteReplicaSets,
+    deleteServices,
 
     listServices: () => call<Service[]>("GET"),
 
@@ -237,36 +289,9 @@ export function cloudClient(
     },
 
     // Delete the test services that are older than maxAge. A cancelled run leaves its service
-    // behind. A deletion that fails does not stop the others. Returns the names of the deleted
-    // services, and the name and the error of each service that is not deleted. A refusal by the
-    // name guard is such an error too.
-    async deleteStale(
-      maxAge: number,
-      now = Date.now(),
-    ): Promise<{
-      deleted: string[];
-      failed: { name: string; error: string }[];
-    }> {
-      const stale = (await call<Service[]>("GET")).filter(
-        (s) =>
-          isTestService(s.name) &&
-          s.status !== "DELETING" &&
-          s.status !== "DELETED" &&
-          now - Date.parse(s.created) > maxAge,
-      );
-      const deleted: string[] = [];
-      const failed: { name: string; error: string }[] = [];
-      for (const service of stale) {
-        try {
-          // The API refuses to delete a service that still has a read replica set.
-          await deleteReplicaSets(service.service_id);
-          await deleteService(service.service_id);
-          deleted.push(service.name);
-        } catch (error) {
-          failed.push({ name: service.name, error: String(error) });
-        }
-      }
-      return { deleted, failed };
+    // behind.
+    async deleteStale(maxAge: number, now = Date.now()) {
+      return deleteServices(staleServices(await call<Service[]>("GET"), maxAge, now));
     },
   };
 }

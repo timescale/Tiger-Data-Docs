@@ -95,9 +95,11 @@ export default defineConfig<{ serviceKey: ServiceKey }>({
   retries: 0,
   timeout: 120_000,
   expect: { timeout: 20_000 },
-  // Stop before the 30-minute limit of the job in .github/workflows/doc-tests-nightly.yml, so the
-  // teardown deletes the service.
-  globalTimeout: 25 * 60_000,
+  // Above the longest budget of one test, 40 minutes (tiger-cloud-essentials.spec.ts). After a
+  // global timeout, Playwright runs no teardown project: the step "Delete the services of this
+  // run" of .github/workflows/doc-tests-nightly.yml deletes the services then (cleanup-run.ts).
+  // The limit of the job, 65 minutes, leaves time for that step.
+  globalTimeout: 45 * 60_000,
   reporter,
   use: {
     baseURL: CONSOLE_URL,
