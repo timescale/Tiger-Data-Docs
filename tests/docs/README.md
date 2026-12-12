@@ -270,6 +270,7 @@ command to run, such as output, needs `notest` with a reason, as a `sql` fence d
 | `kind`        | This computer, with a new local Kubernetes cluster in `KUBECONFIG`         | no              |
 | `macos-homebrew` | This Mac itself, with Homebrew, in a new empty folder: a host machine   | no, and not with `all` |
 | `macos-macports` | This Mac itself, with MacPorts, in a new empty folder: a host machine   | no, and not with `all` |
+| `windows`     | This Windows computer itself, with PostgreSQL from its installer: a host machine | no, and not with `all` |
 
 `lib/machines.ts` defines the machines, and `machines/` holds the Dockerfiles. The machines that
 do not run by default are slower, or use the Docker of this computer. Name them in
@@ -283,8 +284,8 @@ DOCS_TEST_MACHINES=ubuntu,debian pnpm test:docs --project shell
 installs packages on this computer, changes its shell configuration and starts services on it,
 and the test does not undo any of it. So `all` does not include the host machines, and a host
 machine runs only when `DOCS_TEST_MACHINES` gives its name. The nightly workflow runs each one on
-a new runner, which is thrown away after the job: a GitHub-hosted macOS runner. A host machine
-skips its tests on another operating system.
+a new runner, which is thrown away after the job: a GitHub-hosted macOS runner, or a RunsOn
+Windows runner. A host machine skips its tests on another operating system.
 
 The `timescaledb` machine runs the server beside the main process of the container, so a page
 can stop, start and restart it with `pg_ctl`. An install machine has the operating system, an
@@ -304,6 +305,37 @@ the environment of the test, so it finds the tools that are in the `PATH` of the
 runner of GitHub has Homebrew. It does not have MacPorts, so the nightly job of the
 `macos-macports` machine runs the MacPorts installer first, as the guide tells the reader to do.
 The tests on one host machine share the computer: a test sees what the tests before it installed.
+
+### A guide that is prose: Windows
+
+The Windows install guide tells the reader to run installers and complete a wizard, and its only
+command is one PowerShell fence. Windows also has no pseudo-terminal for `lib/pty-bridge.py`. So
+the `windows` machine has a spec of its own, `windows.spec.ts`, and `shell.spec.ts` leaves the
+variants on that machine to it (`spec` in `lib/machines.ts`). The variant names the machine as any
+other variant does: `Windows: windows`.
+
+The spec does each step as a reader does, and `lib/windows.ts` reads from the page each fence,
+name, path and link that it uses:
+
+- The fences of the path, in page order: the PowerShell fence that restarts the service
+  `postgresql-x64-<version>`, which also gives the PostgreSQL version, then the psql fence, then
+  the sql fences. A fence of another kind fails the test, because the spec does not run it.
+- The names in code font that it uses: `setup.exe`, `Run as Administrator`, `timescaledb-tune`,
+  `pg_config`, `<install_dir>\timescaledb`, and the paths of the bin folder and of
+  `postgresql.conf`.
+- The link to the GitHub releases page on the Windows path, where the page sends the reader for
+  the installer. The spec downloads `timescaledb-postgresql-<version>-windows-amd64.zip` from
+  `<the link>/latest/download/`. The name of the file is the naming of the release assets, not
+  text of the page. When the latest release has no such file, the download fails. A link to a
+  releases page on another path, such as the source build, does not count.
+
+When the page changes one of them, the test fails before anything runs, also in the default run,
+where the machine is skipped. The nightly job installs PostgreSQL first, with its installer, as
+the guide tells the reader to do. Then the spec checks that `pg_config` runs (and adds the bin
+folder to the `Path` when it does not, as the guide says), downloads and unzips the installer,
+runs `setup.exe` and answers its wizard (yes to `timescaledb-tune` and its recommendations, and
+the path of `postgresql.conf`), runs the PowerShell fence, runs each sql fence as the input of the
+psql fence, and checks that the database has the TimescaleDB version of the download.
 
 ### The terminal of the reader
 
