@@ -21,6 +21,10 @@ if (existsSync(ENV_FILE)) process.loadEnvFile(ENV_FILE);
 // the main process, so they all read the same service file (see service.ts).
 process.env.DOCS_TEST_CONSOLE_RUN ??= `docs-console-${randomBytes(4).toString("hex")}`;
 
+// The password of tsdbadmin on each service of the run (see service.ts). In CI, the workflow sets
+// it and masks it.
+process.env.DOCS_TEST_CONSOLE_DB_PASSWORD ??= randomBytes(24).toString("hex");
+
 // Without this, Playwright writes an accessibility snapshot of the whole page, with all its text,
 // to error-context.md next to a failure.
 process.env.PLAYWRIGHT_NO_COPY_PROMPT = "1";
