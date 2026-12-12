@@ -32,6 +32,7 @@ export interface MachineStep {
   file: string; // relative to the repository root
   line: number; // the first line of code in the fence
   lang: "sql" | "shell";
+  language: string; // the language of the fence, as the page gives it: "sql", "bash", and so on
   kind: StepKind; // a shell fence is "run", "error" or "skip"
   text: string; // with the placeholders replaced
   hidden: boolean; // true for a fence inside <TestOnly>
@@ -206,17 +207,26 @@ const isElement = (node: Node) =>
 
 // The steps of one variant. `tabs` holds the labels of the tabs that the variant takes, for
 // example ["Linux", "Ubuntu"]. In each <Tabs> that the walk reaches, the variant must take
-// exactly one tab. Without `tabs`, the walk takes every tab.
+// exactly one tab. Without `tabs`, the walk takes every tab. `shellLangs` holds the languages of
+// the shell fences to read, SHELL_LANGS by default. `links` holds the targets of the links that a
+// reader sees on the path, in page order.
 export function extractMachineSteps(
   pageFile: string,
   {
     root,
     vars,
     tabs,
-  }: { root: string; vars: Record<string, string>; tabs?: string[] },
-): { steps: MachineStep[]; problems: Problem[] } {
+    shellLangs = SHELL_LANGS,
+  }: {
+    root: string;
+    vars: Record<string, string>;
+    tabs?: string[];
+    shellLangs?: Set<string>;
+  },
+): { steps: MachineStep[]; problems: Problem[]; links: string[] } {
   const steps: MachineStep[] = [];
   const problems: Problem[] = [];
+  const links: string[] = [];
   const used = new Set<string>();
   let tabProblem = false;
 
@@ -239,7 +249,7 @@ export function extractMachineSteps(
     const onCode = (node: Node, hidden: boolean) => {
       const lang = node.lang?.toLowerCase() ?? "";
       const isSql = lang === "sql";
-      if (!isSql && !SHELL_LANGS.has(lang)) return;
+      if (!isSql && !shellLangs.has(lang)) return;
       const line = (node.position?.start.line ?? 0) + 1;
       const value = node.value ?? "";
       const report = (message: string) =>
@@ -252,6 +262,7 @@ export function extractMachineSteps(
         file: rel,
         line,
         lang: isSql ? ("sql" as const) : ("shell" as const),
+        language: lang,
         hidden,
         answers: [],
       };
@@ -279,6 +290,7 @@ export function extractMachineSteps(
           onCode(node, hidden);
           continue;
         }
+        if (node.type === "link" && !hidden) links.push((node as Node & { url: string }).url);
         if (isElement(node)) {
           if (node.name === "TestPlan") continue;
           if (node.name === "TestOnly") {
@@ -290,22 +302,25 @@ export function extractMachineSteps(
               (child) => isElement(child) && child.name === "TabItem",
             );
             const labels = items.map(label);
-            const chosen = items.filter((item, i) => {
-              const name = labels[i];
-              return name !== undefined && tabs.includes(name);
-            });
+            // The place of each label in the path, or -1. When two tabs have labels of the path,
+            // the variant takes the one that comes first in the path: for "Source > Linux", the
+            // outer tabs "Linux" and "Source" give "Source", and the inner tabs give "Linux". The
+            // check of the used labels below reports a label that the walk then does not reach.
+            const places = labels.map((name) => (name === undefined ? -1 : tabs.indexOf(name)));
+            const first = Math.min(...places.filter((place) => place >= 0));
             const where = node.position?.start.line ?? 1;
-            if (chosen.length !== 1) {
+            if (!Number.isFinite(first)) {
               tabProblem = true;
               problems.push({
                 file: rel,
                 line: where,
-                message: `the variant "${tabs.join(" > ")}" must take one tab of these tabs, and it takes ${chosen.length}: ${labels.map((l) => `"${l ?? "?"}"`).join(", ")}`,
+                message: `the variant "${tabs.join(" > ")}" must take one tab of these tabs, and it takes none: ${labels.map((l) => `"${l ?? "?"}"`).join(", ")}`,
               });
               continue;
             }
-            used.add(label(chosen[0])!);
-            walk(chosen[0].children ?? [], hidden);
+            const chosen = items[places.indexOf(first)];
+            used.add(label(chosen)!);
+            walk(chosen.children ?? [], hidden);
             continue;
           }
           const partial = node.name ? imports.get(node.name) : undefined;
@@ -353,5 +368,5 @@ export function extractMachineSteps(
       message: "the page opts in to tests, but it has no fence to run",
     });
   }
-  return { steps, problems };
+  return { steps, problems, links };
 }

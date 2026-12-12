@@ -1,4 +1,5 @@
-// Bind a Console spec (tests/docs/console/) to the page that it covers.
+// Bind a Console spec (tests/docs/console/) to the page that it covers. windows.spec.ts uses the
+// same checks (lib/windows.ts).
 //
 // House style puts the name of each Console control in code font, so the code-font text of a page
 // is the list of controls that the page tells a reader to use. A spec gets each label that it uses
@@ -102,11 +103,13 @@ export function codeSpans(pageFile: string, root: string): Set<string> {
   return collect(pageFile, root).spans;
 }
 
-// The label, when the page shows it in code font. Otherwise an error that names the page.
+// The label, when the page shows it in code font. Otherwise an error that names the page and the
+// spec that uses the label.
 export function checkLabel(
   spans: Set<string>,
   rel: string,
   label: string,
+  spec = "the Console spec",
 ): string {
   if (spans.has(label)) return label;
   const near = [...spans].filter(
@@ -114,7 +117,7 @@ export function checkLabel(
   );
   throw new Error(
     [
-      `${rel} does not show \`${label}\` in code font, but the Console spec uses it as a label.`,
+      `${rel} does not show \`${label}\` in code font, but ${spec} uses it as a label.`,
       ...near.map((span) => `The page shows \`${span}\`.`),
       "Change the spec or the page, so that they name the control the same way.",
     ].join(" "),

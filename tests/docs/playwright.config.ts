@@ -58,7 +58,12 @@ export default defineConfig({
     { name: "reset", testMatch: "reset.spec.ts", dependencies: ["database"] },
     // The pages with shell fences. Each test starts a machine of its own (lib/machines.ts), so
     // this project needs no database. On Tiger Cloud, the pages for cloud run their sql fences on
-    // the service, so the project needs the setup there.
-    { name: "shell", testMatch: "shell.spec.ts", dependencies: cloud ? ["database"] : [] },
+    // the service, so the project needs the setup there. windows.spec.ts runs the variants on the
+    // windows machine.
+    {
+      name: "shell",
+      testMatch: ["shell.spec.ts", "windows.spec.ts"],
+      dependencies: cloud ? ["database"] : [],
+    },
   ],
 });

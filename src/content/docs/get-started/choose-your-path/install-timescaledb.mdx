@@ -19,6 +19,7 @@ test:
     DATABASE_NAME: postgres
     LOCAL_DATA_FOLDER: $PWD/pgdata
     YOUR_DATA_DIR: $PWD/pgdata
+    LATEST_VERSION: 2.32.3
   variants:
     Linux > Debian: debian
     Linux > Ubuntu: ubuntu
@@ -26,13 +27,19 @@ test:
     Linux > Fedora: fedora
     Linux > RockyLinux: rocky
     Linux > ArchLinux: arch
-    macOS > Homebrew: { skip: "needs macOS; the machines are Linux containers" }
-    macOS > MacPorts: { skip: "needs macOS; the machines are Linux containers" }
-    Windows: { skip: "needs Windows; the machines are Linux containers" }
+    macOS > Homebrew:
+      machine: macos-homebrew
+      vars: { USERNAME: $USER }
+    macOS > MacPorts: macos-macports
+    Windows: windows
     Docker > TimescaleDB-HA: docker
     Docker > TimescaleDB light: docker
     Kubernetes: kind
-    Source: { skip: "the guide assumes PostgreSQL, CMake and a C compiler, and installs none of them" }
+    Source > Linux:
+      machine: source
+      vars: { CONFIG_FILE: /etc/postgresql/17/main/postgresql.conf }
+    Source > Windows:
+      skip: "the steps mix Linux commands (sudo, tee) with PowerShell, and the windows machine has no shell session"
 ---
 
 import * as C from "@constants";
@@ -207,11 +214,12 @@ You can install {C.TIMESCALE_DB} on any local system from source.
 
 To install {C.TIMESCALE_DB} from source, you need:
 
-- **{C.PG}**: Install a [supported version of {C.PG}](https://www.postgresql.org/download/). We recommend not using {C.TIMESCALE_DB} with {C.PG} 17.1, 16.5, 15.9, 14.14, 13.17, or 12.21. These minor versions [introduced a breaking binary interface change](https://www.postgresql.org/about/news/postgresql-172-166-1510-1415-1318-and-1222-released-2965/) that was reverted in subsequent releases. Build with {C.PG} 16.6 or higher, or 17.3 or higher.
+- **{C.PG}**: Install a [supported version of {C.PG}](https://www.postgresql.org/download/). We recommend not using {C.TIMESCALE_DB} with {C.PG} 17.1, 16.5, 15.9, 14.14, 13.17, or 12.21. These minor versions [introduced a breaking binary interface change](https://www.postgresql.org/about/news/postgresql-172-166-1510-1415-1318-and-1222-released-2965/) that was reverted in subsequent releases. Build with {C.PG} 16.6 or higher, or 17.3 or higher. You also need the {C.PG} development files: on Debian and Ubuntu, install `libicu-dev` and the `postgresql-server-dev` package for your {C.PG} version.
 
 - **Build tools**:
   - [CMake 3.11 or later](https://cmake.org/download/)
   - C language compiler (`gcc` or `clang`). On Windows, Visual Studio 2015 or later works instead, ensure you install the CMake and Git components.
+  - [Git](https://git-scm.com/downloads)
 
 <SelfHostedSource />
 

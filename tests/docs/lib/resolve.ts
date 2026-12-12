@@ -31,6 +31,7 @@ export interface Variant {
   name: string; // the key in the frontmatter, for example "Linux > Ubuntu"
   tabs: string[]; // the labels of the tabs, for example ["Linux", "Ubuntu"]
   machine?: string;
+  vars?: Record<string, string>; // values that replace the values of `test.vars` for this variant
   skip?: string;
 }
 
@@ -131,25 +132,37 @@ export function readTestBlock(
       problem(`frontmatter \`test\` has an unknown key "${key}"`);
       continue;
     }
-    if (value === null || typeof value !== "object" || Array.isArray(value)) {
-      problem("frontmatter `test.vars` must be a map of names to strings");
-      continue;
-    }
-    for (const [name, v] of Object.entries(value)) {
-      if (!PLACEHOLDER_NAME.test(name))
-        problem(`test.vars name "${name}" is not upper snake case`);
-      else if (typeof v !== "string")
-        problem(`test.vars.${name} must be a string; put quotes around it`);
-      else vars[name] = v;
-    }
+    Object.assign(vars, readVars(value, "test.vars", problem));
   }
   if (machine && variants)
     problem("frontmatter `test` takes `machine` or `variants`, not both");
   return { vars, skipCloud, machine, variants, problems };
 }
 
-// Each key is a path of tab labels, joined with " > ". Each value is the name of a machine, or
-// `{ skip: reason }`.
+// A map of placeholder names to values. A bad entry is a problem, and the map leaves it out.
+function readVars(
+  value: unknown,
+  where: string,
+  problem: (message: string) => void,
+): Record<string, string> {
+  const vars: Record<string, string> = {};
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    problem(`frontmatter \`${where}\` must be a map of names to strings`);
+    return vars;
+  }
+  for (const [name, v] of Object.entries(value)) {
+    if (!PLACEHOLDER_NAME.test(name))
+      problem(`${where} name "${name}" is not upper snake case`);
+    else if (typeof v !== "string")
+      problem(`${where}.${name} must be a string; put quotes around it`);
+    else vars[name] = v;
+  }
+  return vars;
+}
+
+// Each key is a path of tab labels, joined with " > ". Each value is the name of a machine,
+// `{ machine: name, vars: { NAME: value } }` for a variant that needs other values for some
+// placeholders, or `{ skip: reason }`.
 function readVariants(
   value: unknown,
   problem: (message: string) => void,
@@ -171,21 +184,29 @@ function readVariants(
       variants.push({ name, tabs, machine: target });
       continue;
     }
-    const skip =
+    const object =
       target !== null && typeof target === "object" && !Array.isArray(target)
         ? (target as Record<string, unknown>)
         : undefined;
+    const keys = object ? Object.keys(object).sort().join(",") : "";
+    if (keys === "skip" && typeof object!.skip === "string" && object!.skip.trim()) {
+      variants.push({ name, tabs, skip: object!.skip });
+      continue;
+    }
     if (
-      skip &&
-      Object.keys(skip).length === 1 &&
-      typeof skip.skip === "string" &&
-      skip.skip.trim()
+      (keys === "machine" || keys === "machine,vars") &&
+      typeof object!.machine === "string" &&
+      MACHINE_NAME.test(object!.machine)
     ) {
-      variants.push({ name, tabs, skip: skip.skip });
+      const vars =
+        "vars" in object!
+          ? readVars(object!.vars, `test.variants."${name}".vars`, problem)
+          : undefined;
+      variants.push({ name, tabs, machine: object!.machine, vars });
       continue;
     }
     problem(
-      `test.variants."${name}" must be the name of a machine, or { skip: "the reason" }`,
+      `test.variants."${name}" must be the name of a machine, { machine: name, vars: { NAME: value } }, or { skip: "the reason" }`,
     );
   }
   if (!variants.length) problem("frontmatter `test.variants` is empty");

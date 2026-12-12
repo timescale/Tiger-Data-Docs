@@ -1,5 +1,7 @@
 // A command on a pseudo-terminal: lib/pty-bridge.py gives the terminal, and this class reads the
-// output, waits for text, and answers prompts.
+// output, waits for text, and answers prompts. With `pty: false`, the command gets pipes and no
+// terminal: Windows has no pseudo-terminal that the bridge can open, and a command that reads its
+// answers from stdin does not need one.
 //
 // The prompt matching follows lib/pty-driver.py of timescale/doc-tester (Apache-2.0): each answer
 // is typed when its prompt text appears in the new output. A prompt that no answer covers stops
@@ -50,8 +52,12 @@ export class Terminal {
   private wake: (() => void) | undefined;
   exitCode: number | undefined;
 
-  constructor(argv: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv } = {}) {
-    this.child = spawn("python3", [BRIDGE, ...argv], {
+  constructor(
+    argv: string[],
+    options: { cwd?: string; env?: NodeJS.ProcessEnv; pty?: boolean } = {},
+  ) {
+    const [command, ...args] = options.pty === false ? argv : ["python3", BRIDGE, ...argv];
+    this.child = spawn(command, args, {
       cwd: options.cwd,
       env: options.env ?? process.env,
       stdio: ["pipe", "pipe", "pipe"],
@@ -137,7 +143,8 @@ export class Terminal {
     }
   }
 
-  // Close the terminal. The bridge sends SIGHUP to the command.
+  // Close the terminal. The bridge sends SIGHUP to the command. Without the bridge, the command
+  // reads the end of its input. A command that does not exit in 10 seconds is killed.
   async close(): Promise<void> {
     if (this.exitCode !== undefined) return;
     this.child.stdin.end();

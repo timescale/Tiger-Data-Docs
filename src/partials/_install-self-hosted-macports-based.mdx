@@ -1,6 +1,7 @@
 import * as C from "@constants";
 import { Callout } from "@stainless-api/docs/components";
 import { NumberedList, NumberedItem } from "@components/NumberedList";
+import TestOnly from "@components/TestOnly.astro";
 
 <NumberedList>
 
@@ -11,16 +12,18 @@ see the [MacPorts documentation](https://guide.macports.org/#installing.macports
 
 </NumberedItem>
 
-<NumberedItem title={`Install ${C.TIMESCALE_DB} and psql:`}>
+<NumberedItem title={`Install ${C.TIMESCALE_DB} and the ${C.PG} server`}>
 
-```bash
-sudo port install timescaledb libpqxx
+```bash answer="Continue? [Y/n]: => Y"
+sudo port install timescaledb postgresql18-server
 ```
+
+The `timescaledb` port installs {C.TIMESCALE_DB} for {C.PG} 18, with `psql`.
 
 To view the files installed, run:
 
 ```bash
-port contents timescaledb libpqxx
+port contents pg18-timescaledb
 ```
 
 <Callout variant="tip">
@@ -29,6 +32,46 @@ MacPorts does not install the `timescaledb-tools` package or run the `timescaled
 script. For more information about tuning your database, see the [{C.TIMESCALE_DB} tuning tool](/reference/configuration).
 
 </Callout>
+
+</NumberedItem>
+
+<NumberedItem title={`Create the ${C.PG} database`}>
+
+Make `psql` and the other {C.PG} 18 commands the default, then create the database instance:
+
+```bash
+sudo port select postgresql postgresql18
+sudo mkdir -p /opt/local/var/db/postgresql18/defaultdb
+sudo chown postgres:postgres /opt/local/var/db/postgresql18/defaultdb
+sudo -u postgres /bin/sh -c 'cd /opt/local/var/db/postgresql18 && /opt/local/lib/postgresql18/bin/initdb -D /opt/local/var/db/postgresql18/defaultdb'
+```
+
+</NumberedItem>
+
+<NumberedItem title={`Load ${C.TIMESCALE_DB} when ${C.PG} starts`}>
+
+```bash
+echo "shared_preload_libraries = 'timescaledb'" | sudo tee -a /opt/local/var/db/postgresql18/defaultdb/postgresql.conf
+```
+
+</NumberedItem>
+
+<NumberedItem title={`Start ${C.PG}`}>
+
+```bash
+sudo port load postgresql18-server
+```
+
+MacPorts starts {C.PG} now, and each time your Mac starts.
+
+<TestOnly>
+The server starts in the background. The test waits until it accepts connections.
+
+```bash
+for i in $(seq 1 60); do /opt/local/lib/postgresql18/bin/pg_isready -q && break; sleep 1; done
+/opt/local/lib/postgresql18/bin/pg_isready
+```
+</TestOnly>
 
 </NumberedItem>
 
@@ -43,7 +86,7 @@ You are in the psql shell.
 
 <NumberedItem title="Set the password for `postgres`">
 
-```bash
+```bash answer='Enter new password for user "postgres": => <PASSWORD>' answer="Enter it again: => <PASSWORD>"
  \password postgres
  ```
 
