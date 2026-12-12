@@ -22,10 +22,12 @@ const QUERY_CALLS = new Set(["/api/executeQuery"]);
 
 // What one spec may change: the mutations that it names, only on the run's own service and on the
 // read replica sets of that service. A mutation in replicaSetOnly may act on a read replica set
-// only, never on the service itself: DeleteService, for example.
+// only, never on the service itself: DeleteService, for example. A mutation in newService creates
+// a new service: it names no service, and the new service must have a test name.
 export interface Allowance {
   mutations: string[];
   replicaSetOnly: string[];
+  newService: string[];
   serviceId: string;
   replicaSetIds: string[];
 }
@@ -33,6 +35,7 @@ export interface Allowance {
 const NOTHING: Allowance = {
   mutations: [],
   replicaSetOnly: [],
+  newService: [],
   serviceId: "",
   replicaSetIds: [],
 };
@@ -96,6 +99,18 @@ export function refusal(
       .join();
     if (LAYOUT_MUTATIONS[name] === variables) continue;
     if (!allowance.mutations.includes(name)) return `mutation ${name}`;
+    if (allowance.newService.includes(name)) {
+      if (
+        strings(operation.variables).some(([key]) =>
+          /service_?ids?$/i.test(key),
+        )
+      )
+        return `mutation ${name} that names an existing service`;
+      const created = operation.variables?.name;
+      if (!(typeof created === "string" && isTestService(created)))
+        return `mutation ${name} that names a service without the prefix ${PREFIX}`;
+      continue;
+    }
     // The spec may send this mutation, but only for the run's own service: the variables must
     // name it, and each value of a key such as serviceId must be one of the allowed IDs.
     const allowed = allowance.replicaSetOnly.includes(name)

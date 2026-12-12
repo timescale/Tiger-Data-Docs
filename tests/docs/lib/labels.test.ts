@@ -64,7 +64,7 @@ test("collects the code spans of the page and of the partials that it renders", 
   );
 });
 
-test("collects the backtick spans of a NumberedItem title, which renders them as code", () => {
+test("collects the backtick spans of a NumberedItem title, also the escaped ones of a template literal", () => {
   const root = makeRepo({
     "src/content/docs/page.mdx": [
       'import { NumberedList, NumberedItem } from "@components/NumberedList";',
@@ -74,13 +74,20 @@ test("collects the backtick spans of a NumberedItem title, which renders them as
       "</NumberedItem>",
       "<NumberedItem title={`In ${C.CONSOLE}, select it`}>",
       "</NumberedItem>",
+      "<NumberedItem title={`In ${C.CONSOLE}, click \\`New service\\`.`}>",
+      "</NumberedItem>",
       '<Other title="Not `rendered as code`" />',
       "</NumberedList>",
       "",
     ].join("\n"),
   });
   const spans = codeSpans(join(root, "src/content/docs/page.mdx"), root);
-  expect([...spans].sort()).toEqual(["Apply", "Operations", "Security"]);
+  expect([...spans].sort()).toEqual([
+    "Apply",
+    "New service",
+    "Operations",
+    "Security",
+  ]);
 });
 
 test("fails when a partial that the page renders does not exist", () => {
@@ -159,15 +166,28 @@ const fenced = bindPage(
       "FROM pg_stat_statements;",
       "```",
       "",
+      "```shell",
+      "openssl s_client \\",
+      "    -connect h:1 | \\",
+      "    awk '{ print }' > b.crt",
+      "```",
+      "",
     ].join("\n"),
   }),
 );
+// A shell command that continues on the next line, with a backslash.
+const loadedShellFence = fenced.fence(`openssl s_client \\
+    -connect h:1 | \\
+    awk '{ print }' > b.crt`);
 const loadedFence = fenced.fence(
   "SELECT calls, query FROM pg_stat_statements;",
 );
 
 test("fence gives a statement of the page on one line, whatever its line breaks", () => {
   expect(loadedFence).toBe("SELECT calls, query FROM pg_stat_statements;");
+  expect(loadedShellFence).toBe(
+    "openssl s_client -connect h:1 | awk '{ print }' > b.crt",
+  );
 });
 
 // A statement that the page does not show fails as the spec loads. Catch it here, as it loads.

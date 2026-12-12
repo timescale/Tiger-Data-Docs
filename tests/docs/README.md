@@ -469,6 +469,12 @@ pnpm test:console --list                # load the specs and check their labels,
   The two projects run at the same time, and the specs of one project run one at a time. A spec
   selects its service by its exact name, and the run refuses a service whose name does not start
   with `docs-ci-`: the project holds services that other people use.
+- The project `console wizard` creates a service of its own in the wizard of Console, with a
+  `docs-ci-` name that the test types, and deletes it after the test, also after a failure. The
+  second service waits until the wizard is done, so no more than two `docs-ci-` services exist at
+  a time. When the wizard fails, the run skips the specs of the second service.
+- The setup sets a password on each service: `DOCS_TEST_CONSOLE_DB_PASSWORD`, or a random one. CI
+  sets it and masks it.
 - `--project console` or `-g <name>` runs only some specs, and the run creates only the services
   that they need.
 - To keep one service while you write a spec, create a `docs-ci-` service and set
@@ -529,6 +535,15 @@ test("the project settings have the control that creates client credentials", as
 - A spec that changes its service puts it back: it ends with the service as it found it and
   running SQL, and a `test.afterEach` puts the service back when the test fails half way, so that
   the next spec of the project starts from a plain service.
+- A page that also gives a command, such as `psql` or `openssl`, runs it in the terminal of a reader:
+  `ConsoleTerminal` in `console/terminal.ts` starts a container of the pinned image (`IMAGE` in
+  `lib/db.ts`, which has psql, openssl, curl and unzip) and drives its shell with the shell tier's
+  `Session`. Bind each command with `doc.fence()` and fill its placeholders in the spec. Pass a
+  password or a connection string to `open()` in `env`, and refer to it as a variable in the
+  command, so no command line holds it. Each error has the values of `env` and of `secrets`
+  (such as the host name, which holds the ID of the project) replaced.
+- A file that Console downloads, such as the config file of a service, holds a password. Save it
+  with `testInfo.outputPath()`, in the git-ignored output folder, and delete it after the test.
 - When the spec covers everything that the old `<TestPlan>` of the page checked, delete the plan and
   its import in the same commit.
 
