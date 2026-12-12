@@ -169,6 +169,30 @@ test("sends the rest of a fence to psql when a line of the fence opens it", asyn
   }
 });
 
+test("fails a fence with a psql error also when the fence quits psql", async () => {
+  const session = await start();
+  try {
+    await session.shell("psql\nSELECT 2;\n\\q", []);
+    expect(session.inPsql).toBe(false);
+    await expect(session.shell("psql\nSELECT nope;\n\\q", [])).rejects.toThrow(
+      "psql reported an error",
+    );
+  } finally {
+    await session.close();
+  }
+});
+
+test("runs a line with an exclamation mark in double quotes", async () => {
+  const session = await start();
+  try {
+    await session.shell("true", []);
+    await session.shell('echo "Secret!2024" > mark.txt', []);
+    await session.shell('test "$(cat mark.txt)" = "Secret!2024"', []);
+  } finally {
+    await session.close();
+  }
+});
+
 test("leaves a command with ready running, and stops it before the next fence", async () => {
   const session = await start();
   try {
