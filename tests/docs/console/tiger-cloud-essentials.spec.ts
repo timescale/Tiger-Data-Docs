@@ -20,6 +20,7 @@ import type { Locator, Page } from "@playwright/test";
 import {
   bindPage,
   clickAndWaitFor,
+  closeSqlEditor,
   escapeRegExp,
   expect,
   openProject,
@@ -248,6 +249,9 @@ async function importFile(
   await page.getByRole("link", { name: IMPORT_DATA, exact: true }).click();
   await expect(page.getByText(IMPORT_FILES, { exact: true })).toBeVisible();
   await page.getByRole("button", { name: FROM_COMPUTER, exact: true }).click();
+  // An open SQL editor covers the foot of the wizard, where `Column mapping` is. An earlier spec
+  // can leave it open, so close it here.
+  await closeSqlEditor(page);
   // The page says to leave the settings of the file as they are.
   const upload = region(UPLOAD_FILE);
   await upload.locator('input[type="file"]').setInputFiles(file);
@@ -265,17 +269,21 @@ async function importFile(
     destination.getByText(COLUMN_MAPPING, { exact: true }),
   ).toBeVisible();
   if (partition) {
-    // The header of the column is `Hypertable partition *`. The row of `time` has the checkbox.
+    // The header of the column is `Hypertable partition *`. The row of `time` has a switch. The
+    // switch draws over its checkbox, so the click goes to the label that holds both, as the
+    // click of a reader does.
     await expect(
       destination.getByRole("columnheader", {
         name: new RegExp(`^${escapeRegExp(HYPERTABLE_PARTITION)}`),
       }),
     ).toBeVisible();
-    await destination
+    const time = destination
       .getByRole("row")
-      .filter({ has: page.getByRole("cell", { name: TIME, exact: true }) })
-      .getByRole("checkbox")
-      .check();
+      .filter({ has: page.getByRole("cell", { name: TIME, exact: true }) });
+    const partitionOn = time.getByRole("checkbox");
+    await expect(partitionOn).not.toBeChecked();
+    await time.locator("label").filter({ has: partitionOn }).click();
+    await expect(partitionOn).toBeChecked();
   }
   await clickAndWaitFor(
     page,
