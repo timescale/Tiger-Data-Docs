@@ -261,8 +261,6 @@ export function extractSteps(
           node.type === "mdxJsxFlowElement" ||
           node.type === "mdxJsxTextElement"
         ) {
-          // The plan of the older test tool. It holds no fences, and it does not render.
-          if (node.name === "TestPlan") continue;
           if (node.name === "TestOnly") {
             walk(node.children ?? [], true);
             continue;

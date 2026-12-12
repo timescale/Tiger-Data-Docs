@@ -19,7 +19,6 @@ test: {}
 ---
 
 import TestOnly from "@components/TestOnly.astro";
-import TestPlan from "@components/TestPlan.astro";
 import Part from "../../../partials/_part.mdx";
 import Aliased from "@partials/_aliased.mdx";
 
@@ -66,25 +65,21 @@ SELECT 1 FROM t WHERE x = 4
 \`\`\`sql expect=error error='relation "nope" does not exist'
 SELECT * FROM nope;
 \`\`\`
-</TestOnly>
-
-<TestPlan>
-1. run SQL: \`SELECT 1;\`
-</TestPlan>`),
+</TestOnly>`),
     "src/partials/_part.mdx":
       "Partial text.\n\n```sql\nINSERT INTO t VALUES (2);\n```\n",
     "src/partials/_aliased.mdx": "```SQL\nSELECT 4;\n```\n",
   });
   expect(problems).toEqual([]);
   expect(steps.map((s) => [s.file, s.line, s.kind, s.hidden, s.sql])).toEqual([
-    [PAGE, 15, "run", true, "CREATE TABLE t (x int);"],
-    [PAGE, 20, "run", false, "INSERT INTO t VALUES (1);"],
+    [PAGE, 14, "run", true, "CREATE TABLE t (x int);"],
+    [PAGE, 19, "run", false, "INSERT INTO t VALUES (1);"],
     ["src/partials/_part.mdx", 4, "run", false, "INSERT INTO t VALUES (2);"],
-    [PAGE, 28, "run", false, "INSERT INTO t VALUES (3);"],
+    [PAGE, 27, "run", false, "INSERT INTO t VALUES (3);"],
     ["src/partials/_aliased.mdx", 2, "run", false, "SELECT 4;"],
-    [PAGE, 39, "rows", true, "SELECT 1 FROM t WHERE x = 3"],
-    [PAGE, 43, "no-rows", true, "SELECT 1 FROM t WHERE x = 4"],
-    [PAGE, 47, "error", true, "SELECT * FROM nope;"],
+    [PAGE, 38, "rows", true, "SELECT 1 FROM t WHERE x = 3"],
+    [PAGE, 42, "no-rows", true, "SELECT 1 FROM t WHERE x = 4"],
+    [PAGE, 46, "error", true, "SELECT * FROM nope;"],
   ]);
   expect(steps[7].error).toBe('relation "nope" does not exist');
 });
@@ -110,7 +105,7 @@ test("a fence with notest is a skip with its reason", () => {
   });
   expect(problems).toEqual([]);
   expect(steps).toMatchObject([
-    { kind: "skip", reason: "psql output", line: 12 },
+    { kind: "skip", reason: "psql output", line: 11 },
   ]);
 });
 
@@ -134,7 +129,7 @@ test("a placeholder with no value is a problem on its own line", () => {
   expect(problems).toEqual([
     {
       file: PAGE,
-      line: 13,
+      line: 12,
       message: "placeholder <TABLE_NAME> has no value in test.vars",
     },
   ]);
@@ -212,7 +207,7 @@ test("reports bad test meta at collection time", () => {
     const { steps, problems } = extract({
       [PAGE]: page("```" + meta + "\nSELECT 1;\n```"),
     });
-    expect(problems, meta).toEqual([{ file: PAGE, line: 12, message }]);
+    expect(problems, meta).toEqual([{ file: PAGE, line: 11, message }]);
     expect(steps, meta).toEqual([]);
   }
 });
@@ -222,7 +217,7 @@ test("reports a missing partial and a partial that includes itself", () => {
   expect(missing.problems).toEqual([
     {
       file: PAGE,
-      line: 11,
+      line: 10,
       message: "<Part /> imports src/partials/_part.mdx, which does not exist",
     },
   ]);
@@ -251,12 +246,12 @@ test("a page with no sql fence is a problem", () => {
 });
 
 test("an MDX syntax error is a problem with its line", () => {
-  // The broken tag is on line 11. Text follows it, so the end of the file is on a different line.
+  // The broken tag is on line 10. Text follows it, so the end of the file is on a different line.
   const { problems } = extract({
     [PAGE]: page("<Broken attr=>\n\nMore text."),
   });
   expect(problems).toHaveLength(1);
-  expect(problems[0]).toMatchObject({ file: PAGE, line: 11 });
+  expect(problems[0]).toMatchObject({ file: PAGE, line: 10 });
   expect(problems[0].message).toMatch(/^cannot parse the MDX/);
 });
 

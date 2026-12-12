@@ -11,7 +11,6 @@ const PAGE = [
   'import Steps from "../../partials/_steps.mdx";',
   'import Alias from "@partials/_alias.mdx";',
   'import Unused from "@partials/_unused.mdx";',
-  'import TestPlan from "@components/TestPlan.astro";',
   'import TestOnly from "@components/TestOnly.astro";',
   "",
   "In [Console](https://example.com), click [`Services`](https://example.com).",
@@ -33,10 +32,6 @@ const PAGE = [
   "<TestOnly>",
   "Click `Hidden fixture`.",
   "</TestOnly>",
-  "",
-  "<TestPlan>",
-  "1. click `Old plan label`",
-  "</TestPlan>",
   "",
 ].join("\n");
 

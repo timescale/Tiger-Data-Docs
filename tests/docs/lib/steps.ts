@@ -294,7 +294,6 @@ export function extractMachineSteps(
         }
         if (node.type === "link" && !hidden) links.push((node as Node & { url: string }).url);
         if (isElement(node)) {
-          if (node.name === "TestPlan") continue;
           if (node.name === "TestOnly") {
             walk(node.children ?? [], true);
             continue;

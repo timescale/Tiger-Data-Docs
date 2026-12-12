@@ -29,7 +29,7 @@ const oneLine = (text: string) =>
     .trim();
 
 // The text in code font on the page and in the partials that it renders: the spans, and the code
-// fences on one line each. <TestOnly> and <TestPlan> render nothing, so their text does not count.
+// fences on one line each. <TestOnly> renders nothing, so its text does not count.
 function collect(
   pageFile: string,
   root: string,
@@ -60,7 +60,7 @@ function collect(
           node.type === "mdxJsxFlowElement" ||
           node.type === "mdxJsxTextElement"
         ) {
-          if (node.name === "TestPlan" || node.name === "TestOnly") continue;
+          if (node.name === "TestOnly") continue;
           // NumberedItem renders each backtick span of its title as code. In a text title the span
           // is `Label`. In a title in braces, a template literal, the backticks of a span are
           // escaped (\`Label\`), and the other backticks belong to the JavaScript.
