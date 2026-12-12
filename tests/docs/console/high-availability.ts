@@ -4,7 +4,13 @@
 
 import type { Locator, Page } from "@playwright/test";
 import { cloudClient, readCredentials } from "../lib/cloud.ts";
-import { captioned, chooseOption, expect, expectPath } from "./console.ts";
+import {
+  captioned,
+  chooseOption,
+  expect,
+  expectPath,
+  openServiceTab,
+} from "./console.ts";
 import type { TestService } from "./service.ts";
 
 export interface HaLabels {
@@ -27,7 +33,7 @@ export async function openHighAvailability(
   page: Page,
   labels: HaLabels,
 ): Promise<void> {
-  await page.getByRole("tab", { name: labels.operations, exact: true }).click();
+  await openServiceTab(page, labels.operations);
   await page
     .getByRole("link", { name: labels.highAvailability, exact: true })
     .click();

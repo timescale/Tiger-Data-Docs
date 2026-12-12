@@ -35,6 +35,7 @@ import {
   type MadeByTest,
 } from "./learn.ts";
 import { type Allowance, refusal } from "./guard.ts";
+import { clickedAgain, onTab, tabNotOpened } from "./tabs.ts";
 import {
   connection,
   readService,
@@ -250,6 +251,31 @@ export function pathOf(page: Page): string {
     /^\/projects\/[^/]+/,
     "/projects/<project>",
   );
+}
+
+// Click a top tab of a service page by its label, as a reader does, and wait until the page is on
+// the path of the tab (tabs.ts). A click that comes before the page is ready can do nothing. Then
+// click once more, and say so in the log. When the second click does not take either, the test
+// fails with the tab and the path of the page. The name of a tab can end with a count, such as
+// the open recommendations on `Monitoring`.
+export async function openServiceTab(page: Page, label: string): Promise<void> {
+  const tab = page.getByRole("tab", {
+    name: new RegExp(`^${escapeRegExp(label)}\\b`),
+  });
+  const opened = (timeout: number) =>
+    expect
+      .poll(() => onTab(pathOf(page), label), { timeout })
+      .toBe(true)
+      .then(
+        () => true,
+        () => false,
+      );
+  await tab.click();
+  if (await opened(10_000)) return;
+  console.log(clickedAgain(label));
+  await tab.click();
+  if (!(await opened(60_000)))
+    throw new Error(tabNotOpened(label, pathOf(page)));
 }
 
 // Wait until the path of the page matches. A failure prints the path, without the project ID.

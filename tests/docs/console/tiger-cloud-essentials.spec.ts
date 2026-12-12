@@ -20,6 +20,7 @@ import {
   expect,
   openProject,
   openServiceOverview,
+  openServiceTab,
   openSqlEditor,
   selectService,
   test,
@@ -231,7 +232,7 @@ test("load the sample data, aggregate it, tier it, and add an HA replica", async
     // Tiered storage: `Explorer`, the home tab, `Enable tiered storage` under `Data tiering`.
     await openProject(page);
     await selectService(page, service);
-    await page.getByRole("tab", { name: EXPLORER, exact: true }).click();
+    await openServiceTab(page, EXPLORER);
     // The home tab of Explorer. The page does not name it.
     await page.getByRole("button", { name: "Home", exact: true }).click();
     await expect(
@@ -273,7 +274,7 @@ test("load the sample data, aggregate it, tier it, and add an HA replica", async
     // The continuous aggregate wizard. The SQL view goes first, as the two tabs are alternatives.
     await check("DROP MATERIALIZED VIEW assets_candlestick_daily");
     await openServiceOverview(page, service);
-    await page.getByRole("tab", { name: EXPLORER, exact: true }).click();
+    await openServiceTab(page, EXPLORER);
     const ticks = page.getByText(CRYPTO_TICKS, { exact: true });
     if (!(await ticks.isVisible()))
       await page.getByText(PUBLIC, { exact: true }).click();

@@ -34,6 +34,7 @@ import {
   type MadeByTest,
   openProject,
   openServiceOverview,
+  openServiceTab,
   selectService,
   test,
 } from "./console.ts";
@@ -85,7 +86,7 @@ async function readLists(page: Page): Promise<IpList[]> {
 // The tab of the service where a list is attached and detached.
 async function openServiceLists(page: Page, service: TestService) {
   await openServiceOverview(page, service);
-  await page.getByRole("tab", { name: OPERATIONS, exact: true }).click();
+  await openServiceTab(page, OPERATIONS);
   await page.getByRole("link", { name: SECURITY, exact: true }).click();
   await page.getByRole("tab", { name: IP_ALLOW_LIST, exact: true }).click();
   return page.getByRole("tabpanel", { name: IP_ALLOW_LIST });
@@ -344,7 +345,7 @@ test("create an IP allow list, attach it to the service, and see that it works",
   // click `Apply`, then type `APPLY` and click `Apply`.
   await openProject(page);
   await selectService(page, service);
-  await page.getByRole("tab", { name: OPERATIONS, exact: true }).click();
+  await openServiceTab(page, OPERATIONS);
   await page.getByRole("link", { name: SECURITY, exact: true }).click();
   await page.getByRole("tab", { name: IP_ALLOW_LIST, exact: true }).click();
   const panel = page.getByRole("tabpanel", { name: IP_ALLOW_LIST });

@@ -615,6 +615,8 @@ fences only.
 
 - Use `test` and the helpers of `console.ts`: `openProject`, `selectService` (the run's service, by
   its exact name), `openSqlEditor` (it checks that the editor runs on the run's service),
+  `openServiceTab` (a top tab of a service page, such as `Operations`: it checks that the page
+  moved to the tab, and clicks once more, with a line in the log, when a click did not take),
   `expectPath`, `chooseOption` (a Console drop-down), and `expectServing` (wait
   until the service runs SQL again).
 - A statement that the page shows in a `sql` fence comes from `doc.fence("SELECT ...")`, which

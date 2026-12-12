@@ -10,6 +10,7 @@ import {
   expect,
   openProject,
   openServiceOverview,
+  openServiceTab,
   selectService,
   test,
 } from "./console.ts";
@@ -96,7 +97,7 @@ test("add an HA replica, read its endpoint, then remove it", async ({
   await expect(info).toBeHidden();
 
   // The same, from `Overview` > `Connection guide` next to `Connect`.
-  await page.getByRole("tab", { name: OVERVIEW, exact: true }).click();
+  await openServiceTab(page, OVERVIEW);
   await expect(page.getByText(CONNECT, { exact: true })).toBeVisible();
   await page
     .getByRole("button", { name: CONNECTION_GUIDE, exact: true })

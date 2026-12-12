@@ -19,6 +19,7 @@ import {
   expectPath,
   needProjectActions,
   openProject,
+  openServiceTab,
   selectService,
   test,
 } from "./console.ts";
@@ -113,7 +114,7 @@ test.describe("forks", () => {
     // `Operations` > `Service management`, then `Fork service`.
     await openProject(page);
     await selectService(page, service);
-    await page.getByRole("tab", { name: OPERATIONS, exact: true }).click();
+    await openServiceTab(page, OPERATIONS);
     await page
       .getByRole("link", { name: SERVICE_MANAGEMENT, exact: true })
       .click();
@@ -164,7 +165,7 @@ test("open the recovery fork form, and read the point of recovery", async ({
 }) => {
   await openProject(page);
   await selectService(page, service);
-  await page.getByRole("tab", { name: OPERATIONS, exact: true }).click();
+  await openServiceTab(page, OPERATIONS);
   await page
     .getByRole("link", { name: SERVICE_MANAGEMENT, exact: true })
     .click();
