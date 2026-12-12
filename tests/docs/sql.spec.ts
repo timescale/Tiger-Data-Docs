@@ -1,75 +1,32 @@
 // One test for each page that opts in with `test:` in its frontmatter. The test runs the sql fences
-// of the page in page order, one step for each fence, in a fresh database. On Tiger Cloud, that is
-// tsdb after a reset (see lib/db.ts).
+// of the page in page order, one step for each fence, in one psql (lib/psql-session.ts), in a fresh
+// database. On Tiger Cloud, that is tsdb after a reset (see lib/db.ts).
 
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { test } from "@playwright/test";
-import { pageDatabase, psql, releaseDatabase, target } from "./lib/db.ts";
+import { pageDatabase, releaseDatabase, target, testId } from "./lib/db.ts";
 import { extractSteps, type Step } from "./lib/extract.ts";
-import { errorMessage } from "./lib/psql-error.ts";
-import { cloudSkipReason, findTestPages } from "./lib/resolve.ts";
+import { PsqlSession } from "./lib/psql-session.ts";
+import { cloudSkipReason, findTestPages, withTestId } from "./lib/resolve.ts";
+import { checkFence } from "./lib/sql-step.ts";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 
-function output(text: string): string {
-  return text.trim() ? `\n${text.trim()}` : "";
-}
-
-async function runStep(database: string, step: Step): Promise<void> {
-  const where = `${step.file}:${step.line}`;
-  if (step.kind === "rows" || step.kind === "no-rows") {
-    // psql sends a -c string to the server as it is, so the query needs no final semicolon.
-    // ROW_COUNT is the number of rows that the last statement returned.
-    const result = await psql(database, [
-      "-tA",
-      "-c",
-      step.sql,
-      "-c",
-      "\\echo DOCS_TEST_ROW_COUNT=:ROW_COUNT",
-    ]);
-    if (result.code !== 0)
-      throw new Error(`${where}: the query failed${output(result.stderr)}`);
-    const rows = Number(
-      /DOCS_TEST_ROW_COUNT=(\d+)/.exec(result.stdout)?.[1] ?? NaN,
-    );
-    if (Number.isNaN(rows))
-      throw new Error(
-        `${where}: psql did not report a row count${output(result.stdout)}`,
-      );
-    if (step.kind === "rows" && rows === 0)
-      throw new Error(`${where}: expected one row or more, got none`);
-    if (step.kind === "no-rows" && rows > 0) {
-      const shown = result.stdout.replace(/DOCS_TEST_ROW_COUNT=\d+\s*$/, "");
-      throw new Error(
-        `${where}: expected no rows, got ${rows}${output(shown)}`,
-      );
-    }
-    return;
-  }
-
-  const result = await psql(database, ["-f", "-"], step.sql);
-  if (step.kind === "run" && result.code !== 0) {
-    throw new Error(
-      `${where}: psql exited with code ${result.code}${output(result.stderr)}`,
-    );
-  }
-  if (step.kind === "error") {
-    if (result.code === 0)
-      throw new Error(
-        `${where}: the statement succeeded, but an error with "${step.error}" was expected`,
-      );
-    // Read only the error message. The rest of stderr can contain the text by accident.
-    // The failure shows all of stderr, because DETAIL and HINT help to find the cause.
-    if (!errorMessage(result.stderr)?.includes(step.error!)) {
-      throw new Error(
-        `${where}: the error message does not contain "${step.error}"${output(result.stderr)}`,
-      );
-    }
-  }
-}
-
 const cloud = target() === "cloud";
+
+// The session of the running test. A test that hits its time limit stops where it is, so this
+// hook closes the session after it.
+let session: PsqlSession | undefined;
+test.afterEach(async () => {
+  await session?.close();
+  session = undefined;
+});
+
+// Why the test does not run a fence, or undefined. A fence with skipCloud is a skip on the cloud
+// target only.
+const skipReason = (step: Step) =>
+  step.kind === "skip" ? step.reason : cloud ? step.skipCloud : undefined;
 
 for (const page of findTestPages(ROOT)) {
   // A page with a machine runs its sql fences with its shell fences, in shell.spec.ts.
@@ -82,7 +39,7 @@ for (const page of findTestPages(ROOT)) {
     test.skip(!!notOnCloud, notOnCloud);
     const { steps, problems } = extractSteps(page.file, {
       root: ROOT,
-      vars: page.vars,
+      vars: withTestId(page.vars, testId(page.rel)),
     });
     problems.unshift(...page.problems);
     if (problems.length) {
@@ -92,7 +49,12 @@ for (const page of findTestPages(ROOT)) {
       );
     }
 
-    const database = await pageDatabase(page.rel);
+    const database = await pageDatabase(page.rel, page);
+    const runs = steps.filter((step) => !skipReason(step));
+    session = await PsqlSession.open(
+      database,
+      runs.map((step) => ({ file: step.file, line: step.line, text: step.sql })),
+    );
     for (const step of steps) {
       const where = `${step.file}:${step.line}`;
       const location = {
@@ -100,9 +62,7 @@ for (const page of findTestPages(ROOT)) {
         line: step.line,
         column: 1,
       };
-      // A fence with skipCloud is a skip on the cloud target only.
-      const reason =
-        step.kind === "skip" ? step.reason : cloud ? step.skipCloud : undefined;
+      const reason = skipReason(step);
       if (reason) {
         // The annotation goes to the JUnit file. The log line goes to the console.
         const skip = `${where}: ${reason}`;
@@ -113,9 +73,24 @@ for (const page of findTestPages(ROOT)) {
         });
         continue;
       }
-      await test.step(where, () => runStep(database, step), { location });
+      await test.step(
+        where,
+        async () => {
+          const result = await session!.run(runs.indexOf(step), {
+            keepGoing: step.kind === "error",
+          });
+          try {
+            checkFence(step, result);
+          } catch (error) {
+            throw new Error(`${where}: ${(error as Error).message}`);
+          }
+        },
+        { location },
+      );
     }
+    await session.close();
+    session = undefined;
     // A failed test keeps its database, for inspection, until the next run of the page.
-    await releaseDatabase(database);
+    await releaseDatabase(database, page.rel);
   });
 }

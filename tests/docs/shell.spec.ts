@@ -8,13 +8,13 @@
 // the session psql, so a hidden check does not change what the reader's psql shows.
 //
 // On the cloud target there is no machine. A page with `cloud` in its products runs its sql fences
-// on the Tiger Cloud service, as sql.spec.ts does, and skips its shell fences and the sql fences
-// with skipCloud, with the reasons.
+// on the Tiger Cloud service in one psql, as sql.spec.ts does, and skips its shell fences and the
+// sql fences with skipCloud, with the reasons.
 
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "@playwright/test";
-import { pageDatabase, psql, releaseDatabase, target } from "./lib/db.ts";
+import { pageDatabase, releaseDatabase, target, testId } from "./lib/db.ts";
 import {
   enabledMachines,
   MACHINES,
@@ -22,9 +22,16 @@ import {
   startMachine,
   type Machine,
 } from "./lib/machines.ts";
-import { cloudSkipReason, findTestPages, type TestPage, type Variant } from "./lib/resolve.ts";
+import { PsqlSession } from "./lib/psql-session.ts";
+import {
+  cloudSkipReason,
+  findTestPages,
+  type TestPage,
+  type Variant,
+  withTestId,
+} from "./lib/resolve.ts";
 import { Session } from "./lib/session.ts";
-import { runSqlStep } from "./lib/sql-step.ts";
+import { checkFence, runSqlStep } from "./lib/sql-step.ts";
 import { extractMachineSteps, type MachineStep } from "./lib/steps.ts";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
@@ -59,8 +66,14 @@ async function runStep(machine: Machine, session: Session, step: MachineStep): P
     );
     return;
   }
-  if (!step.hidden && session.inPsql && (step.kind === "run" || step.kind === "error")) {
-    await session.sql(step.text, step.kind === "error" ? step.error : undefined);
+  if (!step.hidden && session.inPsql && step.kind !== "rows" && step.kind !== "no-rows") {
+    const message =
+      step.kind === "warning"
+        ? { severity: "WARNING" as const, text: step.warning! }
+        : step.kind === "notice"
+          ? { severity: "NOTICE" as const, text: step.notice! }
+          : undefined;
+    await session.sql(step.text, step.kind === "error" ? step.error : undefined, message);
     return;
   }
   if (!machine.psql)
@@ -93,30 +106,49 @@ async function runOnCloud(page: TestPage): Promise<void> {
     console.log(`skipped ${page.rel} on Tiger Cloud: ${notOnCloud}`);
     test.skip(true, notOnCloud);
   }
-  const { steps, problems } = extractMachineSteps(page.file, { root: ROOT, vars: page.vars });
+  const { steps, problems } = extractMachineSteps(page.file, {
+    root: ROOT,
+    vars: withTestId(page.vars, testId(page.rel)),
+  });
   problems.unshift(...page.problems);
   if (problems.length)
     throw new Error(problems.map((p) => `${p.file}:${p.line}: ${p.message}`).join("\n"));
-  const database = await pageDatabase(page.rel);
+  const database = await pageDatabase(page.rel, page);
+  const reasonOf = (step: MachineStep) =>
+    step.kind === "skip"
+      ? step.reason
+      : step.lang === "shell"
+        ? "the cloud target has no machine, so it runs no shell fence"
+        : step.skipCloud;
+  const runs = steps.filter((step) => !reasonOf(step));
+  const session = await PsqlSession.open(
+    database,
+    runs.map((step) => ({ file: step.file, line: step.line, text: step.text })),
+  );
+  cloudSession = session;
   for (const step of steps) {
-    const reason =
-      step.kind === "skip"
-        ? step.reason
-        : step.lang === "shell"
-          ? "the cloud target has no machine, so it runs no shell fence"
-          : step.skipCloud;
+    const reason = reasonOf(step);
     if (reason) {
       await skipStep(step, reason);
       continue;
     }
     await test.step(
       `${step.file}:${step.line}`,
-      () => runSqlStep((args, input) => psql(database, args, input), step),
+      async () =>
+        checkFence(
+          step,
+          await session.run(runs.indexOf(step), { keepGoing: step.kind === "error" }),
+        ),
       { location: location(step) },
     );
   }
-  await releaseDatabase(database);
+  await session.close();
+  cloudSession = undefined;
+  await releaseDatabase(database, page.rel);
 }
+
+// The psql of a page on the cloud target, while the test runs.
+let cloudSession: PsqlSession | undefined;
 
 // The machine of the running test, with its session and the cleanup fences that the test got to.
 interface Run {
@@ -162,6 +194,8 @@ function finish(run: Run): Promise<unknown> {
 // runs after it, also after a timeout, and does the cleanup.
 test.afterEach(async () => {
   if (current) await finish(current);
+  await cloudSession?.close();
+  cloudSession = undefined;
 });
 
 async function runVariant(page: TestPage, variant: Variant): Promise<void> {
@@ -174,7 +208,7 @@ async function runVariant(page: TestPage, variant: Variant): Promise<void> {
   const spec = MACHINES[name];
   const { steps, problems } = extractMachineSteps(page.file, {
     root: ROOT,
-    vars: { ...page.vars, ...variant.vars },
+    vars: withTestId({ ...page.vars, ...variant.vars }, testId(page.rel)),
     tabs: variant.tabs.length ? variant.tabs : undefined,
   });
   problems.unshift(...page.problems);

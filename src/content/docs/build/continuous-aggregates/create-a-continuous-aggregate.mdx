@@ -41,13 +41,6 @@ include a `time_bucket` expression which uses time dimension column of the
 [immutable](https://www.postgresql.org/docs/current/xfunc-volatility.html).
 
 <TestOnly>
-{/* Set the time zone of the test database to UTC, as on a new service. A server of your own can
-    use another time zone. Then times without an offset, and intervals in days, select other rows. */}
-
-```sql
-DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET timezone = %L', current_database(), 'UTC'); END $$;
-```
-
 ```sql
 CREATE TABLE conditions (time TIMESTAMPTZ NOT NULL, device INTEGER NOT NULL, location TEXT NOT NULL DEFAULT 'lab', temperature DOUBLE PRECISION, humidity DOUBLE PRECISION) WITH (tsdb.hypertable, tsdb.partition_column = 'time');
 INSERT INTO conditions (time, device, temperature) SELECT t, d, extract(hour FROM t) * 100 + d FROM generate_series('2020-01-01 00:00+00'::timestamptz, '2020-03-31 23:00+00', INTERVAL '1 hour') AS t, generate_series(1, 5) AS d;
@@ -293,6 +286,12 @@ SELECT 1 FROM conditions_summary_daily WHERE max - min > 1800 AND bucket >= '202
 Mutable functions have experimental support in the {C.CAGG} query definition. Mutable functions are enabled
 by default. However, if you use them in a materialized query a warning is returned.
 
+<TestOnly>
+```sql expect=warning warning="non-immutable functions"
+CREATE MATERIALIZED VIEW conditions_random WITH (timescaledb.continuous) AS SELECT time_bucket('1 day', time) AS bucket, max(temperature * random()) AS jittered FROM conditions GROUP BY bucket WITH NO DATA;
+```
+</TestOnly>
+
 When using non-immutable functions you have to ensure these functions produce consistent results across
 {C.CAGG} refresh runs. For example, if a function depends on the current time zone you have
 to ensure all your {C.CAGG} refreshes run with a consistent setting for this.
@@ -335,15 +334,6 @@ As window functions are experimental, you have to set `enable_cagg_window_functi
 ```sql
 SET timescaledb.enable_cagg_window_functions TO TRUE;
 ```
-
-<TestOnly>
-{/* Each fence runs in its own session, so the SET above does not reach the next fence. Set
-    the same value for the test database, so that new sessions start with it. */}
-
-```sql
-DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET timescaledb.enable_cagg_window_functions = true', current_database()); END $$;
-```
-</TestOnly>
 </NumberedItem>
 
 <NumberedItem title={`Create the ${C.CAGG} with a window function`}>

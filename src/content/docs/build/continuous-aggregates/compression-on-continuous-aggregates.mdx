@@ -32,11 +32,7 @@ is disabled by default.
 For an [existing {C.CAGG}](/build/continuous-aggregates/create-a-continuous-aggregate):
 
 <TestOnly>
-{/* Stop the job scheduler of the test database. Then a policy runs only when the test calls
-    run_job, and a run in the background cannot collide with it. */}
-
 ```sql
-SELECT _timescaledb_functions.stop_background_workers();
 CREATE TABLE conditions (time TIMESTAMPTZ NOT NULL, device INTEGER NOT NULL, temperature DOUBLE PRECISION) WITH (tsdb.hypertable, tsdb.partition_column = 'time', tsdb.chunk_interval = '1 day');
 INSERT INTO conditions SELECT t, d, d * 10 + extract(hour FROM t) FROM generate_series(now() - INTERVAL '90 days', now(), INTERVAL '6 hours') AS t, generate_series(1, 2) AS d;
 CREATE MATERIALIZED VIEW <CAGG_NAME> WITH (timescaledb.continuous) AS SELECT device, time_bucket(INTERVAL '1 day', time) AS bucket, avg(temperature) FROM conditions GROUP BY device, bucket;

@@ -21,13 +21,7 @@ This page covers database-level roles only. {C.CLOUD_LONG} restricts access in t
 You can create a read-only user to provide limited access to your database.
 
 <TestOnly>
-{/* Roles belong to the whole server, and the test databases of all pages share one server. Each
-    page that includes this partial gives the roles names of its own in test.vars, so two pages
-    that run at the same time do not touch the same role. The test drops its roles at the end;
-    the DROP here removes roles that a stopped run left behind. */}
-
 ```sql
-DROP ROLE IF EXISTS <USERNAME>, <ROLE_NAME>;
 CREATE TABLE readonly_demo_a (ts timestamptz NOT NULL, value float);
 CREATE TABLE readonly_demo_b (ts timestamptz NOT NULL, value float);
 ```
@@ -110,7 +104,7 @@ CREATE USER <USERNAME> WITH PASSWORD '<PASSWORD>';
 SELECT 1 FROM pg_roles WHERE rolname = '<USERNAME>' AND rolcanlogin
 ```
 
-{/* Remove the login at once. Then a run that stops before the cleanup at the end leaves no role
+{/* Remove the login at once. Then a run that stops before the test drops its roles leaves no role
     that can log in with the password in test.vars. */}
 
 ```sql
@@ -139,14 +133,3 @@ SELECT 1 FROM information_schema.role_table_grants WHERE grantee = '<ROLE_NAME>'
 </NumberedItem>
 
 </NumberedList>
-
-<TestOnly>
-{/* DROP OWNED needs the privileges of the roles. A role that is not a superuser, such as the
-    admin role of a Tiger Cloud service, gets them with the GRANT. */}
-
-```sql
-GRANT <USERNAME>, <ROLE_NAME> TO current_user;
-DROP OWNED BY <USERNAME>, <ROLE_NAME>;
-DROP ROLE <USERNAME>, <ROLE_NAME>;
-```
-</TestOnly>

@@ -37,6 +37,8 @@ export interface MachineStep {
   text: string; // with the placeholders replaced
   hidden: boolean; // true for a fence inside <TestOnly>
   error?: string; // for kind "error": text that the error output must contain
+  warning?: string; // a sql fence of kind "warning": text that a WARNING message must contain
+  notice?: string; // a sql fence of kind "notice": text that a NOTICE message must contain
   skipCloud?: string; // a sql fence: why the cloud target does not run it
   reason?: string; // for kind "skip"
   answers: Answer[];

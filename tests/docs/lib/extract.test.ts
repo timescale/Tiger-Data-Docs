@@ -89,6 +89,21 @@ SELECT * FROM nope;
   expect(steps[7].error).toBe('relation "nope" does not exist');
 });
 
+test("a fence can expect a warning or a notice, with its text", () => {
+  const { steps, problems } = extract({
+    [PAGE]: page(
+      '```sql expect=warning warning="smaller than one second"\nSELECT set_chunk_time_interval(\'t\', 1000);\n```\n\n```sql expect=notice notice="Processing chunk"\nCALL run_job(1000);\n```',
+    ),
+  });
+  expect(problems).toEqual([]);
+  expect(steps).toMatchObject([
+    { kind: "warning", warning: "smaller than one second" },
+    { kind: "notice", notice: "Processing chunk" },
+  ]);
+  expect(steps[0].notice).toBeUndefined();
+  expect(steps[1].warning).toBeUndefined();
+});
+
 test("a fence with notest is a skip with its reason", () => {
   const { steps, problems } = extract({
     [PAGE]: page('```sql notest="psql output"\n name | value\n```'),
@@ -155,11 +170,11 @@ test("reports bad test meta at collection time", () => {
   const cases: [string, string][] = [
     [
       "sql expect=some",
-      'unknown expect value "some"; use rows, no-rows or error',
+      'unknown expect value "some"; use rows, no-rows, error, warning or notice',
     ],
     [
       "sql expcet=rows",
-      'unknown fence meta "expcet"; the test knows notest, expect, error and skipCloud',
+      'unknown fence meta "expcet"; the test knows notest, expect, error, warning, notice and skipCloud',
     ],
     [
       "sql notest",
@@ -167,13 +182,23 @@ test("reports bad test meta at collection time", () => {
     ],
     [
       'sql notest="x" expect=rows',
-      "notest excludes the fence; remove expect and error",
+      "notest excludes the fence; remove expect and its text: error, warning or notice",
     ],
     [
       "sql expect=error",
       'expect=error needs error="text that the error message contains"',
     ],
     ['sql error="x"', "error needs expect=error"],
+    [
+      "sql expect=warning",
+      'expect=warning needs warning="text that the warning message contains"',
+    ],
+    ['sql expect=error error="x" warning="y"', "warning needs expect=warning"],
+    ['sql notice="x"', "notice needs expect=notice"],
+    [
+      "sql expect=info",
+      'unknown expect value "info"; use rows, no-rows, error, warning or notice',
+    ],
     [
       "sql skipCloud",
       'skipCloud needs the reason, with the error: skipCloud="why Tiger Cloud cannot run this fence"',

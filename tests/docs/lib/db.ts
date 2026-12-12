@@ -64,8 +64,8 @@ function run(
 
 const url = () => process.env.DOCS_TEST_PGURL;
 
-export function containerName(): string {
-  const name = process.env.DOCS_TEST_CONTAINER;
+export function containerName(env = process.env): string {
+  const name = env.DOCS_TEST_CONTAINER;
   if (!name)
     throw new Error(
       "DOCS_TEST_CONTAINER is not set; run the tests with `pnpm test:docs`",
@@ -73,55 +73,84 @@ export function containerName(): string {
   return name;
 }
 
-// Run psql on one database. psql reads the SQL from `input` when it is given.
-export function psql(
+// The environment of each psql that the harness starts. The time zone is UTC, as on a new Tiger
+// Cloud service. A server of your own can use another time zone, and then a time without an offset,
+// or an interval of days, selects other rows. libpq sends PGTZ when it connects, so the session
+// starts in UTC, also when the server or the database sets another time zone. A SET on the page
+// changes it, as it does for a reader.
+export const PSQL_ENV = { PGTZ: "UTC" };
+
+// A psql command: the program, its arguments and its environment. `hide` removes from the output
+// what must not go to the logs. `files` tells where psql reads a file that \i names: in the
+// container of the run, or on this computer.
+export interface PsqlCommand {
+  command: string;
+  args: string[];
+  env: NodeJS.ProcessEnv;
+  hide: (text: string) => string;
+  files: "container" | "host";
+}
+
+// The psql command for one database on the target of the run.
+export function psqlCommand(
   database: string,
   args: string[],
-  input?: string,
-): Promise<Result> {
+  env: NodeJS.ProcessEnv = process.env,
+): PsqlCommand {
   const common = ["-X", "-q", "-v", "ON_ERROR_STOP=1", ...args];
-  if (target() === "cloud") {
+  // docker exec copies a variable that `-e NAME` names from its own environment, so no argument
+  // holds a value.
+  const names = (vars: object) =>
+    Object.keys(vars).flatMap((name) => ["-e", name]);
+  if (target(env) === "cloud") {
     // psql reads the connection from the environment, so no argument holds the password.
     const service = readService();
     const connection = {
+      ...PSQL_ENV,
       PGHOST: service.host,
       PGPORT: String(service.port),
       PGUSER: "tsdbadmin",
       PGPASSWORD: cloudPassword(),
       PGSSLMODE: "require",
     };
-    const names = Object.keys(connection).flatMap((name) => ["-e", name]);
     // The host name of the service changes in each run. The output that goes to the logs and to the
     // JUnit file shows a placeholder for it.
-    const hide = (text: string) => text.split(service.host).join("<host>");
-    return run(
-      "docker",
-      [
+    return {
+      command: "docker",
+      args: [
         "exec",
         "-i",
-        ...names,
-        containerName(),
+        ...names(connection),
+        containerName(env),
         "psql",
         "-d",
         database,
         ...common,
       ],
-      input,
-      { ...process.env, ...connection },
-    ).then((r) => ({ ...r, stdout: hide(r.stdout), stderr: hide(r.stderr) }));
+      env: { ...env, ...connection },
+      hide: (text) => text.split(service.host).join("<host>"),
+      files: "container",
+    };
   }
-  const server = url();
+  const server = env.DOCS_TEST_PGURL;
   if (server) {
     const target = new URL(server);
     target.pathname = `/${database}`;
-    return run("psql", ["-d", target.toString(), ...common], input);
+    return {
+      command: "psql",
+      args: ["-d", target.toString(), ...common],
+      env: { ...env, ...PSQL_ENV },
+      hide: (text) => text,
+      files: "host",
+    };
   }
-  return run(
-    "docker",
-    [
+  return {
+    command: "docker",
+    args: [
       "exec",
       "-i",
-      containerName(),
+      ...names(PSQL_ENV),
+      containerName(env),
       "psql",
       "-U",
       "postgres",
@@ -129,8 +158,21 @@ export function psql(
       database,
       ...common,
     ],
-    input,
-  );
+    env: { ...env, ...PSQL_ENV },
+    hide: (text) => text,
+    files: "container",
+  };
+}
+
+// Run psql on one database. psql reads the SQL from `input` when it is given.
+export async function psql(
+  database: string,
+  args: string[],
+  input?: string,
+): Promise<Result> {
+  const { command, args: argv, env, hide } = psqlCommand(database, args);
+  const result = await run(command, argv, input, env);
+  return { ...result, stdout: hide(result.stdout), stderr: hide(result.stderr) };
 }
 
 export async function startContainer(): Promise<void> {
@@ -297,9 +339,12 @@ export async function deleteService(): Promise<void> {
   rmSync(serviceFile());
 }
 
+const hash8 = (text: string) =>
+  createHash("sha256").update(text).digest("hex").slice(0, 8);
+
 // A database name for a page: readable, unique, and in the 63 byte limit of PostgreSQL.
 export function databaseName(rel: string): string {
-  const hash = createHash("sha256").update(rel).digest("hex").slice(0, 8);
+  const hash = hash8(rel);
   const base = rel
     .replace(/\.mdx?$/, "")
     .split("/")
@@ -312,6 +357,50 @@ export function databaseName(rel: string): string {
 
 function check(step: string, result: Result): void {
   if (result.code !== 0) throw new Error(`${step} failed:\n${result.stderr}`);
+}
+
+// A name for the things of a page that live outside its database, such as roles: unique to the
+// page and to the run, so two pages that run at the same time cannot touch the same role. A page
+// uses it as <TEST_ID> in test.vars, for example `ROLE_NAME: <TEST_ID>_reader`. The harness drops
+// the roles whose names start with it (see ROLES and pageRoles). Lower case and digits, so a
+// statement needs no quotes around it.
+export function testId(rel: string, env = process.env): string {
+  return `docs_${hash8(rel)}_${hash8(containerName(env))}`;
+}
+
+// The roles that start with a test ID: those of each page and each run.
+export const ROLES = "^docs_[0-9a-f]{8}_[0-9a-f]{8}(_|$)";
+
+// The roles of one page, from each run.
+export function pageRoles(rel: string): string {
+  return `^docs_${hash8(rel)}_[0-9a-f]{8}(_|$)`;
+}
+
+// Drop each role whose name matches the pattern, with what it owns in the current database, and
+// its privileges there. DROP OWNED needs the privileges of the role. A role that is not a superuser,
+// such as the admin role of a Tiger Cloud service, gets them with the GRANT. It can grant a role
+// that it created.
+function dropRolesSql(pattern: string): string {
+  return `
+DO $roles$
+DECLARE
+  r record;
+BEGIN
+  FOR r IN SELECT rolname FROM pg_roles WHERE rolname ~ '${pattern}' LOOP
+    EXECUTE format('GRANT %I TO current_user', r.rolname);
+    EXECUTE format('DROP OWNED BY %I', r.rolname);
+    EXECUTE format('DROP ROLE %I', r.rolname);
+  END LOOP;
+END
+$roles$;
+`;
+}
+
+export async function dropRoles(database: string, pattern: string): Promise<void> {
+  check(
+    `drop the roles that match ${pattern}`,
+    await psql(database, ["-f", "-"], `SET client_min_messages = warning;\n${dropRolesSql(pattern)}`),
+  );
 }
 
 // The TimescaleDB extensions, as a new service has them.
@@ -355,8 +444,7 @@ export async function dropDatabase(name: string): Promise<void> {
 // database ... is not an allowed database name". So on the cloud target the pages take turns in
 // tsdb, one at a time, and a reset before each page removes what the page before left there. The
 // setup records what tsdb holds before the first page. The reset removes each thing that is not
-// in that record. Roles stay, as they do in the container: each page gives its roles names of its
-// own.
+// in that record, and the roles whose names start with a test ID (see testId). Other roles stay.
 const CLOUD_DATABASE = "tsdb";
 
 // Each thing that a page can leave in tsdb, as a kind and a name. The kind is what DROP takes.
@@ -454,8 +542,10 @@ export async function recordBaseline(): Promise<string> {
   return versions.stdout.trim();
 }
 
-// Remove from a database each thing that is not in the baseline. The cloud target resets tsdb
-// before each page. reset.spec.ts runs the reset on the local target too.
+// Remove from a database each thing that is not in the baseline, and each role whose name matches
+// `roles`. The cloud target resets tsdb before each page, and drops the roles of every page there,
+// because the pages take turns. reset.spec.ts runs the reset on the local target too, where pages
+// run at the same time, so it gives the roles of one page.
 //
 // When a page hits the test timeout, its statement keeps running in the database and keeps its
 // locks. So the reset first stops the other client sessions of its role in the database. A role
@@ -464,6 +554,7 @@ export async function recordBaseline(): Promise<string> {
 export async function resetDatabase(
   database: string,
   baseline: Leftover[],
+  roles?: string,
 ): Promise<void> {
   const order = ORDER.map((kind) => `'${kind}'`).join(", ");
   const sql = `
@@ -495,25 +586,60 @@ BEGIN
   END LOOP;
 END
 $reset$;
-`;
+${roles ? dropRolesSql(roles) : ""}`;
   check(`reset ${database}`, await psql(database, ["-f", "-"], sql));
 }
 
+// Stop or start the job scheduler of a database: the background worker that runs the jobs and the
+// policies on their schedule. The owner of the database can do this without more privileges, so
+// the admin role of a Tiger Cloud service can do it in tsdb. A stopped scheduler stays stopped
+// until a start: the launcher of TimescaleDB does not start it again.
+export async function setScheduler(
+  database: string,
+  running: boolean,
+): Promise<void> {
+  const call = running ? "start_background_workers" : "stop_background_workers";
+  check(
+    `${running ? "start" : "stop"} the job scheduler of ${database}`,
+    await psql(database, ["-c", `SELECT _timescaledb_functions.${call}()`]),
+  );
+}
+
 // The database of a page: a new one on the local target, tsdb after a reset on Tiger Cloud.
-export async function pageDatabase(rel: string): Promise<string> {
+//
+// The job scheduler of the database is stopped, so a job or a policy that the page creates runs
+// only when a fence runs it, and not between two fences, where it changes what the next fence
+// sees. Without the stop, the launcher starts a scheduler for a new database within a minute, at a
+// moment that the test does not know. With `backgroundJobs`, the scheduler runs from the start of
+// the page, for a page about jobs that run on their schedule. On Tiger Cloud, the scheduler stops
+// before the reset, so no job of the page before runs during the reset.
+//
+// The roles of the page from an earlier run go too: a page that failed keeps them, with its
+// database, until the next run of the page.
+export async function pageDatabase(
+  rel: string,
+  { backgroundJobs = false }: { backgroundJobs?: boolean } = {},
+): Promise<string> {
   if (target() === "cloud") {
     const { baseline } = readService();
     if (!baseline) throw new Error("the setup did not record what tsdb holds");
-    await resetDatabase(CLOUD_DATABASE, baseline);
+    await setScheduler(CLOUD_DATABASE, false);
+    await resetDatabase(CLOUD_DATABASE, baseline, ROLES);
+    if (backgroundJobs) await setScheduler(CLOUD_DATABASE, true);
     return CLOUD_DATABASE;
   }
   const name = databaseName(rel);
   await createDatabase(name);
+  await dropRoles(name, pageRoles(rel));
+  await setScheduler(name, backgroundJobs);
   return name;
 }
 
-// The local target drops the database of a page that passed. On Tiger Cloud, the reset before the
+// The local target drops the database of a page that passed, then the roles of the page. The
+// roles have no privileges left when their database is gone. On Tiger Cloud, the reset before the
 // next page removes what the page left.
-export async function releaseDatabase(name: string): Promise<void> {
-  if (target() !== "cloud") await dropDatabase(name);
+export async function releaseDatabase(name: string, rel: string): Promise<void> {
+  if (target() === "cloud") return;
+  await dropDatabase(name);
+  await dropRoles("postgres", pageRoles(rel));
 }

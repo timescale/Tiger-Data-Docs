@@ -22,7 +22,7 @@
 // session hangs. A reader presses Ctrl-C much later, when the command owns the terminal.
 
 import { spawn } from "node:child_process";
-import { errorMessage } from "./psql-error.ts";
+import { errorMessage, messages, type Severity } from "./psql-error.ts";
 import type { Answer } from "./steps.ts";
 import { tail as lastLines, Terminal, TerminalError } from "./terminal.ts";
 
@@ -307,8 +307,13 @@ export class Session {
 
   // Type a sql fence into the open psql. Throws when psql reports an error, or when it waits for
   // the end of a statement after the last line. With `error`, it throws unless psql reports an
-  // error that contains that text.
-  async sql(text: string, error?: string): Promise<void> {
+  // error that contains that text. With `message`, it throws unless psql prints a message of that
+  // severity that contains that text.
+  async sql(
+    text: string,
+    error?: string,
+    message?: { severity: Severity; text: string },
+  ): Promise<void> {
     if (this.mode !== "psql") throw new TerminalError("no psql is open in the terminal");
     const start = this.cursor;
     let last: Found | undefined;
@@ -335,6 +340,13 @@ export class Session {
       return;
     }
     this.checkPsql(start);
+    if (message) {
+      const out = this.terminal.text().slice(start);
+      if (!messages(out.replace(PROMPT_START, ""), message.severity).some((m) => m.includes(message.text)))
+        throw new TerminalError(
+          `the statement succeeded, but psql printed no ${message.severity} that contains "${message.text}"\n${tail(out)}`,
+        );
+    }
   }
 
   private async psqlLine(text: string, answers: Answer[]): Promise<Found> {

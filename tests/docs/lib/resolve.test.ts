@@ -6,6 +6,7 @@ import {
   findTestPages,
   readTestBlock,
   resolveImport,
+  withTestId,
 } from "./resolve.ts";
 
 test("finds only the pages with test in the frontmatter, in path order", () => {
@@ -65,6 +66,37 @@ test("skipCloud needs a reason", () => {
       ),
     ).toEqual(["frontmatter `test.skipCloud` must be the reason, as text"]);
   }
+});
+
+test("backgroundJobs lets the job scheduler run, and takes only true", () => {
+  expect(readTestBlock({}, "p.mdx").backgroundJobs).toBeUndefined();
+  expect(readTestBlock({ backgroundJobs: true }, "p.mdx")).toEqual({
+    vars: {},
+    backgroundJobs: true,
+    problems: [],
+  });
+  for (const value of [false, "true", 1, null]) {
+    expect(
+      readTestBlock({ backgroundJobs: value }, "p.mdx").problems.map((p) => p.message),
+    ).toEqual([
+      "frontmatter `test.backgroundJobs` must be `true`; without it, the job scheduler is stopped",
+    ]);
+  }
+});
+
+test("<TEST_ID> in a value of test.vars becomes the name of the page and the run", () => {
+  expect(
+    withTestId({ ROLE_NAME: "<TEST_ID>_reader", PASSWORD: "secret" }, "docs_0123abcd_89abcdef"),
+  ).toEqual({
+    ROLE_NAME: "docs_0123abcd_89abcdef_reader",
+    PASSWORD: "secret",
+    TEST_ID: "docs_0123abcd_89abcdef",
+  });
+  expect(
+    readTestBlock({ vars: { TEST_ID: "x" } }, "p.mdx").problems.map((p) => p.message),
+  ).toEqual([
+    'test.vars.TEST_ID is set by the test; use it in a value, for example ROLE_NAME: "<TEST_ID>_reader"',
+  ]);
 });
 
 test("reports a test block that is not an object", () => {

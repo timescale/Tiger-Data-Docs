@@ -55,7 +55,8 @@ DOCS_TEST_TARGET=cloud TIGER_PUBLIC_KEY=<PUBLIC_KEY> TIGER_SECRET_KEY=<SECRET_KE
   allowed database name"), so the pages take turns in `tsdb`, one at a time. The setup records what
   `tsdb` holds. Before each page, a reset removes everything that is not in that record: jobs,
   continuous aggregates, schemas, extensions, the objects in `public`, and database settings.
-  Roles stay, as they do in the container, so give each role on a page a name of its own.
+  The reset also drops each role whose name starts with a test ID (see
+  [Names outside the database](#names-outside-the-database)), and other roles stay.
   The reset first stops the other sessions of the admin role in `tsdb`: a page that hits the time
   limit can leave a statement running there, with its locks. `reset.spec.ts` tests the reset. The
   local target runs it too, in a new database.
@@ -123,6 +124,26 @@ The test replaces each `<NAME>` placeholder (upper snake case in angle brackets)
 `test.vars`. A placeholder without a value fails the test. A word in angle brackets that is not upper
 snake case, such as `<table_name>`, also fails: rename it to `<TABLE_NAME>`.
 
+### Names outside the database
+
+A role belongs to the whole server, not to the database of the page. Pages run at the same time on
+one server, and on Tiger Cloud a role stays after the reset, so two pages that create the same
+role collide. In a value of `test.vars`, `<TEST_ID>` is a name that is unique to the page and to the
+run, such as `docs_1a2b3c4d_9f8e7d6c`. Use it for each role that the page creates:
+
+```yaml
+test:
+  vars:
+    ROLE_NAME: "<TEST_ID>_readaccess"
+```
+
+The visible fence keeps `<ROLE_NAME>`, which a reader fills. A fence in `<TestOnly>` can use
+`<TEST_ID>` itself. The test drops each role whose name starts with the test ID of the page, with
+what the role owns and its privileges: before the page, which removes the roles that an earlier run
+left, and after the page passes. On Tiger Cloud, the reset before each page drops the roles of every
+page. So a page needs no fixture that drops its roles. A role that a page creates under another name
+stays.
+
 ### Fences that do not run
 
 A fence that is not SQL to run, such as `psql` output in a `sql` fence, needs `notest` with a reason:
@@ -156,15 +177,25 @@ SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_name = 'readi
 </TestOnly>
 ````
 
-| Fence meta                  | The step passes when                                   |
-| --------------------------- | ------------------------------------------------------ |
-| none                        | psql runs the fence without an error                   |
-| `expect=rows`               | the last statement returns one row or more             |
-| `expect=no-rows`            | the last statement returns no rows                     |
-| `expect=error error="text"` | the fence fails, and the error message contains `text` |
+| Fence meta                        | The step passes when                                                    |
+| --------------------------------- | ----------------------------------------------------------------------- |
+| none                              | psql runs the fence without an error                                    |
+| `expect=rows`                     | the last statement returns one row or more                              |
+| `expect=no-rows`                  | the last statement returns no rows                                      |
+| `expect=error error="text"`       | the fence fails, and its first error message contains `text`           |
+| `expect=warning warning="text"`   | psql runs the fence without an error, and a WARNING message contains `text` |
+| `expect=notice notice="text"`     | psql runs the fence without an error, and a NOTICE message contains `text`  |
 
-The error message is the text after `ERROR:` in the output of psql. The `DETAIL`, `HINT` and
-`CONTEXT` lines, the notices, and the `LINE` echo of the statement are not part of it.
+A message is the text after `ERROR:`, `WARNING:` or `NOTICE:` in the output of psql. The `DETAIL`,
+`HINT` and `CONTEXT` lines, the messages of the other severities, and the `LINE` echo of the
+statement are not part of it. Use `expect=warning` where the page says that a statement warns, so
+the check does not go in a fixture of its own:
+
+````mdx
+```sql expect=warning warning="smaller than one second"
+SELECT set_chunk_time_interval('readings', 999999);
+```
+````
 
 `expect` can also go on a visible fence, for example on an example that the page says fails. An
 unknown `expect` value or an unknown meta key fails the test before any SQL runs. The meta that
@@ -177,8 +208,32 @@ The site build removes each `<TestOnly>` with the remark plugin
 ## How a fence runs
 
 - Every page gets a new, empty database. On Tiger Cloud, it gets `tsdb` after a reset.
-- Each fence runs in its own `psql -v ON_ERROR_STOP=1` session, so `SET` and transactions do not
-  carry over from one fence to the next.
+- The fences of a page run in one psql, in page order, as a reader pastes them into one psql. A
+  `SET`, a temporary table, a prepared statement, a psql variable and an open transaction carry over
+  to the next fence, also between a visible fence and a fence in `<TestOnly>`. So a page needs no
+  fixture that repeats a `SET` of the page.
+- psql reads each fence from a file of its own (`lib/psql-session.ts`). A fence that ends without a
+  semicolon runs its last statement at its end, and a fence that ends in a string fails alone: it
+  cannot take the next fence with it.
+- An error stops the fence and the test (`ON_ERROR_STOP=1`). The message names the line of the page,
+  for example `psql:src/content/docs/build/page.mdx:42: ERROR:  ...`. A fence with `expect=error`
+  runs with `ON_ERROR_STOP=0`: psql reports the error and runs the rest of the fence, as the psql of
+  a reader does, and the next fence runs in the same session. A transaction that the error aborts
+  stays aborted for the next fence, as it does for a reader.
+- Each psql of the test runs with the time zone UTC, as on a new Tiger Cloud service, also on a
+  server of your own with another time zone. The test sets `PGTZ` (`PSQL_ENV` in `lib/db.ts`), so
+  a page needs no fixture for it. A `SET timezone` on the page changes it, as for a reader.
+- The job scheduler of the database is stopped, so a job or a policy that the page creates runs
+  only when a fence runs it, for example with `CALL run_job(...)`, and never between two fences.
+  Without the stop, TimescaleDB starts a scheduler for a new database within a minute, at a moment
+  that the test does not know. A page about jobs that run on their schedule lets the scheduler run:
+
+  ```yaml
+  test:
+    backgroundJobs: true
+  ```
+
+  The owner of a database can stop and start its scheduler, so this works on Tiger Cloud too.
 - With `DOCS_TEST_PGURL`, a failed page keeps its database until the next run, so you can look at
   it. The container is removed at the end of every run.
 
@@ -370,7 +425,7 @@ test:
 ```
 
 On the cloud target there is no machine. A page with a machine and `cloud` in its products runs its
-`sql` fences on the Tiger Cloud service, each in a psql of its own, and skips its shell fences,
+`sql` fences on the Tiger Cloud service, in one psql, and skips its shell fences,
 with the reason. A page with variants runs on its machines only.
 
 ## Console tests
