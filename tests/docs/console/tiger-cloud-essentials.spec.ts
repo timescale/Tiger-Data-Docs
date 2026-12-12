@@ -251,7 +251,7 @@ async function importFile(
   const region = (label: string) =>
     page.getByRole("region", { name: new RegExp(escapeRegExp(label)) });
   await openServiceOverview(page, service);
-  await page.getByRole("tab", { name: ACTIONS, exact: true }).click();
+  await openServiceTab(page, ACTIONS);
   await page.getByRole("link", { name: IMPORT_DATA, exact: true }).click();
   await expect(page.getByText(IMPORT_FILES, { exact: true })).toBeVisible();
   await page.getByRole("button", { name: FROM_COMPUTER, exact: true }).click();
