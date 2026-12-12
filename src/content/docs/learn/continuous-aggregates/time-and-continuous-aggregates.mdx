@@ -3,11 +3,12 @@ title: Time and continuous aggregates
 description: Learn to work with timezones and continuous aggregates
 products: [cloud, self_hosted]
 keywords: [continuous aggregates, time, timezones, rollup, downsample]
+test: {}
 ---
 
 import * as C from "@constants";
 import { NumberedList, NumberedItem } from "@components/NumberedList";
-import TestPlan from "@components/TestPlan.astro";
+import TestOnly from "@components/TestOnly.astro";
 import OldCreateHypertable from "../../../../partials/_old-api-create-hypertable.mdx";
 
 In {C.TIMESCALE_DB} v2.20.0 and higher, a {C.CAGG} that uses a function depending
@@ -24,6 +25,19 @@ use an integer time column.
 The most common method of working with timezones is to declare an explicit
 timezone in the view query:
 
+<TestOnly>
+```sql
+CREATE TABLE device_readings (observation_time TIMESTAMPTZ NOT NULL, device_id INT NOT NULL, metric DOUBLE PRECISION) WITH (tsdb.hypertable);
+INSERT INTO device_readings SELECT '2026-01-01 00:00:00+00'::timestamptz + i * INTERVAL '10 minutes', 1 + i % 3, 20 + i % 7 FROM generate_series(0, 287) AS i;
+```
+
+{/* The introduction: a function that depends on the session time zone gives a warning. */}
+
+```sql expect=warning warning="non-immutable functions"
+CREATE MATERIALIZED VIEW device_summary_session_tz WITH (timescaledb.continuous) AS SELECT time_bucket('1 hour', observation_time) AS bucket, min(observation_time::timestamp) AS min_local FROM device_readings GROUP BY bucket WITH NO DATA;
+```
+</TestOnly>
+
 ```sql
 CREATE MATERIALIZED VIEW device_summary
 WITH (timescaledb.continuous)
@@ -38,6 +52,16 @@ FROM
   device_readings
 GROUP BY bucket, device_id;
 ```
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM timescaledb_information.continuous_aggregates WHERE view_name = 'device_summary'
+```
+
+```sql expect=rows
+SELECT 1 FROM device_summary WHERE device_id = 1 AND min_time = TIMESTAMP '2025-12-31 19:00:00'
+```
+</TestOnly>
 
 Alternatively, store the `timestamptz` value and convert it when you query the
 view:
@@ -58,6 +82,12 @@ SELECT min_time::timestamp FROM device_summary_tz;
 ```
 
 The cast uses the timezone of the session that runs the query.
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM device_summary_tz WHERE device_id = 1 AND pg_typeof(min_time) = 'timestamptz'::regtype AND min_time = TIMESTAMPTZ '2026-01-01 00:00:00+00' AND CASE WHEN set_config('TimeZone', 'Asia/Tokyo', true) = 'Asia/Tokyo' THEN min_time::timestamp END = TIMESTAMP '2026-01-01 09:00:00'
+```
+</TestOnly>
 
 ## Integer-based time
 
@@ -90,6 +120,12 @@ CREATE TABLE devices(
 );
 ```
 
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM timescaledb_information.dimensions WHERE hypertable_name = 'devices' AND column_name = 'time' AND integer_interval = 86400
+```
+</TestOnly>
+
 <OldCreateHypertable />
 
 To define a {C.CAGG} on a {C.HYPERTABLE} that uses integer-based time,
@@ -111,6 +147,12 @@ SELECT EXTRACT(EPOCH FROM CURRENT_TIMESTAMP)::bigint;$$;
 
  SELECT set_integer_now_func('devices', 'current_epoch');
  ```
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM timescaledb_information.dimensions WHERE hypertable_name = 'devices' AND integer_now_func = 'current_epoch'
+```
+</TestOnly>
 </NumberedItem>
 
 <NumberedItem title="Insert some rows">
@@ -123,6 +165,12 @@ SELECT time,
   normal_rand(1,2,1) * (row_number() over()) AS disk_usage
 FROM generate_series(1,10000) AS time;
 ```
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM devices HAVING count(*) = 10000
+```
+</TestOnly>
 
 This command uses the `tablefunc` extension to generate a normal
 distribution, and uses the `row_number` function to turn it into a
@@ -139,12 +187,28 @@ SELECT time_bucket('500', time) AS bucket,
 FROM devices
 GROUP BY bucket;
 ```
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM timescaledb_information.continuous_aggregates WHERE view_name = 'devices_summary'
+```
+</TestOnly>
 </NumberedItem>
 
 <NumberedItem title="Check the view data">
 ```sql
 SELECT * FROM devices_summary ORDER BY bucket LIMIT 10;
 ```
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM devices_summary HAVING count(*) = 21
+```
+
+```sql expect=no-rows
+SELECT 1 FROM devices_summary WHERE bucket % 500 <> 0
+```
+</TestOnly>
 
 You see something like:
 
@@ -178,32 +242,3 @@ You see something like:
   {C.TIME_BUCKET} origins and timezones work.
 - [`CREATE MATERIALIZED VIEW` reference](/reference/timescaledb/continuous-aggregates/create_materialized_view):
   Full API reference.
-
-<TestPlan>
-target: cloud, self-hosted
-
-1. fork the service
-2. [cloud] select the service
-3. [self-hosted] run SQL: `CREATE EXTENSION IF NOT EXISTS timescaledb;`
-4. run SQL: `CREATE TABLE device_readings (observation_time TIMESTAMPTZ NOT NULL, device_id INT NOT NULL, metric DOUBLE PRECISION) WITH (tsdb.hypertable);`
-5. run SQL: `INSERT INTO device_readings SELECT '2026-01-01 00:00:00+00'::timestamptz + i * INTERVAL '10 minutes', 1 + i % 3, 20 + i % 7 FROM generate_series(0, 287) AS i;`
-6. run SQL: `CREATE MATERIALIZED VIEW device_summary WITH (timescaledb.continuous) AS SELECT time_bucket('1 hour', observation_time) AS bucket, min(observation_time AT TIME ZONE 'EST') AS min_time, device_id, avg(metric) AS metric_avg, max(metric) - min(metric) AS metric_spread FROM device_readings GROUP BY bucket, device_id;`
-7. expect rows: `SELECT 1 FROM timescaledb_information.continuous_aggregates WHERE view_name = 'device_summary'`
-8. expect rows: `SELECT 1 FROM device_summary WHERE device_id = 1 AND min_time = TIMESTAMP '2025-12-31 19:00:00'`
-9. run SQL: `CREATE MATERIALIZED VIEW device_summary_tz WITH (timescaledb.continuous) AS SELECT time_bucket('1 hour', observation_time) AS bucket, min(observation_time) AS min_time, device_id FROM device_readings GROUP BY bucket, device_id;`
-10. run SQL: `SELECT min_time::timestamp FROM device_summary_tz;`
-11. expect rows: `SELECT 1 FROM device_summary_tz WHERE device_id = 1 AND pg_typeof(min_time) = 'timestamptz'::regtype AND min_time = TIMESTAMPTZ '2026-01-01 00:00:00+00' AND CASE WHEN set_config('TimeZone', 'Asia/Tokyo', true) = 'Asia/Tokyo' THEN min_time::timestamp END = TIMESTAMP '2026-01-01 09:00:00'`
-12. run SQL: `CREATE TABLE devices(time BIGINT, cpu_usage INTEGER, disk_usage INTEGER, PRIMARY KEY (time)) WITH (tsdb.hypertable, tsdb.partition_column='time', tsdb.chunk_interval='86400');`
-13. expect rows: `SELECT 1 FROM timescaledb_information.dimensions WHERE hypertable_name = 'devices' AND column_name = 'time' AND integer_interval = 86400`
-14. run SQL: `CREATE FUNCTION current_epoch() RETURNS BIGINT LANGUAGE SQL STABLE AS $$ SELECT EXTRACT(EPOCH FROM CURRENT_TIMESTAMP)::bigint;$$;`
-15. run SQL: `SELECT set_integer_now_func('devices', 'current_epoch');`
-16. expect rows: `SELECT 1 FROM timescaledb_information.dimensions WHERE hypertable_name = 'devices' AND integer_now_func = 'current_epoch'`
-17. run SQL: `CREATE EXTENSION tablefunc;`
-18. run SQL: `INSERT INTO devices(time, cpu_usage, disk_usage) SELECT time, normal_rand(1,70,10) AS cpu_usage, normal_rand(1,2,1) * (row_number() over()) AS disk_usage FROM generate_series(1,10000) AS time;`
-19. expect rows: `SELECT 1 FROM devices HAVING count(*) = 10000`
-20. run SQL: `CREATE MATERIALIZED VIEW devices_summary WITH (timescaledb.continuous) AS SELECT time_bucket('500', time) AS bucket, avg(cpu_usage) AS avg_cpu, avg(disk_usage) AS avg_disk FROM devices GROUP BY bucket;`
-21. expect rows: `SELECT 1 FROM timescaledb_information.continuous_aggregates WHERE view_name = 'devices_summary'`
-22. run SQL: `SELECT * FROM devices_summary ORDER BY bucket LIMIT 10;`
-23. expect rows: `SELECT 1 FROM devices_summary HAVING count(*) = 21`
-24. expect no rows: `SELECT 1 FROM devices_summary WHERE bucket % 500 <> 0`
-</TestPlan>
