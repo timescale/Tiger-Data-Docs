@@ -46,7 +46,9 @@ export const MACHINES: Record<string, Spec> = {
   timescaledb: {
     kind: "timescaledb",
     description: `the TimescaleDB image (${IMAGE}), with its server running`,
-    timeoutMs: 5 * MINUTE,
+    // More than the idle limit of a step (IDLE_MS in shell.spec.ts), so that a prompt without an
+    // answer fails with the output of the terminal, not with the time limit of the test.
+    timeoutMs: 10 * MINUTE,
   },
   ubuntu: {
     kind: "systemd",
