@@ -3,15 +3,16 @@ name: Doc tests (nightly)
 # Runs the doc tests of doc-tests.yml against several TimescaleDB images, so a
 # new PostgreSQL or TimescaleDB release that breaks a documented statement
 # shows up within a day, not on the next pull request. It also runs them on a
-# new Tiger Cloud service, the product that most readers use. It also runs the
-# pages with shell fences on the slow machines: the install guides on Ubuntu,
-# Debian, Red Hat, Rocky Linux, Fedora and Arch Linux containers, the source
-# build in a Debian container, the macOS install guides on GitHub-hosted macOS
-# runners, the Windows install guide on a Windows runner, the Docker pages on
-# the Docker of the runner, and the Kubernetes pages on a kind cluster. A
-# scheduled run that fails opens a tracking issue, or updates the open one in
-# place. A scheduled run that passes closes the open issue. A manual run does
-# not change issues. This workflow is not part of the required gate in ci.yml.
+# new Tiger Cloud service, the product that most readers use, and it runs the
+# Console tests of tests/docs/console/. It also runs the pages with shell
+# fences on the slow machines: the install guides on Ubuntu, Debian, Red Hat,
+# Rocky Linux, Fedora and Arch Linux containers, the source build in a Debian
+# container, the macOS install guides on GitHub-hosted macOS runners, the
+# Windows install guide on a Windows runner, the Docker pages on the Docker of
+# the runner, and the Kubernetes pages on a kind cluster. A scheduled run that
+# fails opens a tracking issue, or updates the open one in place. A scheduled
+# run that passes closes the open issue. A manual run does not change issues.
+# This workflow is not part of the required gate in ci.yml.
 
 on:
   schedule:
@@ -21,12 +22,19 @@ on:
       target:
         description: >-
           The tests to run: "local" runs the images and the machines,
-          "machines" runs the machines alone, "cloud" runs Tiger Cloud, "all"
-          runs all of them. A scheduled run runs all. Only "local" and
-          "machines" use no secret.
+          "machines" runs the machines alone, "cloud" runs Tiger Cloud,
+          "console" runs the Console tests, "all" runs all of them. A
+          scheduled run runs all. Only "local" and "machines" use no secret.
         type: choice
-        options: [all, local, machines, cloud]
+        options: [all, local, machines, cloud, console]
         default: all
+      fail_on_purpose:
+        description: >-
+          Make one harmless Console test fail on purpose in each Console job
+          (tests/docs/console/fail-on-purpose.spec.ts), to check the upload
+          of the encrypted screenshots of failed tests.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -35,7 +43,7 @@ jobs:
   # A scheduled run has no inputs, so `inputs.target` is empty there.
   doc-tests:
     name: Doc tests (${{ matrix.image || 'pinned image' }})
-    if: ${{ inputs.target != 'cloud' && inputs.target != 'machines' }}
+    if: ${{ inputs.target != 'cloud' && inputs.target != 'console' && inputs.target != 'machines' }}
     strategy:
       fail-fast: false
       matrix:
@@ -64,11 +72,91 @@ jobs:
   # `secrets: inherit`. A job that names no environment gets none of them.
   doc-tests-cloud:
     name: Doc tests (Tiger Cloud)
-    if: ${{ inputs.target != 'local' && inputs.target != 'machines' }}
+    if: ${{ inputs.target != 'local' && inputs.target != 'console' && inputs.target != 'machines' }}
     uses: ./.github/workflows/doc-tests.yml
     with:
       target: cloud
     secrets: inherit # zizmor: ignore[secrets-inherit]
+
+  # The Console tests (tests/docs/console/): a browser logs in to Tiger Cloud
+  # Console with a password and walks the procedures of the pages, on a new
+  # docs-ci- service that the run creates and deletes. The logs and the
+  # artifacts are public, so the tests print no text of the page, and the job
+  # uploads no trace and no video. It uploads the screenshots of failed tests
+  # only in an AES-256 zip (pack-screenshots.sh).
+  console:
+    name: Console tests (Tiger Cloud)
+    if: ${{ inputs.target != 'local' && inputs.target != 'cloud' && inputs.target != 'machines' }}
+    runs-on: runs-on/fleet=linux-2cpu/env=ue1
+    environment: doc-tests-cloud
+    timeout-minutes: 30
+    # Each Console run logs in with the same account, and Console keeps some
+    # state for each user, such as the switches of a page. Two runs at the same
+    # time can fail each other. So one group for all branches and all triggers:
+    # one Console job runs at a time, and a new job waits for it. GitHub keeps
+    # one waiting job only: a newer one replaces it.
+    concurrency:
+      group: doc-tests-console
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2.7.1
+
+      - name: Check out the docs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          tools: node,pnpm,7zip
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # The browser of the Playwright version in package.json.
+      - name: Install Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Run the Console tests
+        env:
+          CONSOLE_EMAIL: ${{ secrets.CONSOLE_EMAIL }}
+          CONSOLE_PASSWORD: ${{ secrets.CONSOLE_PASSWORD }}
+          TIGER_PUBLIC_KEY: ${{ secrets.TIGER_PUBLIC_KEY }}
+          TIGER_SECRET_KEY: ${{ secrets.TIGER_SECRET_KEY }}
+          DOCTEST_PROJECT_ID: ${{ vars.DOCTEST_PROJECT_ID }}
+          # A manual run can make one test fail on purpose (fail-on-purpose.spec.ts).
+          DOCS_TEST_CONSOLE_FAIL_ON_PURPOSE: ${{ inputs.fail_on_purpose && 'true' || '' }}
+        # The URLs of Console hold the ID of the project. The secrets are
+        # masked already.
+        run: |
+          echo "::add-mask::$DOCTEST_PROJECT_ID"
+          pnpm test:console
+
+      # A failed test leaves a screenshot (tests/docs/console/playwright.config.ts).
+      # A screenshot can show an email, a connection string or a key, and the
+      # artifacts of a public repository are public. So this step packs the
+      # screenshots into one zip with AES-256 encryption and deletes the PNG
+      # files, and the next step uploads only the zip, for 7 days. No other
+      # step uploads test-results. Without the password, the job uploads
+      # nothing and says so.
+      - name: Pack the screenshots of failed tests
+        id: screenshots
+        if: ${{ failure() }}
+        env:
+          DOCS_TEST_ARTIFACT_PASSWORD: ${{ secrets.DOCS_TEST_ARTIFACT_PASSWORD }}
+        run: tests/docs/console/pack-screenshots.sh tests/docs/test-results/console "$RUNNER_TEMP/console-screenshots-aws.zip"
+
+      - name: Upload the encrypted screenshots
+        if: ${{ failure() && steps.screenshots.outputs.archive }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: console-screenshots-aws
+          path: ${{ steps.screenshots.outputs.archive }}
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
 
   # The pages with shell fences on the machines that do not run on pull
   # requests (tests/docs/lib/machines.ts), one job for each machine. Each job
@@ -81,7 +169,7 @@ jobs:
   # an arm64 runner.
   machines:
     name: Doc tests (${{ matrix.machine }} machine)
-    if: ${{ inputs.target != 'cloud' }}
+    if: ${{ inputs.target != 'cloud' && inputs.target != 'console' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     # The steps are bash, also on Windows, where the runner has Git Bash.
@@ -198,7 +286,7 @@ jobs:
   # tests/docs/cloud-cleanup.ts.
   cloud-cleanup:
     name: Delete stale Tiger Cloud test services
-    needs: [doc-tests-cloud]
+    needs: [doc-tests-cloud, console]
     if: ${{ always() && inputs.target != 'local' && inputs.target != 'machines' }}
     runs-on: runs-on/fleet=linux-2cpu/env=ue1
     # Only for the secrets: no deployment, as in doc-tests.yml.
@@ -229,7 +317,7 @@ jobs:
   # Only a scheduled run changes the tracking issue. A manual run is skipped.
   tracking-issue:
     name: Update the tracking issue
-    needs: [doc-tests, doc-tests-cloud, cloud-cleanup, machines]
+    needs: [doc-tests, doc-tests-cloud, console, cloud-cleanup, machines]
     if: ${{ always() && github.event_name == 'schedule' }}
     runs-on: runs-on/fleet=linux-2cpu/env=ue1
     timeout-minutes: 5
@@ -242,9 +330,9 @@ jobs:
       - name: Open, update or close the tracking issue
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
-          # The images, the Tiger Cloud service, the cleanup of old services,
-          # and the machines.
-          RESULTS: ${{ needs.doc-tests.result }} ${{ needs.doc-tests-cloud.result }} ${{ needs.cloud-cleanup.result }} ${{ needs.machines.result }}
+          # The images, the Tiger Cloud service, the Console tests, the
+          # cleanup of old services, and the machines.
+          RESULTS: ${{ needs.doc-tests.result }} ${{ needs.doc-tests-cloud.result }} ${{ needs.console.result }} ${{ needs.cloud-cleanup.result }} ${{ needs.machines.result }}
         with:
           script: |
             const marker = "<!-- doc-tests-nightly -->";

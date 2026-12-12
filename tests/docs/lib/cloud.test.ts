@@ -268,6 +268,7 @@ test("deleteStale deletes only the old test services", async () => {
       ],
     },
     "GET /old": { status: 200, body: service({ service_id: "old" }) },
+    "GET /old/replicaSets": { status: 200, body: [] },
     "DELETE /old": { status: 202 },
   });
   const result = await cloudClient(credentials, fetchImpl).deleteStale(
@@ -275,7 +276,13 @@ test("deleteStale deletes only the old test services", async () => {
     now,
   );
   expect(result).toEqual({ deleted: ["docs-ci-abc"], failed: [] });
-  expect(calls).toEqual(["GET /", "GET /old", "DELETE /old"]);
+  expect(calls).toEqual([
+    "GET /",
+    "GET /old",
+    "GET /old/replicaSets",
+    "GET /old",
+    "DELETE /old",
+  ]);
 });
 
 test("deleteStale tries each stale service and reports each one that it could not delete", async () => {
@@ -291,6 +298,7 @@ test("deleteStale tries each stale service and reports each one that it could no
     },
     // The API refuses to delete the first service.
     "GET /s1": { status: 200, body: service({ name: "docs-ci-one" }) },
+    "GET /s1/replicaSets": { status: 200, body: [] },
     "DELETE /s1": {
       status: 409,
       body: { code: "CONFLICT", message: "service is busy" },
@@ -298,6 +306,7 @@ test("deleteStale tries each stale service and reports each one that it could no
     // The name changed after the list, so the name guard refuses the second service.
     "GET /s2": { status: 200, body: service({ name: "team-db" }) },
     "GET /s3": { status: 200, body: service({ name: "docs-ci-three" }) },
+    "GET /s3/replicaSets": { status: 200, body: [] },
     "DELETE /s3": { status: 202 },
   });
   const result = await cloudClient(credentials, fetchImpl).deleteStale(
@@ -323,8 +332,12 @@ test("deleteStale tries each stale service and reports each one that it could no
   expect(calls).toEqual([
     "GET /",
     "GET /s1",
+    "GET /s1/replicaSets",
+    "GET /s1",
     "DELETE /s1",
     "GET /s2",
+    "GET /s3",
+    "GET /s3/replicaSets",
     "GET /s3",
     "DELETE /s3",
   ]);
@@ -334,4 +347,43 @@ test("readCredentials names each missing variable", () => {
   expect(() => readCredentials({ TIGER_PUBLIC_KEY: "x" })).toThrow(
     "the cloud target needs TIGER_SECRET_KEY, DOCTEST_PROJECT_ID",
   );
+});
+
+test("deleteReplicaSets deletes the replica sets of a test service and waits until they are gone", async () => {
+  let listed = 0;
+  const { calls, fetchImpl } = stubFetch({
+    "GET /svc1": { status: 200, body: service({}) },
+    "DELETE /svc1/replicaSets/rs1": { status: 202 },
+  });
+  const withList = (async (url: string | URL, init?: RequestInit) => {
+    if (String(url).endsWith("/svc1/replicaSets") && init?.method === "GET") {
+      calls.push("GET /svc1/replicaSets");
+      const body =
+        listed++ < 2
+          ? [{ id: "rs1", name: "docs-ci-abc-replica", status: "active" }]
+          : [];
+      return new Response(JSON.stringify(body), { status: 200 });
+    }
+    return fetchImpl(url, init);
+  }) as typeof fetch;
+  await cloudClient(credentials, withList).deleteReplicaSets("svc1", {
+    interval: 1,
+  });
+  expect(calls).toEqual([
+    "GET /svc1",
+    "GET /svc1/replicaSets",
+    "DELETE /svc1/replicaSets/rs1",
+    "GET /svc1/replicaSets",
+    "GET /svc1/replicaSets",
+  ]);
+});
+
+test("deleteReplicaSets refuses a service whose name does not start with docs-ci-", async () => {
+  const { calls, fetchImpl } = stubFetch({
+    "GET /svc1": { status: 200, body: service({ name: "team-db" }) },
+  });
+  await expect(
+    cloudClient(credentials, fetchImpl).deleteReplicaSets("svc1"),
+  ).rejects.toThrow("refused to delete service svc1");
+  expect(calls).toEqual(["GET /svc1"]);
 });
