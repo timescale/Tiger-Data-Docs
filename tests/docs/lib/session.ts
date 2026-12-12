@@ -49,8 +49,11 @@ const PSQL_ERROR =
 
 // The line that sets up the shell. `stty -echo` keeps the typed lines out of the output. The shell
 // prints its process ID once, for the check of the terminal.
+// `set +H` stops history expansion. With it, an interactive bash does not run a line that has
+// "!" in double quotes, prints "event not found", and leaves the status at 0.
 const SETUP = [
   "stty -echo",
+  "set +H",
   "unset HISTFILE",
   "PS1=''",
   `PS2='${MORE}'`,
@@ -145,10 +148,9 @@ export class Session {
     argv: string[],
     options: SessionOptions & { cwd?: string; env?: NodeJS.ProcessEnv },
   ): Promise<Session> {
-    const session = new Session(
-      new Terminal(argv, { cwd: options.cwd, env: options.env }),
-      options,
-    );
+    // A shell on this computer must not load the command history of the developer.
+    const env = options.env && { ...options.env, HISTFILE: "/dev/null" };
+    const session = new Session(new Terminal(argv, { cwd: options.cwd, env }), options);
     // Wait for the shell to read input, then set it up. The first status line comes from the
     // new PROMPT_COMMAND.
     session.terminal.write(`${SETUP}\r`);
@@ -224,9 +226,13 @@ export class Session {
     const lines = text.replace(/\s+$/, "").split("\n");
     if (this.mode === "psql" && !lines[0].trimStart().startsWith("\\"))
       await this.quitPsql();
+    // True when a line of the fence went to psql. A fence that ends with \q is back in the shell
+    // at its end, and \q exits with status 0 also after an error.
+    let usedPsql = false;
     let more = false;
     for (const [i, line] of lines.entries()) {
       if (this.mode === "psql") {
+        usedPsql = true;
         await this.psqlLine(line, answers);
         continue;
       }
@@ -267,7 +273,7 @@ export class Session {
       throw new TerminalError(
         `the fence succeeded, but a failure with "${error}" was expected\n${tail(this.terminal.text().slice(start))}`,
       );
-    if (this.mode === "psql") this.checkPsql(start);
+    if (usedPsql || this.mode === "psql") this.checkPsql(start);
   }
 
   // A status line in the output after the cursor, or undefined. It does not wait.

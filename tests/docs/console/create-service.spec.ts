@@ -117,8 +117,11 @@ test("create a service in the wizard, then connect to it", async ({
   }).toPass({ timeout: 300_000, intervals: [10_000] });
 
   // psql with the service URL of the config file, then the test query. The URL goes to the shell
-  // in a variable, so no command line holds the password.
-  const terminal = await ConsoleTerminal.open({ DOCS_TEST_SERVICE_URL: url! });
+  // in a variable, so no command line holds the password. An error of psql names the host alone,
+  // so the terminal hides the host too.
+  const terminal = await ConsoleTerminal.open({ DOCS_TEST_SERVICE_URL: url! }, [
+    new URL(url!).hostname,
+  ]);
   try {
     await terminal.step((session) =>
       session.shell(
