@@ -7,11 +7,11 @@ name: Doc tests (nightly)
 # pages with shell fences on the slow machines: the install guides on Ubuntu,
 # Debian, Red Hat, Rocky Linux, Fedora and Arch Linux containers, the source
 # build in a Debian container, the macOS install guides on GitHub-hosted macOS
-# runners, the Docker pages on the Docker of the runner, and the Kubernetes
-# pages on a kind cluster. A scheduled run that fails opens a tracking issue,
-# or updates the open one in place. A scheduled run that passes closes the
-# open issue. A manual run does not change issues. This workflow is not part
-# of the required gate in ci.yml.
+# runners, the Windows install guide on a Windows runner, the Docker pages on
+# the Docker of the runner, and the Kubernetes pages on a kind cluster. A
+# scheduled run that fails opens a tracking issue, or updates the open one in
+# place. A scheduled run that passes closes the open issue. A manual run does
+# not change issues. This workflow is not part of the required gate in ci.yml.
 
 on:
   schedule:
@@ -76,12 +76,18 @@ jobs:
   # packages of PostgreSQL and the image of Arch Linux exist for x86_64 only, so
   # those machines run on an x64 runner. The macOS machines are the runner
   # itself, so they run on a GitHub-hosted macOS runner, which GitHub throws
-  # away after the job. The others run on an arm64 runner.
+  # away after the job. The windows machine is the runner itself too, a RunsOn
+  # Windows runner, which RunsOn throws away after the job. The others run on
+  # an arm64 runner.
   machines:
     name: Doc tests (${{ matrix.machine }} machine)
     if: ${{ inputs.target != 'cloud' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
+    # The steps are bash, also on Windows, where the runner has Git Bash.
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
@@ -97,6 +103,7 @@ jobs:
           - { machine: kind, runner: runs-on/fleet=linux-2cpu/env=ue1 }
           - { machine: macos-homebrew, runner: macos-15 }
           - { machine: macos-macports, runner: macos-15 }
+          - { machine: windows, runner: runs-on/fleet=windows-2cpu/env=ue1 }
     steps:
       # The macOS runners are GitHub-hosted, not RunsOn runners.
       - uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2.7.1
@@ -108,7 +115,8 @@ jobs:
           persist-credentials: false
 
       # kind and kubectl are for the kind machine only. The terminal of the
-      # tests needs python3, which the runner has.
+      # tests needs python3, which the runner has. The windows machine needs
+      # no terminal.
       - uses: ./.github/actions/setup-toolchain
         with:
           tools: ${{ matrix.machine == 'kind' && 'node,pnpm,kind,kubectl' || 'node,pnpm' }}
@@ -135,6 +143,28 @@ jobs:
           sudo installer -pkg "$pkg" -target /
           echo /opt/local/sbin >> "$GITHUB_PATH"
           echo /opt/local/bin >> "$GITHUB_PATH"
+
+      # The Windows runner has PostgreSQL 17, stopped. The guide tells the
+      # reader to install the latest PostgreSQL with its installer, so this
+      # step does that for the windows machine only, with Chocolatey, which the
+      # runner has: a pinned package that runs the PostgreSQL 18 installer,
+      # checked against its SHA-256 before it runs. The options select the
+      # components that the guide names (the server and Command Line Tools),
+      # set the password of test.vars on the page, and leave the Path as the
+      # installer of a reader leaves it. The test adds the bin folder to the
+      # Path, as the guide says.
+      - name: Install PostgreSQL 18 (windows machine only)
+        if: ${{ matrix.machine == 'windows' }}
+        shell: pwsh
+        env:
+          PACKAGE_VERSION: 18.7.4
+          INSTALLER_SHA256: 876970dc052a2d519510d746ad71f48950257f9311ee7884b85b5002e890b714
+        run: |
+          choco install postgresql18 --version $env:PACKAGE_VERSION --yes --no-progress `
+            --download-checksum-x64 $env:INSTALLER_SHA256 --download-checksum-type-x64 sha256 `
+            --params '/Password:password /Port:5432 /NoPath' `
+            --install-arguments '--enable-components server,commandlinetools --disable-components pgAdmin,stackbuilder'
+          Get-Service postgresql-x64-18
 
       # The Docker pages run psql on the runner, as the install guide says.
       - name: Show the tools of the runner
