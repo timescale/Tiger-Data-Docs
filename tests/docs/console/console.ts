@@ -41,6 +41,7 @@ import {
   readService,
   type ServiceKey,
   type TestService,
+  waitForService,
 } from "./service.ts";
 import { ConsoleTerminal } from "./terminal.ts";
 
@@ -128,7 +129,12 @@ export const test = base.extend<{
   serviceKey: ["main", { option: true }],
 
   // The service of the run. readService() refuses a name that does not start with docs-ci-.
-  service: async ({ serviceKey }, use) => use(readService(serviceKey)),
+  // Each test that uses the service waits until the API says that it is ready (waitForService).
+  service: async ({ serviceKey }, use) => {
+    const service = readService(serviceKey);
+    await waitForService(service);
+    await use(service);
+  },
 
   // The Console mutations that a spec may send, and only for the run's own service (guard.ts). A
   // spec sets them with test.use({ allowedMutations: [...] }). The default is none.

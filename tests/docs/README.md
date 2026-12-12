@@ -479,7 +479,10 @@ pnpm test:console --list                # load the specs and check their labels,
   use.
 - Playwright runs the projects in phases, and a project starts when the whole phase before it
   ends. So both services come first, and then the two projects run at the same time. The specs of
-  one project run one at a time.
+  one project run one at a time. Before each test that uses the service of the run, the fixture
+  waits up to 5 minutes until the API says that the service is `READY` and each of its read
+  replica sets is active (`waitForService` in `console/service.ts`): an earlier test can leave
+  the service changing. The log says when a test had to wait, how long, and the status that it saw.
 - In `console replicas`, the wizard spec and the fork spec each make a service with a name of the
   run that the test types, and the read scaling spec makes a read replica set. Each deletes what
   it made after the test, also after a failure. One spec runs at a time in the project, so no more
