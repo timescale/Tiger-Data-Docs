@@ -466,10 +466,16 @@ test("the project settings have the control that creates client credentials", as
   text: these print the locator, not the page. Do not use `toHaveText` or `toContainText` on text
   that Console shows. Check a query by its row count, with a query that returns a row only when the
   check passes.
-- The specs change no state of the project. The page fixture refuses each Console API call that
-  writes, before it leaves the browser, and fails the test with the name of the call. Two kinds of
-  call are allowed for every spec (`guard.ts`): the layout preference of the user, and the
-  statements of the SQL editor.
+- The page fixture refuses each Console API call that writes, before it leaves the browser, and
+  fails the test with the name of the call. Two kinds of call are allowed for every spec
+  (`guard.ts`): the layout preference of the user, and the statements of the SQL editor.
+- A mutation that acts on the project, such as `CreatePATRecord` or `ConfigureIPAllowList`, has its
+  own rule in `PROJECT_RULES` of `guard.ts`. A change or a delete passes only for an object that
+  the same test made: the fixture `made` learns its ID from the answer of Console to the create.
+- Some values must not show in a log: an address, a key, or a name that can look like a key.
+  Playwright prints a locator and the value of a failed `fill` in its errors. So find the row of
+  such a value with `markRows`, which marks it in the page, and type such a value with
+  `typeSecret`.
 - A spec that changes its own service names the Console mutations that it sends, with
   `test.use({ allowedMutations: ["ToggleService"] })`. The guard lets such a mutation through only
   when its variables name the run's service or one of its read replica sets, when each value of a
