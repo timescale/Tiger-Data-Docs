@@ -17,6 +17,7 @@ import {
 } from "@playwright/test";
 import { cloudClient, readCredentials } from "../lib/cloud.ts";
 import { CONSOLE_URL, projectId } from "./auth.ts";
+import { callBody, type CallName } from "./calls.ts";
 import { type Allowance, type Made, refusal } from "./guard.ts";
 import {
   connection,
@@ -96,6 +97,7 @@ const LEARNED = new Set([
   "DeletePATRecord",
   "ConfigureIPAllowList",
   "CreateServiceFork",
+  "InviteProjectMember",
   "GetProjectInvites",
   "GetProjectMembers",
 ]);
@@ -160,6 +162,17 @@ async function learn(
       case "CreateServiceFork": {
         const id = ((data.createService as Answer)?.service as Answer)?.id;
         if (typeof id === "string") made.forkIds.push(id);
+        break;
+      }
+      // Console reads this answer as a flag. When it is the ID of the invitation, keep it.
+      case "InviteProjectMember": {
+        const id = data.inviteProjectMember as unknown;
+        if (
+          made.invited &&
+          (typeof id === "string" || typeof id === "number") &&
+          !made.inviteIds.includes(String(id))
+        )
+          made.inviteIds.push(String(id));
         break;
       }
       case "GetProjectInvites": {
@@ -552,6 +565,43 @@ export function captioned(
     .filter({ has: page.getByText(caption, { exact: true }) })
     .filter({ has: page.getByRole(role) })
     .last();
+}
+
+// Send one call of calls.ts to the Console API from the page, with the session of the run, and
+// return its data. The page must show Console. The call goes through the guard as each call of the
+// page does, and the fixture learns from its answer. A teardown uses it so that it does not depend
+// on the controls that its test checks. An error gives the call and counts only.
+export async function callConsole(
+  page: Page,
+  name: CallName,
+  variables: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const answer = await page.evaluate(
+    async (body) => {
+      try {
+        const response = await fetch("/api/query", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body,
+        });
+        const json = await response.json().catch(() => undefined);
+        return {
+          status: response.status,
+          data: json?.data ?? null,
+          errors: json?.errors?.length ?? 0,
+        };
+      } catch {
+        // The guard aborted the call, and printed why.
+        return { status: 0, data: null, errors: 0 };
+      }
+    },
+    callBody(name, variables),
+  );
+  if (answer.status !== 200 || answer.errors || !answer.data)
+    throw new Error(
+      `${name} failed: HTTP ${answer.status}, ${answer.errors} errors`,
+    );
+  return answer.data as Record<string, unknown>;
 }
 
 // Mark each row of the tables on the page that holds `value`, with data-docs-test="<mark>", and

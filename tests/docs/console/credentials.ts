@@ -7,9 +7,9 @@
 // - The steps of the page find the row of the credential by its public key (credential-row.ts):
 //   a default name can be in several rows, and an empty name is in every row.
 // - The teardown does not use the table. It deletes the credential by its public key with the
-//   call of Console that the delete button sends, from the page, so the guard checks it too. Then
-//   it confirms with a new answer of Console that the key is gone, or fails and says what to
-//   delete by hand.
+//   call of Console that the delete button sends (callConsole and calls.ts), so the guard checks
+//   it too. Then it confirms with a new answer of Console that the key is gone, or fails and says
+//   what to delete by hand.
 // - When a test loses track of a credential, no later test of the run creates one (stopOnDoubt).
 // - No message holds a key: at most the last four characters of the public key. No message and no
 //   locator holds the default name of a credential.
@@ -21,6 +21,7 @@ import { PREFIX } from "../lib/cloud.ts";
 import { type BoundPage, bindPage } from "../lib/labels.ts";
 import { projectId } from "./auth.ts";
 import {
+  callConsole,
   clickAndWaitFor,
   expect,
   type MadeByTest,
@@ -44,13 +45,6 @@ const ACCEPT = doc.label("Accept");
 const DELETE = doc.label("Delete");
 const ARE_YOU_SURE = doc.label("Are you sure");
 const PUBLIC_KEY = doc.label("Public key");
-
-// The calls that the teardown sends itself: the documents of Console, from its bundle. The read
-// asks for the public keys only.
-const KEYS_QUERY =
-  "query GetPATRecords($projectId: ID!) { getPATRecords(projectID: $projectId) { clientCredentials { accessKey } } }";
-const DELETE_MUTATION =
-  "mutation DeletePATRecord($accessKey: String!, $projectId: ID!) { deletePATRecord(deletePATRecordInput: { accessKey: $accessKey, projectId: $projectId }) }";
 
 // The controls that create a credential, as the page of the spec names them. Call it at the top of
 // the spec, outside a test (see bindPage).
@@ -225,73 +219,22 @@ export async function deleteCredential(
     .toBe(true);
 }
 
-// Is a credential with this public key in the project? A call from the page to Console, with the
-// session of the run. The key is compared in the page, and only the answer comes back.
+// Is a credential with this public key in the project? A read of Console with the session of the
+// run (callConsole), so it does not use the table of the page.
 export async function credentialInProject(
   page: Page,
   accessKey: string,
 ): Promise<boolean> {
-  const answer = await page.evaluate(
-    async ([query, project, key]) => {
-      const response = await fetch("/api/query", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          operationName: "GetPATRecords",
-          query,
-          variables: { projectId: project },
-        }),
-      });
-      const json = await response.json().catch(() => undefined);
-      const records = json?.data?.getPATRecords;
-      return {
-        status: response.status,
-        read: Array.isArray(records),
-        present: Array.isArray(records)
-          ? records.some(
-              (r: { clientCredentials?: { accessKey?: string } }) =>
-                r.clientCredentials?.accessKey === key,
-            )
-          : false,
-      };
-    },
-    [KEYS_QUERY, projectId(), accessKey],
+  const data = await callConsole(page, "GetPATRecords", {
+    projectId: projectId(),
+  });
+  const records = data.getPATRecords;
+  if (!Array.isArray(records))
+    throw new Error("GetPATRecords gave no list of credentials");
+  return records.some(
+    (r: { clientCredentials?: { accessKey?: string } }) =>
+      r.clientCredentials?.accessKey === accessKey,
   );
-  if (answer.status !== 200 || !answer.read)
-    throw new Error(
-      `Console did not list the client credentials (HTTP ${answer.status})`,
-    );
-  return answer.present;
-}
-
-// Delete the credential with this public key with the call that the delete button sends. The call
-// goes from the page, so the guard lets it through only for a key that this test made.
-async function deleteByKey(page: Page, accessKey: string): Promise<void> {
-  const answer = await page.evaluate(
-    async ([mutation, project, key]) => {
-      try {
-        const response = await fetch("/api/query", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            operationName: "DeletePATRecord",
-            query: mutation,
-            variables: { accessKey: key, projectId: project },
-          }),
-        });
-        const json = await response.json().catch(() => undefined);
-        return { status: response.status, errors: json?.errors?.length ?? 0 };
-      } catch {
-        // The guard aborted the call. It prints the reason.
-        return { status: 0, errors: 0 };
-      }
-    },
-    [DELETE_MUTATION, projectId(), accessKey],
-  );
-  if (answer.status !== 200 || answer.errors)
-    throw new Error(
-      `DeletePATRecord failed: HTTP ${answer.status}, ${answer.errors} errors`,
-    );
 }
 
 // The teardown: for each credential that the test made, delete it by its public key if it is still
@@ -307,7 +250,13 @@ export async function removeCredentials(
       // A Console page gives the call the session and the origin of the run.
       await page.goto(settingsPath());
       const present = await credentialInProject(page, accessKey);
-      if (present) await deleteByKey(page, accessKey);
+      // The call of the delete button, by the key. The guard lets it through only for a key that
+      // this test made.
+      if (present)
+        await callConsole(page, "DeletePATRecord", {
+          accessKey,
+          projectId: projectId(),
+        });
       await expect
         .poll(() => credentialInProject(page, accessKey), {
           message: "the credential is gone from the project",

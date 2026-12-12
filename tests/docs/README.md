@@ -495,7 +495,9 @@ pnpm test:console --list                # load the specs and check their labels,
 Some steps act outside the services of the run, on objects of the project that other people use.
 They run only when `DOCS_TEST_PROJECT_ACTIONS` is `true`, and they skip with a reason when it is not.
 Each one undoes its work in a teardown that also runs after a failure, confirms in a new answer of
-Console that the work is undone, and prints what it removed. When it cannot confirm, the test fails
+Console that the work is undone, and prints what it removed. A teardown does not use the controls
+that its test checks: it sends the calls of those controls itself (`callConsole`, `calls.ts`), from
+the page, so that the guard checks them too. When it cannot confirm, the test fails
 and says what to remove by hand. The guard (`guard.ts`) lets each mutation through only for the
 object that the same test made, which the fixture learns from the answer of Console to the create.
 
@@ -503,8 +505,8 @@ object that the same test made, which the fixture learns from the answer of Cons
 | --- | --- | --- |
 | Client credentials page: create a credential, rename it, delete it | A new key pair of the project. The test prints at most the last four characters of its public key. | The test deletes it with the controls of the page. The teardown does not use the page: it deletes the credential by its public key with the call that the delete button sends, and confirms that the key is gone. When a test loses track of a credential, no later test of the run creates one. |
 | Fork page, CI/CD section: create a credential | The same | The same |
-| Members page: invite, resend, remove the invitation | An invitation to `DOCTEST_INPUT_INVITE_EMAIL`, with the role Viewer. Console sends an email to that address. | The test removes the invitation. The teardown removes it if it is still there. |
-| Members page: change the role of a member | The role of the member `DOCTEST_INPUT_ROLE_EMAIL` | The test sets the role back to the role of before. The teardown does it if the role is still other. |
+| Members page: invite, resend, remove the invitation | An invitation to `DOCTEST_INPUT_INVITE_EMAIL`, with the role Viewer. Console sends an email to that address. | The test removes the invitation with the controls of the page. The teardown does not use the page: it reads the invitations with a call of its own, cancels the invitation of the test by its ID with the call of the remove control, and confirms that it is gone. |
+| Members page: change the role of a member | The role of the member `DOCTEST_INPUT_ROLE_EMAIL` | The test sets the role back with the drop-down of the page. The teardown does not use the page: it reads the role with a call of its own, sets the role of before by the user ID with the call of the role control when it differs, and confirms it. |
 
 The members specs read the addresses from the environment. Each is a secret: no locator, field fill
 or message of the tests holds one.

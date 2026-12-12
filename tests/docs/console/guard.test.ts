@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { callBody } from "./calls.ts";
 import { type Allowance, DOC_RANGE, refusal } from "./guard.ts";
 
 const API = "https://console.cloud.tigerdata.com/api";
@@ -326,6 +327,88 @@ test("lets through a role change for the configured member only, never to Owner"
   );
   expect(project("UpdateUserRole", change, { roleUserId: "" })).toBe(
     "mutation UpdateUserRole for a member who is not the configured member",
+  );
+});
+
+test("checks the calls that the teardowns send themselves as any other call", () => {
+  // The bodies of callConsole, with the documents of calls.ts.
+  const send = (
+    name: Parameters<typeof callBody>[0],
+    variables: Record<string, unknown>,
+    more: Partial<Allowance> = {},
+  ) =>
+    refusal(
+      "POST",
+      `${API}/query`,
+      callBody(name, variables),
+      allow(["DeletePATRecord", "CancelProjectInvite", "UpdateUserRole"], more),
+    );
+  // The reads change nothing, and pass with no allowance.
+  for (const name of [
+    "GetPATRecords",
+    "GetProjectInvites",
+    "GetProjectMembers",
+  ] as const)
+    expect(
+      refusal("POST", `${API}/query`, callBody(name, { projectId: P })),
+    ).toBeUndefined();
+  // The credential, the invitation and the member of the test pass.
+  expect(
+    send("DeletePATRecord", { accessKey: "KEYOURS", projectId: P }),
+  ).toBeUndefined();
+  expect(
+    send("CancelProjectInvite", { inviteId: "inv-ours", projectId: P }),
+  ).toBeUndefined();
+  expect(
+    send("UpdateUserRole", {
+      role: "DEVELOPER",
+      projectId: P,
+      userId: "user-member",
+    }),
+  ).toBeUndefined();
+  // Anything else does not.
+  expect(send("DeletePATRecord", { accessKey: "KEYOTHER", projectId: P })).toBe(
+    "mutation DeletePATRecord for a client credential that this test did not create",
+  );
+  expect(
+    send("CancelProjectInvite", { inviteId: "inv-other", projectId: P }),
+  ).toBe(
+    "mutation CancelProjectInvite for an invitation that this test did not send",
+  );
+  expect(
+    send("UpdateUserRole", {
+      role: "DEVELOPER",
+      projectId: P,
+      userId: "user-owner",
+    }),
+  ).toBe(
+    "mutation UpdateUserRole for a member who is not the configured member",
+  );
+  expect(
+    send("UpdateUserRole", {
+      role: "OWNER",
+      projectId: P,
+      userId: "user-member",
+    }),
+  ).toBe("mutation UpdateUserRole that makes a member the owner");
+  // Before the fixture knows the member, no role changes.
+  expect(
+    send(
+      "UpdateUserRole",
+      { role: "DEVELOPER", projectId: P, userId: "user-member" },
+      { roleUserId: "" },
+    ),
+  ).toBe(
+    "mutation UpdateUserRole for a member who is not the configured member",
+  );
+  // A call of another project does not pass.
+  expect(
+    send("CancelProjectInvite", {
+      inviteId: "inv-ours",
+      projectId: "proj000002",
+    }),
+  ).toBe(
+    "mutation CancelProjectInvite for a project that is not the test project",
   );
 });
 

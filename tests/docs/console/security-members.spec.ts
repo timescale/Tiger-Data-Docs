@@ -16,19 +16,20 @@
 // The first two tests read the page and change nothing. The invitation and the role change run
 // only when DOCS_TEST_PROJECT_ACTIONS is "true". The guard lets them act on the configured
 // address, on the invitation that the test sent, and on the configured member only (guard.ts).
-// Each teardown runs also after a failure and confirms its work in a new answer of Console.
+// Each teardown runs also after a failure. It does not use the page: it reads with calls of its
+// own, undoes the work by ID with the call of the control (callConsole, calls.ts), and confirms
+// with a new read. The first test checks both reads.
 
 import type { Page } from "@playwright/test";
 import { bindPage } from "../lib/labels.ts";
 import { projectId } from "./auth.ts";
 import {
+  callConsole,
   captioned,
   chooseOption,
   clickAndWaitFor,
   expect,
   expectPath,
-  loadAndRead,
-  type MadeByTest,
   markRows,
   marked,
   memberAddresses,
@@ -62,7 +63,39 @@ const ROLE_NAMES: Record<string, string> = {
 };
 
 const addresses = memberAddresses();
-const membersPath = () => `/projects/${projectId()}/members`;
+
+// The invitations to the configured address, by a read of Console with the session of the run
+// (callConsole), not by the page. The test invites only when none exists, so each one is the
+// test's. Returns their IDs; the fixture learns the same IDs from the answer, for the guard.
+async function invitationsToAddress(page: Page): Promise<string[]> {
+  const data = await callConsole(page, "GetProjectInvites", {
+    projectId: projectId(),
+  });
+  if (!Array.isArray(data.getProjectInvites))
+    throw new Error("GetProjectInvites gave no list of invitations");
+  return (data.getProjectInvites as { id?: unknown; email?: unknown }[])
+    .filter(
+      (invite) =>
+        String(invite.email ?? "")
+          .trim()
+          .toLowerCase() === addresses.invite,
+    )
+    .map((invite) => String(invite.id));
+}
+
+// The role of a member by user ID, by a read of Console with the session of the run. Empty when
+// the project has no such member.
+async function roleOf(page: Page, userId: string): Promise<string> {
+  const data = await callConsole(page, "GetProjectMembers", {
+    projectId: projectId(),
+  });
+  if (!Array.isArray(data.getProjectMembers))
+    throw new Error("GetProjectMembers gave no list of members");
+  const member = (
+    data.getProjectMembers as { userId?: unknown; rbacRole?: unknown }[]
+  ).find((m) => m.userId === userId);
+  return String(member?.rbacRole ?? "");
+}
 
 async function openMembers(page: Page): Promise<void> {
   await openProject(page);
@@ -111,6 +144,30 @@ test("Members invites with an address and a role, and Security shows Enhanced au
   await expect(
     captioned(page, ENHANCED_AUTHENTICATION, "checkbox").getByRole("checkbox"),
   ).toBeEnabled();
+
+  // The teardowns of the gated tests read the invitations and the members with calls of their
+  // own. Check both reads here, so that their answers are known to work. They change nothing.
+  const invites = (
+    await callConsole(page, "GetProjectInvites", {
+      projectId: projectId(),
+    })
+  ).getProjectInvites as { id?: unknown }[];
+  expect(
+    Array.isArray(invites) &&
+      invites.every((i) => ["string", "number"].includes(typeof i.id)),
+    "the read of the invitations gives a list with IDs",
+  ).toBe(true);
+  const members = (
+    await callConsole(page, "GetProjectMembers", {
+      projectId: projectId(),
+    })
+  ).getProjectMembers as { userId?: unknown; rbacRole?: unknown }[];
+  const owner = members.find((m) => m.rbacRole === "OWNER");
+  expect(
+    typeof owner?.userId === "string" &&
+      (await roleOf(page, owner.userId)) === "OWNER",
+    "the read of the members gives user IDs and roles",
+  ).toBe(true);
 });
 
 test("the ⋮ menu of a member offers Transfer project ownership", async ({
@@ -157,24 +214,33 @@ test.describe("an invitation of the test", () => {
     );
   }
 
-  // The invitations to the configured address that Console lists, from a new load of the page.
-  // The test checked that none existed before it invited, so each one is the test's.
-  async function invitesLeft(page: Page): Promise<number> {
-    const data = await loadAndRead(page, membersPath(), "GetProjectInvites");
-    return ((data.getProjectInvites ?? []) as { email?: string }[]).filter(
-      (invite) => invite.email?.trim().toLowerCase() === addresses.invite,
-    ).length;
-  }
-
+  // The teardown does not use the page: it reads the invitations with a call of its own, cancels
+  // each invitation of the test by its ID with the call of the remove control, and confirms with
+  // a new read.
   test.afterEach(async ({ page, made }) => {
     if (!made.invited) return;
     try {
-      if (await invitesLeft(page)) {
-        await openMembers(page);
-        await removeInvitation(page);
-      }
-      expect(await invitesLeft(page), "invitations of this test").toBe(0);
-      console.log("Removed the invitation of this test");
+      // A Console page gives the calls the session and the origin of the run.
+      await openProject(page);
+      const present = await invitationsToAddress(page);
+      // The guard lets the cancel through only for an invitation of this test.
+      for (const inviteId of present)
+        await callConsole(page, "CancelProjectInvite", {
+          inviteId,
+          projectId: projectId(),
+        });
+      await expect
+        .poll(async () => (await invitationsToAddress(page)).length, {
+          message: "no invitation of this test is in the project",
+          timeout: 30_000,
+          intervals: [2_000],
+        })
+        .toBe(0);
+      console.log(
+        present.length
+          ? "Removed the invitation of this test"
+          : "The invitation of this test is gone",
+      );
     } catch (error) {
       throw new Error(
         `The invitation of this test may still be in the project. Remove it in Console > Members. ${(error as Error).message}`,
@@ -258,26 +324,34 @@ test.describe("the role of the configured member", () => {
     expect((await saved).ok(), "the answer to UpdateUserRole").toBe(true);
   }
 
-  // The role of the member, from a new load of the page.
-  async function roleNow(page: Page, made: MadeByTest): Promise<string> {
-    const data = await loadAndRead(page, membersPath(), "GetProjectMembers");
-    const member = (
-      (data.getProjectMembers ?? []) as { userId?: string; rbacRole?: string }[]
-    ).find((m) => m.userId === made.member.userId);
-    return member?.rbacRole ?? "";
-  }
-
+  // The teardown does not use the page: it reads the role with a call of its own, sets the role of
+  // before by the user ID with the call of the role control when it differs, and confirms with a
+  // new read. The guard lets the call through only for the configured member, never for the
+  // owner, and never with the role Owner.
   test.afterEach(async ({ page, made }) => {
-    const before = made.member.roleBefore;
-    if (!before) return;
+    const { userId, roleBefore: before } = made.member;
+    if (!userId || !before) return;
     try {
-      if ((await roleNow(page, made)) !== before) {
-        await openMembers(page);
-        await chooseRole(page, before);
-      }
-      expect(await roleNow(page, made), "the role of the member").toBe(before);
+      // A Console page gives the calls the session and the origin of the run.
+      await openProject(page);
+      const now = await roleOf(page, userId);
+      if (now !== before)
+        await callConsole(page, "UpdateUserRole", {
+          role: before,
+          projectId: projectId(),
+          userId,
+        });
+      await expect
+        .poll(() => roleOf(page, userId), {
+          message: "the configured member has the role of before",
+          timeout: 30_000,
+          intervals: [2_000],
+        })
+        .toBe(before);
       console.log(
-        `Role restored: the configured member is ${ROLE_NAMES[before]} again`,
+        now !== before
+          ? `Role restored: the configured member is ${ROLE_NAMES[before]} again`
+          : `Role restored already: the configured member is ${ROLE_NAMES[before]}`,
       );
     } catch (error) {
       throw new Error(
@@ -292,26 +366,30 @@ test.describe("the role of the configured member", () => {
   }) => {
     needProjectActions();
     test.skip(!addresses.role, "DOCTEST_INPUT_ROLE_EMAIL is not set");
-    await openMembers(page);
+    // The role of before, from a read of Console before the page shows the members. The fixture
+    // learns the user ID and the role from the answer.
+    await openProject(page);
+    await callConsole(page, "GetProjectMembers", { projectId: projectId() });
     await expect
       .poll(() => made.member.userId, {
         message:
           "DOCTEST_INPUT_ROLE_EMAIL is a member of the project, and not the owner",
       })
       .not.toBe("");
-    const before = made.member.roleBefore;
+    const { userId, roleBefore: before } = made.member;
     expect(
       Object.keys(ROLE_NAMES),
       "a role that the drop-down offers",
     ).toContain(before);
     // Select another role in the drop-down. The change takes effect at once.
+    await openMembers(page);
     const other = before === "VIEWER" ? "DEVELOPER" : "VIEWER";
     await chooseRole(page, other);
-    expect(await roleNow(page, made), "the new role").toBe(other);
+    expect(await roleOf(page, userId), "the new role").toBe(other);
     // Put the role back.
     await openMembers(page);
     await chooseRole(page, before);
-    expect(await roleNow(page, made), "the role of before").toBe(before);
+    expect(await roleOf(page, userId), "the role of before").toBe(before);
   });
 });
 
