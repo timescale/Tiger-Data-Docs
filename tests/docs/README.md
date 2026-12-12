@@ -161,7 +161,7 @@ SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_name = 'readi
 | none                        | psql runs the fence without an error                   |
 | `expect=rows`               | the last statement returns one row or more             |
 | `expect=no-rows`            | the last statement returns no rows                     |
-| `expect=error error="text"` | the fence fails, and the error message contains `text` |
+| `expect=error error="text"` | the fence fails, and its first error message contains `text` |
 
 The error message is the text after `ERROR:` in the output of psql. The `DETAIL`, `HINT` and
 `CONTEXT` lines, the notices, and the `LINE` echo of the statement are not part of it.
@@ -177,8 +177,18 @@ The site build removes each `<TestOnly>` with the remark plugin
 ## How a fence runs
 
 - Every page gets a new, empty database. On Tiger Cloud, it gets `tsdb` after a reset.
-- Each fence runs in its own `psql -v ON_ERROR_STOP=1` session, so `SET` and transactions do not
-  carry over from one fence to the next.
+- The fences of a page run in one psql, in page order, as a reader pastes them into one psql. A
+  `SET`, a temporary table, a prepared statement, a psql variable and an open transaction carry over
+  to the next fence, also between a visible fence and a fence in `<TestOnly>`. So a page needs no
+  fixture that repeats a `SET` of the page.
+- psql reads each fence from a file of its own (`lib/psql-session.ts`). A fence that ends without a
+  semicolon runs its last statement at its end, and a fence that ends in a string fails alone: it
+  cannot take the next fence with it.
+- An error stops the fence and the test (`ON_ERROR_STOP=1`). The message names the line of the page,
+  for example `psql:src/content/docs/build/page.mdx:42: ERROR:  ...`. A fence with `expect=error`
+  runs with `ON_ERROR_STOP=0`: psql reports the error and runs the rest of the fence, as the psql of
+  a reader does, and the next fence runs in the same session. A transaction that the error aborts
+  stays aborted for the next fence, as it does for a reader.
 - Each psql of the test runs with the time zone UTC, as on a new Tiger Cloud service, also on a
   server of your own with another time zone. The test sets `PGTZ` (`PSQL_ENV` in `lib/db.ts`), so
   a page needs no fixture for it. A `SET timezone` on the page changes it, as for a reader.
@@ -384,7 +394,7 @@ test:
 ```
 
 On the cloud target there is no machine. A page with a machine and `cloud` in its products runs its
-`sql` fences on the Tiger Cloud service, each in a psql of its own, and skips its shell fences,
+`sql` fences on the Tiger Cloud service, in one psql, and skips its shell fences,
 with the reason. A page with variants runs on its machines only.
 
 ## Console tests

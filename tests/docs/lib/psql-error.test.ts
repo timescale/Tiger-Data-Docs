@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { errorMessage } from "./psql-error.ts";
+import { errorMessage, errorMessages } from "./psql-error.ts";
 
 // Each stderr below is the output of psql 17 with `-f -` and ON_ERROR_STOP=1.
 
@@ -41,4 +41,17 @@ test("an error of psql itself is not a server error", () => {
   const stderr =
     "psql:<stdin>:1: error: /nonexistent: No such file or directory\n";
   expect(errorMessage(stderr)).toBeUndefined();
+});
+
+test("errorMessages lists each error in order, for a psql that goes on after an error", () => {
+  // psql with ON_ERROR_STOP=0, as the session runs a fence that expects an error.
+  const stderr = `psql:src/content/docs/page.mdx:12: ERROR:  duplicate key value violates unique constraint "t_pkey"
+DETAIL:  Key (id)=(1) already exists.
+psql:src/content/docs/page.mdx:13: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+`;
+  expect(errorMessages(stderr)).toEqual([
+    'duplicate key value violates unique constraint "t_pkey"',
+    "current transaction is aborted, commands ignored until end of transaction block",
+  ]);
+  expect(errorMessages("psql:<stdin>:1: NOTICE:  a notice\n")).toEqual([]);
 });
