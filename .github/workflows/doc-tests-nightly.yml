@@ -28,6 +28,15 @@ on:
         type: choice
         options: [all, local, machines, cloud, console]
         default: all
+      project_actions:
+        description: >-
+          Also run the Console tests that act on the project: create a
+          client credential, send an invitation and change the role of a
+          member, each undone at the end (tests/docs/README.md). For this
+          run only. A scheduled run follows the variable
+          DOCS_TEST_PROJECT_ACTIONS of the environment doc-tests-cloud.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -74,7 +83,10 @@ jobs:
   # The Console tests (tests/docs/console/): a browser logs in to Tiger Cloud
   # Console with a password and walks the procedures of the pages, on two new
   # docs-ci- services that the run creates and deletes, with their replicas.
-  # A run takes about seven minutes. The logs are public, so the job uploads
+  # The tests take about 7 minutes on a laptop, and the runner was about 1.4
+  # times slower in the last measured runs. So the 25 minutes of globalTimeout
+  # in tests/docs/console/playwright.config.ts and the 30 minutes of the job
+  # leave more than twice the time. The logs are public, so the job uploads
   # no trace, screenshot or video, and the tests print no text of the page.
   console:
     name: Console tests (Tiger Cloud)
@@ -124,6 +136,14 @@ jobs:
           TIGER_PUBLIC_KEY: ${{ secrets.TIGER_PUBLIC_KEY }}
           TIGER_SECRET_KEY: ${{ secrets.TIGER_SECRET_KEY }}
           DOCTEST_PROJECT_ID: ${{ vars.DOCTEST_PROJECT_ID }}
+          # The addresses of the members tests (security-members.spec.ts).
+          # GitHub masks secrets in the logs, and the tests print none.
+          DOCTEST_INPUT_INVITE_EMAIL: ${{ secrets.DOCTEST_INPUT_INVITE_EMAIL }}
+          DOCTEST_INPUT_ROLE_EMAIL: ${{ secrets.DOCTEST_INPUT_ROLE_EMAIL }}
+          DOCTEST_INPUT_OWNER_EMAIL: ${{ secrets.DOCTEST_INPUT_OWNER_EMAIL }}
+          # The switch of the tests that act on the project: the input of a
+          # manual run, else the variable of the environment. Off when unset.
+          DOCS_TEST_PROJECT_ACTIONS: ${{ github.event_name == 'workflow_dispatch' && (inputs.project_actions && 'true' || 'false') || vars.DOCS_TEST_PROJECT_ACTIONS }}
         # The URLs of Console hold the ID of the project. The secrets are
         # masked already. The setup sets this password on the services of the
         # run, for the specs that connect with psql. The mask hides it.

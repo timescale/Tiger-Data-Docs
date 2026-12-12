@@ -435,6 +435,45 @@ pnpm test:console --list                # load the specs and check their labels,
   Open one with `pnpm exec playwright show-trace <TRACE_ZIP>`. A trace holds the session cookies, the
   request headers and the text of each page: do not share it or commit it. CI refuses the variable.
 
+### Tests that act on the project
+
+Some steps act outside the services of the run, on objects of the project that other people use.
+They run only when `DOCS_TEST_PROJECT_ACTIONS` is `true`, and they skip with a reason when it is not.
+Each one undoes its work in a teardown that also runs after a failure, confirms in a new answer of
+Console that the work is undone, and prints what it removed. When it cannot confirm, the test fails
+and says what to remove by hand. The guard (`guard.ts`) lets each mutation through only for the
+object that the same test made, which the fixture learns from the answer of Console to the create.
+
+| Step | What it touches | How the test undoes it |
+| --- | --- | --- |
+| Client credentials page: create a credential, rename it, delete it | A new key pair of the project. The test prints at most the last four characters of its public key. | The test deletes it. The teardown deletes it if it is still there. |
+| Fork page, CI/CD section: create a credential | The same | The same |
+| Members page: invite, resend, remove the invitation | An invitation to `DOCTEST_INPUT_INVITE_EMAIL`, with the role Viewer. Console sends an email to that address. | The test removes the invitation. The teardown removes it if it is still there. |
+| Members page: change the role of a member | The role of the member `DOCTEST_INPUT_ROLE_EMAIL` | The test sets the role back to the role of before. The teardown does it if the role is still other. |
+
+The members specs read the addresses from the environment. Each is a secret: no locator, field fill
+or message of the tests holds one.
+
+- `DOCTEST_INPUT_INVITE_EMAIL`: an address that the owner of the project controls.
+- `DOCTEST_INPUT_ROLE_EMAIL`: a member who accepted an invitation, and who is not the owner.
+- `DOCTEST_INPUT_OWNER_EMAIL`: the owner. The tests never invite or change this address, or the
+  address that they log in with.
+
+When an address is not set, the step that needs it skips with a reason. If an invitation to
+`DOCTEST_INPUT_INVITE_EMAIL` exists before the test, the test skips: it touches only its own.
+
+These steps are on by default, because they act on the run's own services or create nothing: the
+IP allow list (a `docs-ci-` list with the range `203.0.113.0/24`, on the run's first service, then
+detached and deleted), the fork (a `docs-ci-` fork of the run's second service, then deleted), and
+the steps that only read a page or open a dialog that creates nothing.
+
+In CI, the job `console` reads `DOCS_TEST_PROJECT_ACTIONS` from the variable of the same name of the
+environment `doc-tests-cloud`. A manual run sets it for that run alone:
+
+```bash
+gh workflow run doc-tests-nightly.yml -f target=console -f project_actions=true
+```
+
 ### Write a Console spec
 
 Bind the spec to its page. `doc.label()` returns the label, for a locator. It fails the spec when
@@ -489,6 +528,8 @@ test("the project settings have the control that creates client credentials", as
   `docs-ci-`. A spec learns the name of a mutation from the refusal. A mutation that the spec also
   names in `replicaSetOnlyMutations` passes for a read replica set of the run's service only, never
   for the service itself: the read scaling spec may delete its replica set, not its service.
+- A spec that acts on the project outside the services of the run calls `needProjectActions()`
+  first (see [Tests that act on the project](#tests-that-act-on-the-project)).
 - A spec that changes its service puts it back: it ends with the service as it found it and
   running SQL, and a `test.afterEach` puts the service back when the test fails half way, so that
   the next spec of the project starts from a plain service.
