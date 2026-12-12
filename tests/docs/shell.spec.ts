@@ -5,7 +5,9 @@
 //
 // A sql fence goes to the psql of the session when a fence opened psql there. Otherwise it runs in
 // a psql of its own, on the postgres database of the machine. A fence in <TestOnly> never goes to
-// the session psql, so a hidden check does not change what the reader's psql shows.
+// the session psql, so a hidden check does not change what the reader's psql shows. A fence with
+// expect=rows or expect=no-rows does not go there either: the session psql is a terminal, and it
+// reports no row count.
 //
 // On the cloud target there is no machine. A page with `cloud` in its products runs its sql fences
 // on the Tiger Cloud service in one psql, as sql.spec.ts does, and skips its shell fences and the
