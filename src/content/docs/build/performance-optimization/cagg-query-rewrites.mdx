@@ -42,14 +42,12 @@ CREATE MATERIALIZED VIEW conditions_hourly WITH (timescaledb.continuous, timesca
 CALL refresh_continuous_aggregate('conditions_hourly', NULL, NULL);
 ```
 
-{/* Each fence runs in its own session, so a SET does not reach the next fence. plan_lines sets
-    enable_cagg_rewrites itself, then returns the lines of the plan for the query. */}
+{/* plan_lines returns the lines of the plan for the query. */}
 
 ```sql
-CREATE FUNCTION plan_lines(query TEXT, rewrites BOOLEAN) RETURNS SETOF TEXT LANGUAGE plpgsql AS $plan_lines$
+CREATE FUNCTION plan_lines(query TEXT) RETURNS SETOF TEXT LANGUAGE plpgsql AS $plan_lines$
 DECLARE line RECORD;
 BEGIN
-  PERFORM set_config('timescaledb.enable_cagg_rewrites', CASE WHEN rewrites THEN 'on' ELSE 'off' END, true);
   FOR line IN EXECUTE 'EXPLAIN (COSTS OFF) ' || query LOOP
     RETURN NEXT line."QUERY PLAN";
   END LOOP;
@@ -64,12 +62,26 @@ $plan_lines$;
 SELECT 1 FROM pg_settings WHERE name = 'timescaledb.enable_cagg_rewrites'
 ```
 
+{/* The SET above turns the rewriting on for the session, so the plan reads the continuous
+    aggregate. */}
+
 ```sql expect=rows
-SELECT 1 FROM plan_lines($q$SELECT time_bucket('1 hour', time) AS bucket, location, avg(temperature) FROM conditions GROUP BY bucket, location$q$, true) AS line WHERE EXISTS (SELECT 1 FROM timescaledb_information.chunks AS c JOIN timescaledb_information.continuous_aggregates AS ca ON c.hypertable_name = ca.materialization_hypertable_name WHERE ca.view_name = 'conditions_hourly' AND line LIKE '%' || c.chunk_name || '%')
+SELECT 1 FROM plan_lines($q$SELECT time_bucket('1 hour', time) AS bucket, location, avg(temperature) FROM conditions GROUP BY bucket, location$q$) AS line WHERE EXISTS (SELECT 1 FROM timescaledb_information.chunks AS c JOIN timescaledb_information.continuous_aggregates AS ca ON c.hypertable_name = ca.materialization_hypertable_name WHERE ca.view_name = 'conditions_hourly' AND line LIKE '%' || c.chunk_name || '%')
+```
+
+{/* With the default value, the plan reads the hypertable. Then the session gets the value of the
+    page back. */}
+
+```sql
+RESET timescaledb.enable_cagg_rewrites;
 ```
 
 ```sql expect=no-rows
-SELECT 1 FROM plan_lines($q$SELECT time_bucket('1 hour', time) AS bucket, location, avg(temperature) FROM conditions GROUP BY bucket, location$q$, false) AS line WHERE EXISTS (SELECT 1 FROM timescaledb_information.chunks AS c JOIN timescaledb_information.continuous_aggregates AS ca ON c.hypertable_name = ca.materialization_hypertable_name WHERE ca.view_name = 'conditions_hourly' AND line LIKE '%' || c.chunk_name || '%')
+SELECT 1 FROM plan_lines($q$SELECT time_bucket('1 hour', time) AS bucket, location, avg(temperature) FROM conditions GROUP BY bucket, location$q$) AS line WHERE EXISTS (SELECT 1 FROM timescaledb_information.chunks AS c JOIN timescaledb_information.continuous_aggregates AS ca ON c.hypertable_name = ca.materialization_hypertable_name WHERE ca.view_name = 'conditions_hourly' AND line LIKE '%' || c.chunk_name || '%')
+```
+
+```sql
+SET timescaledb.enable_cagg_rewrites = on;
 ```
 </TestOnly>
 
@@ -95,7 +107,7 @@ With `cagg_rewrites_debug_info` on, {C.TIMESCALE_DB} prints whether each query i
 
 <TestOnly>
 ```sql expect=no-rows
-SELECT 1 FROM plan_lines($q$SELECT time_bucket('2 hours', time) AS bucket, location, avg(temperature) FROM conditions GROUP BY bucket, location$q$, true) AS line WHERE EXISTS (SELECT 1 FROM timescaledb_information.chunks AS c JOIN timescaledb_information.continuous_aggregates AS ca ON c.hypertable_name = ca.materialization_hypertable_name WHERE ca.view_name = 'conditions_hourly' AND line LIKE '%' || c.chunk_name || '%')
+SELECT 1 FROM plan_lines($q$SELECT time_bucket('2 hours', time) AS bucket, location, avg(temperature) FROM conditions GROUP BY bucket, location$q$) AS line WHERE EXISTS (SELECT 1 FROM timescaledb_information.chunks AS c JOIN timescaledb_information.continuous_aggregates AS ca ON c.hypertable_name = ca.materialization_hypertable_name WHERE ca.view_name = 'conditions_hourly' AND line LIKE '%' || c.chunk_name || '%')
 ```
 
 ```sql
@@ -103,7 +115,7 @@ ALTER MATERIALIZED VIEW conditions_hourly SET (timescaledb.materialized_only = t
 ```
 
 ```sql expect=no-rows
-SELECT 1 FROM plan_lines($q$SELECT time_bucket('1 hour', time) AS bucket, location, avg(temperature) FROM conditions GROUP BY bucket, location$q$, true) AS line WHERE EXISTS (SELECT 1 FROM timescaledb_information.chunks AS c JOIN timescaledb_information.continuous_aggregates AS ca ON c.hypertable_name = ca.materialization_hypertable_name WHERE ca.view_name = 'conditions_hourly' AND line LIKE '%' || c.chunk_name || '%')
+SELECT 1 FROM plan_lines($q$SELECT time_bucket('1 hour', time) AS bucket, location, avg(temperature) FROM conditions GROUP BY bucket, location$q$) AS line WHERE EXISTS (SELECT 1 FROM timescaledb_information.chunks AS c JOIN timescaledb_information.continuous_aggregates AS ca ON c.hypertable_name = ca.materialization_hypertable_name WHERE ca.view_name = 'conditions_hourly' AND line LIKE '%' || c.chunk_name || '%')
 ```
 
 {/* Not tested: the limit on PostgreSQL 15. The test images run PostgreSQL 16 and later. */}
