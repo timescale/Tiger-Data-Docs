@@ -30,6 +30,12 @@ timezone in the view query:
 CREATE TABLE device_readings (observation_time TIMESTAMPTZ NOT NULL, device_id INT NOT NULL, metric DOUBLE PRECISION) WITH (tsdb.hypertable);
 INSERT INTO device_readings SELECT '2026-01-01 00:00:00+00'::timestamptz + i * INTERVAL '10 minutes', 1 + i % 3, 20 + i % 7 FROM generate_series(0, 287) AS i;
 ```
+
+{/* The introduction: a function that depends on the session time zone gives a warning. */}
+
+```sql expect=warning warning="non-immutable functions"
+CREATE MATERIALIZED VIEW device_summary_session_tz WITH (timescaledb.continuous) AS SELECT time_bucket('1 hour', observation_time) AS bucket, min(observation_time::timestamp) AS min_local FROM device_readings GROUP BY bucket WITH NO DATA;
+```
 </TestOnly>
 
 ```sql
