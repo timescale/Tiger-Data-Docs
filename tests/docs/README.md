@@ -545,9 +545,11 @@ When an address is not set, the step that needs it skips with a reason. If an in
 
 These steps are on by default, because they act on the run's own services or create nothing: the
 IP allow list (a `docs-ci-` list with the range `203.0.113.0/24`, on the run's first service; the
-test detaches it with the page, and the teardown deletes it with the call of Console, then with the
-page when the list is still there), the fork (a `docs-ci-` fork of the run's second service, then
-deleted), and the steps that only read a page or open a dialog that creates nothing.
+test detaches it and deletes it with the steps of the page, then makes a second list of the same
+kind with the call of Console, and the teardown deletes each list of the test with the call of
+Console, then with the page when a list is still there), the fork (a `docs-ci-` fork of the run's
+second service, then deleted), and the steps that only read a page or open a dialog that creates
+nothing.
 
 When the teardown of the IP allow list spec fails, its list stays in the project. So before the
 test creates its list, it reads the lists, and it deletes each list of an earlier run with the calls
