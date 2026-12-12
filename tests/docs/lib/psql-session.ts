@@ -126,6 +126,9 @@ export class PsqlSession {
     this.child.stdin.write(
       [
         `\\set ON_ERROR_STOP ${keepGoing ? 0 : 1}`,
+        // psql sets ROW_COUNT only after a query. Without this line, a fence that runs no query,
+        // for example one that holds only \dx, shows the row count of an earlier fence.
+        "\\unset ROW_COUNT",
         `\\i '${this.folder}/${n}.sql'`,
         `\\echo '${mark}' :ROW_COUNT`,
         `\\warn '${mark}'`,

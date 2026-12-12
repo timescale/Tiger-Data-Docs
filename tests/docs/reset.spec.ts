@@ -70,6 +70,28 @@ test("the fences of a page share one psql", async () => {
   await releaseDatabase(database, "reset.spec.ts/session-state");
 });
 
+test("a fence without a query does not show the row count of an earlier fence", async () => {
+  const database = await pageDatabase("reset.spec.ts/row-count");
+  const session = await PsqlSession.open(
+    database,
+    fences(
+      "SELECT 1 UNION SELECT 2",
+      "\\dx no_such_extension",
+      "-- only a comment",
+      "SELECT 1 WHERE false",
+    ),
+  );
+  try {
+    expect(await session.run(0)).toMatchObject({ code: 0, rows: 2 });
+    expect(await session.run(1)).toMatchObject({ code: 0, rows: NaN });
+    expect(await session.run(2)).toMatchObject({ code: 0, rows: NaN });
+    expect(await session.run(3)).toMatchObject({ code: 0, rows: 0 });
+  } finally {
+    await session.close();
+  }
+  await releaseDatabase(database, "reset.spec.ts/row-count");
+});
+
 test("an error names the line of the page, and stops psql unless the fence expects it", async () => {
   const database = await pageDatabase("reset.spec.ts/session-errors");
   const session = await PsqlSession.open(
