@@ -27,10 +27,7 @@ import {
   CREDENTIAL_MUTATIONS,
   createCredential,
   credentialLabels,
-  credentialName,
-  deleteCredential,
   removeCredentials,
-  renameCredential,
 } from "./credentials.ts";
 
 const doc = bindPage("src/partials/_fork-services.mdx", {
@@ -207,15 +204,17 @@ test.describe("credentials for the CI/CD secret", () => {
     await removeCredentials(page, made);
   });
 
-  test("create a client credential, then remove it", async ({ page, made }) => {
+  test("create a client credential for the CI/CD secret", async ({
+    page,
+    made,
+  }) => {
     needProjectActions();
     await page.goto(SETTINGS_URL);
     await expectPath(page, /^\/projects\/<project>\/settings$/);
-    const accessKey = await createCredential(page, made, CREDENTIALS);
-    // The page then stores the keys in GitHub. The test renames the credential to a test name
-    // and deletes it, with the controls of the client credentials page.
-    await renameCredential(page, made, accessKey, credentialName(accessKey));
-    await deleteCredential(page, made, accessKey);
+    await createCredential(page, made, CREDENTIALS);
+    // The page then stores the keys in GitHub, and says nothing about a delete. The teardown
+    // deletes the credential with the call of Console, and with the controls of the client
+    // credentials page when the call fails (removeCredentials).
   });
 });
 
