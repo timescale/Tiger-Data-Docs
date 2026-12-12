@@ -618,8 +618,10 @@ fences only.
 - Use `test` and the helpers of `console.ts`: `openProject`, `selectService` (the run's service, by
   its exact name), `openSqlEditor` (it checks that the editor runs on the run's service),
   `closeSqlEditor` (Console keeps the editor open for the user, and the open editor covers the
-  foot of a service page), `expectPath`, `chooseOption` (a Console drop-down), and
-  `expectServing` (wait until the service runs SQL again).
+  foot of a service page), `openServiceTab` (a top tab of a service page, such as `Operations`:
+  it checks that the page moved to the tab, and clicks once more, with a line in the log, when a
+  click did not take), `expectPath`, `chooseOption` (a Console drop-down), and `expectServing`
+  (wait until the service runs SQL again).
 - A statement that the page shows in a `sql` fence comes from `doc.fence("SELECT ...")`, which
   fails the spec as it loads when no fence of the page has that statement.
 - Find controls by role and accessible name, and use web-first assertions. Do not use fixed waits

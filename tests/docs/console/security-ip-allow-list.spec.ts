@@ -36,6 +36,7 @@ import {
   loadAndRead,
   type MadeByTest,
   openProject,
+  openServiceTab,
   selectService,
   test,
 } from "./console.ts";
@@ -100,7 +101,7 @@ async function readLists(page: Page): Promise<IpList[]> {
 async function openServiceLists(page: Page, service: TestService) {
   await openProject(page);
   await selectService(page, service);
-  await page.getByRole("tab", { name: OPERATIONS, exact: true }).click();
+  await openServiceTab(page, OPERATIONS);
   await page.getByRole("link", { name: SECURITY, exact: true }).click();
   await page.getByRole("tab", { name: IP_ALLOW_LIST, exact: true }).click();
   return page.getByRole("tabpanel", { name: IP_ALLOW_LIST });

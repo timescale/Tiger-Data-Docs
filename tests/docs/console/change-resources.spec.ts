@@ -10,6 +10,7 @@ import {
   expectRestarted,
   markRestart,
   openProject,
+  openServiceTab,
   selectService,
   test,
 } from "./console.ts";
@@ -44,7 +45,7 @@ test("resize the service up, then back down", async ({ page, service }) => {
     ["0.5 CPU / 2 GiB Memory", 500],
   ] as const) {
     await markRestart(page, service);
-    await page.getByRole("tab", { name: OPERATIONS, exact: true }).click();
+    await openServiceTab(page, OPERATIONS);
     await page
       .getByRole("link", { name: COMPUTE_AND_STORAGE, exact: true })
       .click();
