@@ -187,6 +187,9 @@ SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_name = 'readi
 | `expect=warning warning="text"`   | psql runs the fence without an error, and a WARNING message contains `text` |
 | `expect=notice notice="text"`     | psql runs the fence without an error, and a NOTICE message contains `text`  |
 
+A row check needs a query: a fence that holds only a psql command such as `\dx`, or only comments,
+fails with "psql did not report a row count".
+
 A message is the text after `ERROR:`, `WARNING:` or `NOTICE:` in the output of psql. The `DETAIL`,
 `HINT` and `CONTEXT` lines, the messages of the other severities, and the `LINE` echo of the
 statement are not part of it. Use `expect=warning` where the page says that a statement warns, so
