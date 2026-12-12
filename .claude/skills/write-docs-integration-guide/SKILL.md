@@ -285,7 +285,7 @@ See `src/assets/images/README.md` for the project's image conventions, including
 
 | Component | Source / docs |
 |---|---|
-| `Callout` | `src/components/Callout.astro` — variants are exactly `tip`, `note`, `important`, `warning`, `callout` (CTA with button). No `info`/`success`/`danger`/`caution` — any other value is an authoring error. |
+| `Callout` | `src/components/Callout.astro` |
 | `NumberedList` / `NumberedItem` | `src/components/NumberedList.tsx` — `NumberedItem` accepts `title: string` |
 | `Prerequisites` | `src/components/Prerequisites.tsx` — pass `context="integration"` |
 | `RelatedContentCards` / `RelatedContentCard` | `src/components/RelatedContentCard.tsx`; per-page right-rail guide in `src/components/LearnMore.README.md` |
