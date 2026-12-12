@@ -8,17 +8,19 @@ import { isTestService, PREFIX } from "../lib/cloud.ts";
 // The value is the list of variable names that the mutation may have.
 const LAYOUT_MUTATIONS: Record<string, string> = { UpdateUser: "uiState" };
 
-// The SQL editor runs a statement on the service that it names (see openSqlEditor in console.ts).
-const SQL_EDITOR_CALLS = new Set([
+// The calls of SQL Editor (see openSqlEditor in console.ts) and of a drawer, such as the job
+// config editor, run a statement on the service that the body names. Each body of the Console
+// bundle names it as serviceId: createSession {projectId, serviceId}, sessionEvents {projectId,
+// serviceId, sessionId}, executeSessionQuery and executeQuery {..., serviceId, ...}, arrowResults
+// {projectId, runId, serviceId}. Each call may name the run's own service, or a read replica set
+// of it, only.
+const SERVICE_CALLS = new Set([
   "/api/createSession",
   "/api/sessionEvents",
   "/api/executeSessionQuery",
   "/api/arrowResults",
+  "/api/executeQuery",
 ]);
-
-// A drawer, such as the job config editor, runs its statement on the service that the request
-// names. It may run on the run's own service only.
-const QUERY_CALLS = new Set(["/api/executeQuery"]);
 
 // The IP range of the allow list spec: TEST-NET-3 of RFC 5737, a range for documentation. It
 // matches no real network.
@@ -187,15 +189,25 @@ export function refusal(
   );
   if (method === "GET") return undefined;
   const path = new URL(url).pathname;
-  if (SQL_EDITOR_CALLS.has(path)) return undefined;
-  if (QUERY_CALLS.has(path)) {
-    let serviceId: unknown;
+  if (SERVICE_CALLS.has(path)) {
+    let parsed: unknown;
     try {
-      serviceId = JSON.parse(body ?? "").serviceId;
+      parsed = JSON.parse(body ?? "");
     } catch {
       return `${method} ${path} that is not JSON`;
     }
-    return typeof serviceId === "string" && ownIds.includes(serviceId)
+    // The service IDs of the body, at any depth. A body with none names the keys at its top, never
+    // a value, so that one run shows a new shape.
+    const ids = strings(parsed)
+      .filter(([key]) => /service_?ids?$/i.test(key))
+      .map(([, value]) => value);
+    if (!ids.length)
+      return `${method} ${path} with no service ID (keys: ${
+        parsed && typeof parsed === "object"
+          ? Object.keys(parsed).sort().join(", ")
+          : typeof parsed
+      })`;
+    return ids.every((id) => ownIds.includes(id))
       ? undefined
       : `${method} ${path} for a service that is not the run's own`;
   }

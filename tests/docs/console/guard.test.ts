@@ -30,12 +30,66 @@ const mutation = (operationName: string, variables = {}) =>
     query: `fragment F on T { id }\nmutation ${operationName}($v: ID!) { x }`,
   });
 
-test("lets a read and the SQL editor through", () => {
+test("lets a read through", () => {
   expect(refusal("GET", `${API}/anything`, null)).toBeUndefined();
   expect(
     refusal("POST", `${API}/query`, query("GetAllServices")),
   ).toBeUndefined();
-  expect(refusal("POST", `${API}/executeSessionQuery`, "{}")).toBeUndefined();
+});
+
+test("lets SQL Editor act on the run's own service and its replica sets only", () => {
+  const allowance = allow([], { replicaSetIds: ["replica0001"] });
+  // The bodies of the Console bundle.
+  const bodies = (serviceId: string): [string, object][] => [
+    ["createSession", { projectId: "proj000001", serviceId }],
+    ["sessionEvents", { projectId: "proj000001", serviceId, sessionId: "s1" }],
+    [
+      "executeSessionQuery",
+      {
+        persist: false,
+        projectId: "proj000001",
+        query: "SELECT 1",
+        runId: "r1",
+        serviceId,
+        sessionId: "s1",
+        statements: ["SELECT 1"],
+        stream: true,
+        timeout: 60,
+      },
+    ],
+    ["arrowResults", { projectId: "proj000001", runId: "r1", serviceId }],
+  ];
+  const send = (path: string, body: object) =>
+    refusal("POST", `${API}/${path}`, JSON.stringify(body), allowance);
+  for (const serviceId of ["ours000001", "replica0001"])
+    for (const [path, body] of bodies(serviceId))
+      expect(send(path, body), path).toBeUndefined();
+  for (const [path, body] of bodies("other00001"))
+    expect(send(path, body)).toBe(
+      `POST /api/${path} for a service that is not the run's own`,
+    );
+  // A body that names the run's service and another service at any depth.
+  expect(
+    send("createSession", {
+      serviceId: "ours000001",
+      target: { serviceId: "other00001" },
+    }),
+  ).toBe("POST /api/createSession for a service that is not the run's own");
+  // A body with no service ID names its keys, never their values.
+  expect(
+    send("createSession", { projectId: "proj000001", target: "secret-value" }),
+  ).toBe(
+    "POST /api/createSession with no service ID (keys: projectId, target)",
+  );
+  expect(refusal("POST", `${API}/executeSessionQuery`, "{}")).toBe(
+    "POST /api/executeSessionQuery with no service ID (keys: )",
+  );
+  expect(send("arrowResults", ["x"])).toBe(
+    "POST /api/arrowResults with no service ID (keys: 0)",
+  );
+  expect(refusal("POST", `${API}/createSession`, "not json")).toBe(
+    "POST /api/createSession that is not JSON",
+  );
 });
 
 test("lets through the mutation that saves the layout of the page", () => {
