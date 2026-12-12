@@ -597,8 +597,6 @@ test("the project settings have the control that creates client credentials", as
   (such as the host name, which holds the ID of the project) replaced.
 - A file that Console downloads, such as the config file of a service, holds a password. Save it
   with `testInfo.outputPath()`, in the git-ignored output folder, and delete it after the test.
-- When the spec covers everything that the old `<TestPlan>` of the page checked, delete the plan and
-  its import in the same commit.
 
 Each weekday, the nightly workflow runs the Console tests in the job `console`, with the secrets of
 the GitHub environment `doc-tests-cloud`. The job uploads no trace, screenshot or video. To run only
