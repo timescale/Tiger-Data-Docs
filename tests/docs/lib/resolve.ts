@@ -1,7 +1,8 @@
 // Find the pages that opt in to the tests, and resolve the partials that a page imports.
 //
-// A page imports a partial with a relative path or with the `@partials/` alias from tsconfig.json.
-// An import that does not resolve to a file is reported. It is never skipped.
+// The import resolution follows doc-tester's lib/resolve-page.mjs: a page imports a partial with a
+// relative path or with the `@partials/` alias from tsconfig.json. An import that does not resolve
+// to a file is reported. It is never skipped.
 
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";

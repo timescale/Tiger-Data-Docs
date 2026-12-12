@@ -8,7 +8,8 @@
 # or `psql` acts differently when its input is not a terminal. This bridge gives the command a
 # terminal of 50 rows and 250 columns, so that psql starts no pager for a short result.
 #
-# It uses the standard library only.
+# It uses the standard library only. The fork, the window size and the read loop come from
+# lib/pty-driver.py of timescale/doc-tester (Apache-2.0).
 #
 # When stdin closes, the bridge sends SIGHUP to the command, as a terminal does when it closes.
 # The bridge exits with the status of the command, or 128 plus the number of the signal.
