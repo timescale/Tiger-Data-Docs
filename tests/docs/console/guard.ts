@@ -12,8 +12,8 @@ const LAYOUT_MUTATIONS: Record<string, string> = { UpdateUser: "uiState" };
 // config editor, run a statement on the service that the body names. Each body of the Console
 // bundle names it as serviceId: createSession {projectId, serviceId}, sessionEvents {projectId,
 // serviceId, sessionId}, executeSessionQuery and executeQuery {..., serviceId, ...}, arrowResults
-// {projectId, runId, serviceId}. Each call may name the run's own service, or a read replica set
-// of it, only.
+// {projectId, runId, serviceId}. Each call may name only the run's own service, a read replica set
+// of it, or a service that the same test made (Made.serviceIds).
 const SERVICE_CALLS = new Set([
   "/api/createSession",
   "/api/sessionEvents",
@@ -33,6 +33,7 @@ export interface Made {
   accessKeys: string[]; // client credentials
   listIds: number[]; // IP allow lists
   inviteIds: string[]; // invitations
+  serviceIds: string[]; // services: the service of the wizard, or a fork
 }
 
 // What one spec may change: the mutations that it names, only on the run's own service and on the
@@ -61,7 +62,7 @@ const NOTHING: Allowance = {
   serviceId: "",
   replicaSetIds: [],
   projectId: "",
-  made: { accessKeys: [], listIds: [], inviteIds: [] },
+  made: { accessKeys: [], listIds: [], inviteIds: [], serviceIds: [] },
   inviteEmail: "",
   roleUserId: "",
 };
@@ -207,7 +208,9 @@ export function refusal(
           ? Object.keys(parsed).sort().join(", ")
           : typeof parsed
       })`;
-    return ids.every((id) => ownIds.includes(id))
+    return ids.every(
+      (id) => ownIds.includes(id) || allowance.made.serviceIds.includes(id),
+    )
       ? undefined
       : `${method} ${path} for a service that is not the run's own`;
   }

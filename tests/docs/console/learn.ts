@@ -8,7 +8,6 @@ import type { Made } from "./guard.ts";
 // the page. The guard reads it (guard.ts), and the teardowns read it to remove what the test made.
 export interface MadeByTest extends Made {
   credentials: { accessKey: string; name: string; deleted: boolean }[];
-  forkIds: string[]; // services that CreateServiceFork made
   // The spec is about to invite the configured address.
   invited: boolean;
   // The invitations to the configured address that existed before the test invited. They are
@@ -27,6 +26,7 @@ export const LEARNED = new Set([
   "RenamePATRecord",
   "DeletePATRecord",
   "ConfigureIPAllowList",
+  "CreateService",
   "CreateServiceFork",
   "GetProjectInvites",
   "GetProjectMembers",
@@ -87,9 +87,14 @@ export function learnAnswer(
         made.listIds.push(listId);
       break;
     }
+    // The wizard sends CreateService, and the fork page sends CreateServiceFork. The two answers
+    // have the same shape (the Console bundle). The guard lets each through only with a docs-ci-
+    // name.
+    case "CreateService":
     case "CreateServiceFork": {
       const id = ((data.createService as Answer)?.service as Answer)?.id;
-      if (typeof id === "string") made.forkIds.push(id);
+      if (typeof id === "string" && id && !made.serviceIds.includes(id))
+        made.serviceIds.push(id);
       break;
     }
     case "GetProjectInvites": {

@@ -18,7 +18,12 @@ const allow = (
   serviceId: "ours000001",
   replicaSetIds: [],
   projectId: "proj000001",
-  made: { accessKeys: ["KEYOURS"], listIds: [41], inviteIds: ["inv-ours"] },
+  made: {
+    accessKeys: ["KEYOURS"],
+    listIds: [41],
+    inviteIds: ["inv-ours"],
+    serviceIds: [],
+  },
   inviteEmail: "invitee@example.com",
   roleUserId: "user-member",
   ...more,
@@ -90,6 +95,57 @@ test("lets SQL Editor act on the run's own service and its replica sets only", (
   expect(refusal("POST", `${API}/createSession`, "not json")).toBe(
     "POST /api/createSession that is not JSON",
   );
+});
+
+test("lets SQL Editor act on a service that the same test made, as the wizard spec does", () => {
+  // The wizard spec has no service of the run. Console told the test the ID of its new service.
+  const wizard = (made: string[]) =>
+    allow([], {
+      serviceId: "",
+      made: { accessKeys: [], listIds: [], inviteIds: [], serviceIds: made },
+    });
+  const session = (serviceId: string, made: string[]) =>
+    refusal(
+      "POST",
+      `${API}/createSession`,
+      JSON.stringify({ projectId: "proj000001", serviceId }),
+      wizard(made),
+    );
+  const refused =
+    "POST /api/createSession for a service that is not the run's own";
+  expect(session("wizard0001", ["wizard0001"])).toBeUndefined();
+  // Before Console gives the ID, and for any other service, the call does not pass.
+  expect(session("wizard0001", [])).toBe(refused);
+  expect(session("other00001", ["wizard0001"])).toBe(refused);
+  expect(session("", ["wizard0001"])).toBe(refused);
+  // A body that names the new service and another service does not pass.
+  expect(
+    refusal(
+      "POST",
+      `${API}/executeQuery`,
+      JSON.stringify({
+        serviceId: "wizard0001",
+        target: { serviceId: "other00001" },
+      }),
+      wizard(["wizard0001"]),
+    ),
+  ).toBe("POST /api/executeQuery for a service that is not the run's own");
+  // A service that the test made does not let a mutation through: the mutation rules stay.
+  expect(
+    refusal(
+      "POST",
+      `${API}/query`,
+      mutation("PauseService", { serviceId: "wizard0001" }),
+      allow(["PauseService"], {
+        made: {
+          accessKeys: [],
+          listIds: [],
+          inviteIds: [],
+          serviceIds: ["wizard0001"],
+        },
+      }),
+    ),
+  ).toBe("mutation PauseService for a service that is not the run's own");
 });
 
 test("lets through the mutation that saves the layout of the page", () => {

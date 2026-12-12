@@ -6,8 +6,8 @@ const fresh = (): MadeByTest => ({
   accessKeys: [],
   listIds: [],
   inviteIds: [],
+  serviceIds: [],
   credentials: [],
-  forkIds: [],
   invited: false,
   invitesBefore: [],
   member: { userId: "", roleBefore: "" },
@@ -109,7 +109,7 @@ test("learns a credential, its new name and its delete, and ignores an answer wi
   expect(made.credentials[0].deleted).toBe(true);
 });
 
-test("learns a new allow list and a fork, not a change of a list", () => {
+test("learns a new allow list, not a change of a list", () => {
   const made = fresh();
   learn(made, "ConfigureIPAllowList", { configureIPAllowList: { listId: 41 } });
   learn(
@@ -120,11 +120,22 @@ test("learns a new allow list and a fork, not a change of a list", () => {
       listId: 41,
     },
   );
-  learn(made, "CreateServiceFork", {
-    createService: { service: { id: "fork1" } },
-  });
   expect(made.listIds).toEqual([41]);
-  expect(made.forkIds).toEqual(["fork1"]);
+});
+
+test("learns the service of the wizard and a fork, once each, and no service from an answer with errors", () => {
+  const made = fresh();
+  const created = (id: unknown) => ({ createService: { service: { id } } });
+  learn(made, "CreateService", created("wizard1"));
+  learn(made, "CreateServiceFork", created("fork1"));
+  learn(made, "CreateServiceFork", created("fork1"));
+  learn(made, "CreateService", created("bad1"), {}, [{ message: "no" }]);
+  learn(made, "CreateService", created(7));
+  learn(made, "CreateService", created(""));
+  learn(made, "CreateService", { createService: null });
+  // Another mutation with the same answer field is not a new service.
+  learn(made, "UpdateService", created("other1"));
+  expect(made.serviceIds).toEqual(["wizard1", "fork1"]);
 });
 
 test("never takes an invitation that existed before the test invited", () => {

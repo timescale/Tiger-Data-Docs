@@ -614,7 +614,8 @@ fences only.
 - The page fixture refuses each Console API call that writes, before it leaves the browser, and
   fails the test with the name of the call. Two kinds of call are allowed for every spec
   (`guard.ts`): the layout preference of the user, and the statements of the SQL editor on the
-  run's own service.
+  run's own service, on its read replica sets, or on a service that the same test made (the
+  service of the wizard, or a fork), whose ID the fixture learns from the answer of Console.
 - A mutation that acts on the project, such as `CreatePATRecord` or `ConfigureIPAllowList`, has its
   own rule in `PROJECT_RULES` of `guard.ts`. A change or a delete passes only for an object that
   the same test made: the fixture `made` learns its ID from the answer of Console to the create.

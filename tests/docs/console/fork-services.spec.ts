@@ -72,7 +72,7 @@ test.describe("forks", () => {
   test.afterEach(async ({ made }) => {
     const ids = async () => [
       ...new Set([
-        ...made.forkIds,
+        ...made.serviceIds,
         ...(await api().listServices())
           .filter((s) => s.name === forkName)
           .map((s) => s.service_id),
@@ -84,7 +84,7 @@ test.describe("forks", () => {
         async () => {
           const left = (await api().listServices()).filter(
             (s) =>
-              (made.forkIds.includes(s.service_id) || s.name === forkName) &&
+              (made.serviceIds.includes(s.service_id) || s.name === forkName) &&
               s.status !== "DELETING" &&
               s.status !== "DELETED",
           );
@@ -135,12 +135,12 @@ test.describe("forks", () => {
       "CreateServiceFork",
     );
     await expect
-      .poll(() => made.forkIds.length, {
+      .poll(() => made.serviceIds.length, {
         message: "Console gives the ID of the fork",
       })
       .toBe(1);
     expect(
-      (await api().getService(made.forkIds[0])).name,
+      (await api().getService(made.serviceIds[0])).name,
       "the name of the fork",
     ).toBe(forkName);
 
