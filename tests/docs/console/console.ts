@@ -359,6 +359,18 @@ export function captioned(
     .last();
 }
 
+// Type a secret value, such as an address, into a field. A fill that fails prints its value in
+// the call log, and the logs are public. A click and insertText print no value.
+export async function typeSecret(field: Locator, value: string): Promise<void> {
+  await field.click();
+  await field.press("ControlOrMeta+A");
+  await field.page().keyboard.insertText(value);
+  expect(
+    (await field.inputValue()) === value,
+    "the field holds the typed value",
+  ).toBe(true);
+}
+
 // Click a control that sends a Console mutation, and wait until its answer comes back. A page that
 // moves on while the request is in flight can cut it off: a parameter change then never restarts
 // the service.
