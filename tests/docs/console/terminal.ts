@@ -95,13 +95,14 @@ export class ConsoleTerminal {
     }
   }
 
-  // The text with each secret replaced.
+  // The text with each secret replaced, and each IPv4 address: psql names the address of the
+  // server beside its host name.
   hide(text: string): string {
     let out = text;
     // The longest first, so that a password inside a connection string goes with the string.
     for (const secret of [...this.secrets].sort((a, b) => b.length - a.length))
       if (secret) out = out.split(secret).join("<hidden>");
-    return out;
+    return out.replace(/\b\d{1,3}(\.\d{1,3}){3}\b/g, "<address>");
   }
 
   // Run a step of the shell, with the secrets hidden in its error.
