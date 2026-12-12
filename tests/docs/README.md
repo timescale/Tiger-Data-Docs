@@ -389,10 +389,10 @@ replace the values of `test.vars` for that variant only:
 
 ```yaml
 test:
-  vars: { CONFIG_FILE: /etc/postgresql/postgresql.conf }
+  vars: { USERNAME: postgres }
   variants:
     Linux > Ubuntu: ubuntu
-    Source > Linux: { machine: source, vars: { CONFIG_FILE: /etc/postgresql/17/main/postgresql.conf } }
+    macOS > Homebrew: { machine: macos-homebrew, vars: { USERNAME: $USER } }
 ```
 
 On the cloud target there is no machine. A page with a machine and `cloud` in its products runs its
