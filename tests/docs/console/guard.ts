@@ -41,7 +41,8 @@ export function refusal(
     // Without the text, the run cannot tell a query from a mutation.
     if (typeof operation.query !== "string")
       return `an /api/query call without its query text (${name})`;
-    if (!/\bmutation\s+\w+/.test(operation.query)) continue;
+    // A mutation can have no name: `mutation { ... }` and `mutation($id: ID!) { ... }`.
+    if (!/\bmutation\b/.test(operation.query)) continue;
     const variables = Object.keys(operation.variables ?? {})
       .sort()
       .join();
