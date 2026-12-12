@@ -280,11 +280,12 @@ test.describe("an invitation of the test", () => {
       "InviteProjectMember",
     );
     await expect(dialog).toBeHidden();
-    await expect
-      .poll(() => made.inviteIds.length, {
-        message: "Console lists the invitation of this test",
-      })
-      .toBe(1);
+    // A read of the invitations: Console lists one invitation to the address. The fixture learns
+    // its ID from this answer, and the guard lets the resend and the remove act on it only.
+    expect(
+      await invitationsToAddress(page),
+      "Console lists one invitation to the address",
+    ).toHaveLength(1);
 
     // `Resend invitation` on the row of the invitation, then `Resend`.
     const row = await rowOf(page, addresses.invite, "invite");

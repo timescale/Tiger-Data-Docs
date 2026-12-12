@@ -508,6 +508,11 @@ object that the same test made, which the fixture learns from the answer of Cons
 | Members page: invite, resend, remove the invitation | An invitation to `DOCTEST_INPUT_INVITE_EMAIL`, with the role Viewer. Console sends an email to that address. | The test removes the invitation with the controls of the page. The teardown does not use the page: it reads the invitations with a call of its own, cancels the invitation of the test by its ID with the call of the remove control, and confirms that it is gone. |
 | Members page: change the role of a member | The role of the member `DOCTEST_INPUT_ROLE_EMAIL` | The test sets the role back with the drop-down of the page. The teardown does not use the page: it reads the role with a call of its own, sets the role of before by the user ID with the call of the role control when it differs, and confirms it. |
 
+What the runs on GitHub have proved of these cleanups: the reads of the teardowns, and the cancel of
+an invitation by its ID (`CancelProjectInvite`). The delete of a credential by its key
+(`DeletePATRecord`) and the role change by user ID (`UpdateUserRole`) have not run as direct calls:
+in each run, the test did the work with the page, and the teardown only confirmed it.
+
 The members specs read the addresses from the environment. Each is a secret: no locator, field fill
 or message of the tests holds one.
 

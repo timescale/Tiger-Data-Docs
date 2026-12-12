@@ -1,0 +1,111 @@
+// What a test made in the project, as Console tells it in its answers. The page fixture of
+// console.ts reads each answer of Console with learnAnswer. The guard reads the Made fields
+// (guard.ts), and the teardowns read the rest, to remove what the test made.
+
+import type { Made } from "./guard.ts";
+
+// What one test made in the project, from the answers of Console to the mutations and queries of
+// the page. The guard reads it (guard.ts), and the teardowns read it to remove what the test made.
+export interface MadeByTest extends Made {
+  credentials: { accessKey: string; name: string; deleted: boolean }[];
+  forkIds: string[]; // services that CreateServiceFork made
+  // The spec is about to invite the configured address, and no invitation to it exists.
+  invited: boolean;
+  // The configured member: the user ID, and the role before the test. Empty until the Members
+  // page loads.
+  member: { userId: string; roleBefore: string };
+}
+
+type Answer = Record<string, unknown> | undefined;
+
+// The operations whose answers tell what a test made.
+export const LEARNED = new Set([
+  "CreatePATRecord",
+  "RenamePATRecord",
+  "DeletePATRecord",
+  "ConfigureIPAllowList",
+  "CreateServiceFork",
+  "GetProjectInvites",
+  "GetProjectMembers",
+]);
+
+// One answer of Console to one operation. A mutation that returns no object, such as a rename,
+// succeeds when its answer has no errors.
+export type LearnedAnswer =
+  | { data?: Record<string, never>; errors?: unknown[] }
+  | undefined;
+
+// Read one answer into `made`. An unknown shape changes nothing: then the guard refuses the next
+// mutation on the object, and the test fails with the name of that mutation.
+export function learnAnswer(
+  made: MadeByTest,
+  addresses: { invite: string; role: string },
+  op: { operationName?: string; variables?: Record<string, unknown> },
+  answer: LearnedAnswer,
+): void {
+  if (!answer || answer.errors?.length) return;
+  const data = answer.data ?? {};
+  const vars = op.variables ?? {};
+  const same = (a: unknown, b: string) =>
+    typeof a === "string" && b !== "" && a.trim().toLowerCase() === b;
+  switch (op.operationName) {
+    case "CreatePATRecord": {
+      const record = data.createPATRecord as Answer;
+      const key = (record?.clientCredentials as Answer)?.accessKey;
+      if (typeof key === "string" && !made.accessKeys.includes(key)) {
+        made.accessKeys.push(key);
+        made.credentials.push({
+          accessKey: key,
+          name: String(record?.name ?? vars.name ?? ""),
+          deleted: false,
+        });
+      }
+      break;
+    }
+    case "RenamePATRecord":
+      for (const credential of made.credentials)
+        if (credential.accessKey === vars.accessKey)
+          credential.name = String(vars.newName);
+      break;
+    case "DeletePATRecord":
+      for (const credential of made.credentials)
+        if (credential.accessKey === vars.accessKey) credential.deleted = true;
+      break;
+    case "ConfigureIPAllowList": {
+      const listId = (data.configureIPAllowList as Answer)?.listId;
+      // Only a create sends no listId.
+      if (vars.listId == null && typeof listId === "number")
+        made.listIds.push(listId);
+      break;
+    }
+    case "CreateServiceFork": {
+      const id = ((data.createService as Answer)?.service as Answer)?.id;
+      if (typeof id === "string") made.forkIds.push(id);
+      break;
+    }
+    case "GetProjectInvites": {
+      const invites = (data.getProjectInvites ?? []) as Answer[];
+      // The spec sets `invited` just before it invites, and only when no invitation to the
+      // address exists (security-members.spec.ts). So from then on, each invitation to the
+      // address is the test's.
+      if (made.invited)
+        for (const invite of invites)
+          if (
+            same(invite?.email, addresses.invite) &&
+            !made.inviteIds.includes(String(invite?.id))
+          )
+            made.inviteIds.push(String(invite?.id));
+      break;
+    }
+    case "GetProjectMembers":
+      for (const member of (data.getProjectMembers ?? []) as Answer[]) {
+        const user = member?.user as Answer;
+        // Never the owner: the guard then refuses each role change.
+        if (!same(user?.email, addresses.role) || member?.rbacRole === "OWNER")
+          continue;
+        made.member.userId = String(member?.userId ?? "");
+        made.member.roleBefore ||= String(member?.rbacRole ?? "");
+      }
+      break;
+  }
+}

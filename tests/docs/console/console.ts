@@ -18,7 +18,13 @@ import {
 import { cloudClient, readCredentials } from "../lib/cloud.ts";
 import { CONSOLE_URL, projectId } from "./auth.ts";
 import { callBody, type CallName } from "./calls.ts";
-import { type Allowance, type Made, refusal } from "./guard.ts";
+import {
+  LEARNED,
+  type LearnedAnswer,
+  learnAnswer,
+  type MadeByTest,
+} from "./learn.ts";
+import { type Allowance, refusal } from "./guard.ts";
 import {
   connection,
   readService,
@@ -26,6 +32,8 @@ import {
   type TestService,
 } from "./service.ts";
 import { ConsoleTerminal } from "./terminal.ts";
+
+export type { MadeByTest };
 
 // The read replica sets of the run's service, which an allowed mutation may name too. The API lists
 // the replica sets of the service, which proves that they belong to it.
@@ -66,20 +74,6 @@ export function memberAddresses(env = process.env): {
   };
 }
 
-// What one test made in the project, from the answers of Console to the mutations and queries of
-// the page. The guard reads it (guard.ts), and the teardowns read it to remove what the test made.
-export interface MadeByTest extends Made {
-  credentials: { accessKey: string; name: string; deleted: boolean }[];
-  forkIds: string[]; // services that CreateServiceFork made
-  // The spec is about to invite the configured address, and no invitation to it exists.
-  invited: boolean;
-  // The configured member: the user ID, and the role before the test. Empty until the Members
-  // page loads.
-  member: { userId: string; roleBefore: string };
-}
-
-type Answer = Record<string, unknown> | undefined;
-
 // The operations of a request to /api/query: one, or a batch.
 function operations(
   body: string | null,
@@ -91,19 +85,7 @@ function operations(
   }
 }
 
-const LEARNED = new Set([
-  "CreatePATRecord",
-  "RenamePATRecord",
-  "DeletePATRecord",
-  "ConfigureIPAllowList",
-  "CreateServiceFork",
-  "InviteProjectMember",
-  "GetProjectInvites",
-  "GetProjectMembers",
-]);
-
-// Read one answer of Console into `made`. Unknown shapes change nothing: then the guard refuses
-// the next mutation on the object, and the test fails with the name of that mutation.
+// Read one answer of Console into `made` (learnAnswer in learn.ts).
 async function learn(
   response: Response,
   made: MadeByTest,
@@ -118,92 +100,9 @@ async function learn(
   } catch {
     return;
   }
-  const same = (a: unknown, b: string) =>
-    typeof a === "string" && b !== "" && a.trim().toLowerCase() === b;
-  sent.forEach((op, i) => {
-    // A mutation that returns no object, such as a rename, succeeds when its answer has no errors.
-    const answer = answers[i] as
-      | { data?: Record<string, never>; errors?: unknown[] }
-      | undefined;
-    if (!answer || answer.errors?.length) return;
-    const data = answer.data ?? {};
-    const vars = op.variables ?? {};
-    switch (op.operationName) {
-      case "CreatePATRecord": {
-        const record = data.createPATRecord as Answer;
-        const key = (record?.clientCredentials as Answer)?.accessKey;
-        if (typeof key === "string" && !made.accessKeys.includes(key)) {
-          made.accessKeys.push(key);
-          made.credentials.push({
-            accessKey: key,
-            name: String(record?.name ?? vars.name ?? ""),
-            deleted: false,
-          });
-        }
-        break;
-      }
-      case "RenamePATRecord":
-        for (const credential of made.credentials)
-          if (credential.accessKey === vars.accessKey)
-            credential.name = String(vars.newName);
-        break;
-      case "DeletePATRecord":
-        for (const credential of made.credentials)
-          if (credential.accessKey === vars.accessKey)
-            credential.deleted = true;
-        break;
-      case "ConfigureIPAllowList": {
-        const listId = (data.configureIPAllowList as Answer)?.listId;
-        // Only a create sends no listId.
-        if (vars.listId == null && typeof listId === "number")
-          made.listIds.push(listId);
-        break;
-      }
-      case "CreateServiceFork": {
-        const id = ((data.createService as Answer)?.service as Answer)?.id;
-        if (typeof id === "string") made.forkIds.push(id);
-        break;
-      }
-      // Console reads this answer as a flag. When it is the ID of the invitation, keep it.
-      case "InviteProjectMember": {
-        const id = data.inviteProjectMember as unknown;
-        if (
-          made.invited &&
-          (typeof id === "string" || typeof id === "number") &&
-          !made.inviteIds.includes(String(id))
-        )
-          made.inviteIds.push(String(id));
-        break;
-      }
-      case "GetProjectInvites": {
-        const invites = (data.getProjectInvites ?? []) as Answer[];
-        // The spec sets `invited` just before it invites, and only when no invitation to the
-        // address exists (security-members.spec.ts). So from then on, each invitation to the
-        // address is the test's.
-        if (made.invited)
-          for (const invite of invites)
-            if (
-              same(invite?.email, addresses.invite) &&
-              !made.inviteIds.includes(String(invite?.id))
-            )
-              made.inviteIds.push(String(invite?.id));
-        break;
-      }
-      case "GetProjectMembers":
-        for (const member of (data.getProjectMembers ?? []) as Answer[]) {
-          const user = member?.user as Answer;
-          // Never the owner: the guard then refuses each role change.
-          if (
-            !same(user?.email, addresses.role) ||
-            member?.rbacRole === "OWNER"
-          )
-            continue;
-          made.member.userId = String(member?.userId ?? "");
-          made.member.roleBefore ||= String(member?.rbacRole ?? "");
-        }
-        break;
-    }
-  });
+  sent.forEach((op, i) =>
+    learnAnswer(made, addresses, op, answers[i] as LearnedAnswer),
+  );
 }
 
 export const test = base.extend<{
