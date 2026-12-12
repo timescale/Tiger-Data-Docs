@@ -3,12 +3,13 @@
 // What the test proves: Console creates an IP allow list with a range, and attaches it to a
 // service with `Apply` and the word `APPLY`. It uses the run's own service,
 // and it proves that the list works: while the list is on the service, psql from the test cannot
-// connect, and after the test removes the list, psql connects again.
+// connect, and after the test detaches the list, psql connects again.
 //
 // The list is a project object. The test gives it a docs-ci- name and the documentation range
 // 203.0.113.0/24 (TEST-NET-3 of RFC 5737), which matches no real network. Console tells the test
 // the ID of the new list, and the guard lets the test detach and delete that list only. The
-// teardown detaches and deletes it, also after a failure, and confirms that it is gone.
+// teardown deletes it, also after a failure: see the afterEach. A list of an earlier run that is
+// still there fails the test.
 //
 // The main service is the service of this spec. The "console" project runs one spec at a time, so
 // no other spec uses the service while the list is on it (playwright.config.ts).
@@ -23,6 +24,7 @@ import { projectId } from "./auth.ts";
 import { DOC_RANGE } from "./guard.ts";
 import {
   bindPage,
+  callConsole,
   chooseOption,
   clickAndWaitFor,
   expect,
@@ -75,6 +77,7 @@ const listsPath = () => `/projects/${projectId()}/security/ipAllowList`;
 
 type List = {
   listId: number;
+  description: string;
   cidrBlocks: string[];
   associatedServices: string[];
 };
@@ -118,22 +121,31 @@ async function connects(terminal: ConsoleTerminal): Promise<boolean> {
   return result.code === 0;
 }
 
-// Detach the list of the test from the service, and delete it. Each step runs only when it is
-// still needed, so the test body and the teardown share it.
-async function removeList(
+// Detach the list of the test from the service with the controls of the page, when it is attached.
+async function detachList(
   page: Page,
   service: TestService,
   made: MadeByTest,
 ): Promise<void> {
   for (const listId of made.listIds) {
-    let list = (await readLists(page)).find((l) => l.listId === listId);
-    if (list?.associatedServices.includes(service.id)) {
-      const panel = await openServiceLists(page, service);
-      await panel.getByRole("button", { name: DETACH }).click();
-      await confirmWith(page, REMOVE_WORD, REMOVE, "UnbindIPAllowList");
-      list = (await readLists(page)).find((l) => l.listId === listId);
-    }
-    if (!list) continue;
+    const list = (await readLists(page)).find((l) => l.listId === listId);
+    if (!list?.associatedServices.includes(service.id)) continue;
+    const panel = await openServiceLists(page, service);
+    await panel.getByRole("button", { name: DETACH }).click();
+    await confirmWith(page, REMOVE_WORD, REMOVE, "UnbindIPAllowList");
+  }
+}
+
+// Detach the list of the test, and delete it, with the controls of the page: the fallback of the
+// teardown. The page does not say how to delete a list; these are the controls of Console.
+async function removeList(
+  page: Page,
+  service: TestService,
+  made: MadeByTest,
+): Promise<void> {
+  await detachList(page, service, made);
+  for (const listId of made.listIds) {
+    if (!(await readLists(page)).some((l) => l.listId === listId)) continue;
     // The guard refuses a delete of any other list.
     const row = page.getByRole("row").filter({
       has: page.getByText(listName, { exact: true }),
@@ -143,6 +155,41 @@ async function removeList(
       .click();
     await page.getByRole("menuitem", { name: DELETE_LIST }).click();
     await confirmWith(page, DELETE_WORD, DELETE, "ConfigureIPAllowList");
+  }
+}
+
+// The lists of the project, by a read of Console with the session of the run, not by the page.
+async function listsNow(page: Page): Promise<List[]> {
+  const data = await callConsole(page, "GetAllIpAllowList", {
+    projectId: projectId(),
+  });
+  if (!Array.isArray(data.getIPAllowLists))
+    throw new Error("GetAllIpAllowList gave no list of IP allow lists");
+  return data.getIPAllowLists as List[];
+}
+
+// Detach the lists of the test from the service, and delete them, with the calls of Console
+// (calls.ts). The guard lets them through for the lists of the test, on the run's service only.
+async function removeListDirect(
+  page: Page,
+  service: TestService,
+  made: MadeByTest,
+): Promise<void> {
+  for (const listId of made.listIds) {
+    const list = (await listsNow(page)).find((l) => l.listId === listId);
+    if (!list) continue;
+    if (list.associatedServices.includes(service.id))
+      await callConsole(page, "UnbindIPAllowList", {
+        projectId: projectId(),
+        serviceId: service.id,
+        listId,
+      });
+    await callConsole(page, "ConfigureIPAllowList", {
+      projectId: projectId(),
+      listId,
+      cidrBlocks: [],
+      description: "",
+    });
   }
 }
 
@@ -159,25 +206,57 @@ async function expectConnects(terminal: ConsoleTerminal): Promise<void> {
 
 let terminal: ConsoleTerminal | undefined;
 
+// The teardown does not depend on the controls that the test checks. It detaches and deletes the
+// list of the test with the calls of Console, and confirms with a new read. When the list is still
+// there, it uses the controls of the page, and confirms again. A list that is still there fails the
+// test with its name. It prints which path did the work.
 test.afterEach(async ({ page, service, made }) => {
   try {
     if (!made.listIds.length) return;
+    // A Console page gives the calls the session and the origin of the run.
+    await openProject(page);
+    const left = async () =>
+      (await listsNow(page)).filter((l) => made.listIds.includes(l.listId))
+        .length;
+    // A removed list can show for a moment in the next read.
+    const gone = () =>
+      expect
+        .poll(left, { timeout: 30_000, intervals: [2_000] })
+        .toBe(0)
+        .then(
+          () => true,
+          () => false,
+        );
+    if (!(await left())) {
+      console.log(`The IP allow list of this test, ${listName}, is gone`);
+      if (terminal) await expectConnects(terminal);
+      return;
+    }
+    let path = "direct call";
     try {
-      await removeList(page, service, made);
-      const left = (await readLists(page)).filter((l) =>
-        made.listIds.includes(l.listId),
-      );
-      // The count only: a failed check prints what it compares, and the lists hold addresses.
-      expect(
-        left.length,
-        "IP allow lists of this test that are still there",
-      ).toBe(0);
-      console.log(`Removed the IP allow list of this test, ${listName}`);
+      await removeListDirect(page, service, made);
     } catch (error) {
-      throw new Error(
-        `The IP allow list of this test, ${listName}, may still be in the project or on the service. Detach it in Console > the service > Operations > Security > IP Allow List, and delete it in Security > IP Allow Lists. ${(error as Error).message}`,
+      console.log(
+        `The calls of Console did not remove the IP allow list of this test: ${(error as Error).message}`,
       );
     }
+    if (!(await gone())) {
+      path = "fallback (the controls of the page)";
+      try {
+        await removeList(page, service, made);
+      } catch (error) {
+        console.log(
+          `The controls of the page did not remove the IP allow list of this test: ${(error as Error).message}`,
+        );
+      }
+    }
+    if (!(await gone()))
+      throw new Error(
+        `The IP allow list of this test, ${listName}, is still in the project or on the service. Detach it in Console > the service > Operations > Security > IP Allow List, and delete it in Security > IP Allow Lists.`,
+      );
+    console.log(
+      `Removed the IP allow list of this test, ${listName}, by ${path}`,
+    );
     if (terminal) await expectConnects(terminal);
   } finally {
     await terminal?.close();
@@ -191,10 +270,20 @@ test("create an IP allow list, attach it to the service, and see that it works",
   made,
 }) => {
   test.setTimeout(900_000);
-  // A list with the same range is someone else's: the test does not touch it.
-  const before = await readLists(page);
+  // A list with a test name and the range of the test is from an earlier run whose teardown did
+  // not delete it: the test fails, so that the list does not stay. A list with the range and
+  // another name is someone else's: the test does not touch it.
+  const before = (await readLists(page)).filter((list) =>
+    list.cidrBlocks.some((c) => c === DOC_RANGE),
+  );
+  expect(
+    before
+      .filter((list) => String(list.description).startsWith(PREFIX))
+      .map((list) => list.description),
+    "IP allow lists of an earlier run of this test. Delete each one in Console > Security > IP Allow Lists",
+  ).toEqual([]);
   test.skip(
-    before.some((list) => list.cidrBlocks.some((c) => c === DOC_RANGE)),
+    before.length > 0,
     `a list with the range ${DOC_RANGE} exists already in the project`,
   );
   const { url } = await connection(service);
@@ -254,8 +343,9 @@ test("create an IP allow list, attach it to the service, and see that it works",
     })
     .toBe(false);
 
-  // "You can unattach or change the list attached to a service from the same tab." Then delete
-  // the list, and psql connects again.
-  await removeList(page, service, made);
+  // "You can unattach or change the list attached to a service from the same tab." Then psql
+  // connects again. The page does not say how to delete a list: the teardown deletes it with the
+  // call of Console, and with the controls of the page when the call fails.
+  await detachList(page, service, made);
   await expectConnects(outside);
 });

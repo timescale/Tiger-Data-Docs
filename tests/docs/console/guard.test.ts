@@ -395,13 +395,23 @@ test("checks the calls that the teardowns send themselves as any other call", ()
       "POST",
       `${API}/query`,
       callBody(name, variables),
-      allow(["DeletePATRecord", "CancelProjectInvite", "UpdateUserRole"], more),
+      allow(
+        [
+          "DeletePATRecord",
+          "CancelProjectInvite",
+          "UpdateUserRole",
+          "UnbindIPAllowList",
+          "ConfigureIPAllowList",
+        ],
+        more,
+      ),
     );
   // The reads change nothing, and pass with no allowance.
   for (const name of [
     "GetPATRecords",
     "GetProjectInvites",
     "GetProjectMembers",
+    "GetAllIpAllowList",
   ] as const)
     expect(
       refusal("POST", `${API}/query`, callBody(name, { projectId: P })),
@@ -420,7 +430,40 @@ test("checks the calls that the teardowns send themselves as any other call", ()
       userId: "user-member",
     }),
   ).toBeUndefined();
+  // The list of the test: detach it from the run's service, and delete it.
+  expect(
+    send("UnbindIPAllowList", {
+      projectId: P,
+      serviceId: "ours000001",
+      listId: 41,
+    }),
+  ).toBeUndefined();
+  expect(
+    send("ConfigureIPAllowList", {
+      projectId: P,
+      listId: 41,
+      cidrBlocks: [],
+      description: "",
+    }),
+  ).toBeUndefined();
   // Anything else does not.
+  expect(
+    send("UnbindIPAllowList", {
+      projectId: P,
+      serviceId: "other00001",
+      listId: 41,
+    }),
+  ).toBe("mutation UnbindIPAllowList for a service that is not the run's own");
+  expect(
+    send("ConfigureIPAllowList", {
+      projectId: P,
+      listId: 42,
+      cidrBlocks: [],
+      description: "",
+    }),
+  ).toBe(
+    "mutation ConfigureIPAllowList for an IP allow list that this test did not create",
+  );
   expect(send("DeletePATRecord", { accessKey: "KEYOTHER", projectId: P })).toBe(
     "mutation DeletePATRecord for a client credential that this test did not create",
   );

@@ -16,6 +16,13 @@ export const CALLS = {
     "query GetProjectMembers($projectId: ID!) { getProjectMembers(projectId: $projectId) { userId rbacRole user { email } } }",
   UpdateUserRole:
     "mutation UpdateUserRole($role: RBACRole!, $projectId: String!, $userId: ID!) { updateUserRole(input: { role: $role, projectId: $projectId, userId: $userId }) }",
+  GetAllIpAllowList:
+    "query GetAllIpAllowList($projectId: ID!) { getIPAllowLists(projectID: $projectId) { listId description cidrBlocks associatedServices } }",
+  UnbindIPAllowList:
+    "mutation UnbindIPAllowList($projectId: ID!, $serviceId: ID!, $listId: Int!) { unbindIPAllowList(data: { projectId: $projectId, serviceId: $serviceId, listId: $listId }) }",
+  // A delete is a configure with the ID of the list, no ranges and no name.
+  ConfigureIPAllowList:
+    "mutation ConfigureIPAllowList($projectId: ID!, $cidrBlocks: [String!], $description: String!, $listId: Int) { configureIPAllowList(data: { projectId: $projectId, cidrBlocks: $cidrBlocks, description: $description, listId: $listId }) { listId } }",
 } as const;
 
 export type CallName = keyof typeof CALLS;
