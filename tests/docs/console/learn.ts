@@ -38,6 +38,32 @@ export function invitesOfTest(now: string[], before: string[]): string[] {
   return now.filter((id) => !before.includes(id));
 }
 
+// One IP allow list, as the read GetAllIpAllowList gives it.
+export interface IpList {
+  listId: number;
+  description: string;
+  cidrBlocks: string[];
+  associatedServices: string[];
+}
+
+// The IP allow lists in the data of an answer to GetAllIpAllowList. Console gives null, not an
+// empty array, for a list that is attached to no service, and its own code reads each array with
+// a default. This function does the same: a missing array is empty. Each read of the lists, by the
+// page or by a call, goes through this function.
+export function ipLists(data: Record<string, unknown>): IpList[] {
+  const array = (value: unknown): unknown[] =>
+    Array.isArray(value) ? value : [];
+  return array(data.getIPAllowLists).map((item) => {
+    const list = (item ?? {}) as Record<string, unknown>;
+    return {
+      listId: Number(list.listId),
+      description: String(list.description ?? ""),
+      cidrBlocks: array(list.cidrBlocks).map(String),
+      associatedServices: array(list.associatedServices).map(String),
+    };
+  });
+}
+
 // One answer of Console to one operation. A mutation that returns no object, such as a rename,
 // succeeds when its answer has no errors.
 export type LearnedAnswer =

@@ -1,5 +1,10 @@
 import { expect, test } from "@playwright/test";
-import { invitesOfTest, learnAnswer, type MadeByTest } from "./learn.ts";
+import {
+  invitesOfTest,
+  ipLists,
+  learnAnswer,
+  type MadeByTest,
+} from "./learn.ts";
 
 const ADDRESSES = { invite: "invitee@example.com", role: "member@example.com" };
 const fresh = (): MadeByTest => ({
@@ -149,6 +154,50 @@ test("never takes an invitation that existed before the test invited", () => {
     ],
   });
   expect(made.inviteIds).toEqual(["inv-new"]);
+});
+
+test("reads an IP allow list without services, as Console gives it, as a list with no services", () => {
+  expect(
+    ipLists({
+      getIPAllowLists: [
+        // A list after the test detaches it: Console gives null, not [].
+        {
+          listId: 41,
+          description: "docs-ci-0000",
+          cidrBlocks: ["203.0.113.0/24"],
+          associatedServices: null,
+          created: "2026-01-01T00:00:00Z",
+        },
+        {
+          listId: 42,
+          description: "office",
+          cidrBlocks: ["10.0.0.0/8"],
+          associatedServices: ["svc1"],
+        },
+        // Each field that is missing or null.
+        { listId: 43, description: null, cidrBlocks: null },
+        null,
+      ],
+    }),
+  ).toEqual([
+    {
+      listId: 41,
+      description: "docs-ci-0000",
+      cidrBlocks: ["203.0.113.0/24"],
+      associatedServices: [],
+    },
+    {
+      listId: 42,
+      description: "office",
+      cidrBlocks: ["10.0.0.0/8"],
+      associatedServices: ["svc1"],
+    },
+    { listId: 43, description: "", cidrBlocks: [], associatedServices: [] },
+    { listId: NaN, description: "", cidrBlocks: [], associatedServices: [] },
+  ]);
+  // A project with no list.
+  expect(ipLists({ getIPAllowLists: null })).toEqual([]);
+  expect(ipLists({})).toEqual([]);
 });
 
 test("the invitations of the test are the ones that did not exist before", () => {

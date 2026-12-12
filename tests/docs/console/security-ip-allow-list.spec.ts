@@ -22,6 +22,7 @@ import type { Page } from "@playwright/test";
 import { PREFIX } from "../lib/cloud.ts";
 import { projectId } from "./auth.ts";
 import { DOC_RANGE } from "./guard.ts";
+import { type IpList, ipLists } from "./learn.ts";
 import {
   bindPage,
   callConsole,
@@ -75,16 +76,9 @@ const [address, prefix] = DOC_RANGE.split("/");
 
 const listsPath = () => `/projects/${projectId()}/security/ipAllowList`;
 
-type List = {
-  listId: number;
-  description: string;
-  cidrBlocks: string[];
-  associatedServices: string[];
-};
-
-async function readLists(page: Page): Promise<List[]> {
-  const data = await loadAndRead(page, listsPath(), "GetAllIpAllowList");
-  return (data.getIPAllowLists ?? []) as List[];
+// The lists of the project, by the read of the lists page.
+async function readLists(page: Page): Promise<IpList[]> {
+  return ipLists(await loadAndRead(page, listsPath(), "GetAllIpAllowList"));
 }
 
 // The tab of the service where a list is attached and detached.
@@ -159,13 +153,10 @@ async function removeList(
 }
 
 // The lists of the project, by a read of Console with the session of the run, not by the page.
-async function listsNow(page: Page): Promise<List[]> {
-  const data = await callConsole(page, "GetAllIpAllowList", {
-    projectId: projectId(),
-  });
-  if (!Array.isArray(data.getIPAllowLists))
-    throw new Error("GetAllIpAllowList gave no list of IP allow lists");
-  return data.getIPAllowLists as List[];
+async function listsNow(page: Page): Promise<IpList[]> {
+  return ipLists(
+    await callConsole(page, "GetAllIpAllowList", { projectId: projectId() }),
+  );
 }
 
 // Detach the lists of the test from the service, and delete them, with the calls of Console
