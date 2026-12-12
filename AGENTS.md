@@ -25,6 +25,15 @@ pnpm stainless:sync   # Sync stainless/stainless.yml with stainless/openapi.yml 
 
 No external API credentials are required for local development or production builds.
 
+## Linting and hooks
+
+[mise](https://mise.jdx.dev) pins the tools in `mise.toml` (node, pnpm, hk and the linters). [hk](https://hk.jdx.dev) runs the lint steps in `hk.pkl` as git hooks and in CI.
+
+- `mise install` installs the tools and the `pre-commit` and `pre-push` hooks. The first time, mise asks you to trust `mise.toml`.
+- `mise run lint` runs every step on every file, as CI does. `mise run fix` runs the fixers on the files that you changed.
+- To add a step, add it to `steps` in `hk.pkl`. If the step needs a new tool, pin the tool in `mise.toml` and add it to `tools` in `.github/workflows/hk.yml`.
+- To skip the hooks for one command, set `HK=0` (for example `HK=0 git commit`).
+
 ## Architecture
 
 ### Content
@@ -177,6 +186,7 @@ House prose style follows the Google developer documentation style guide, plus t
 
 ## CI checks
 
+- **ci.yml** (each PR, each push to `main`, and on demand): calls **hk.yml**, which runs every step of `hk.pkl` on every file (see [Linting and hooks](#linting-and-hooks)) and lists each step's result in the job summary. The last job, `required`, fails when a job in its `needs` failed or was cancelled, so branch protection can require this one check. Add each new job to ci.yml and to the `needs` of `required`. These jobs run on self-hosted RunsOn runners.
 - **vale.yml**: lints prose against the four `TigerData` rules in `.vale.ini`. Only the lines a PR changes are checked, and only errors gate: `TigerData.CompressionAPIs`, `TigerData.UIElementsCodeFont` and `TigerData.TigerLakeSpelling`; `TigerData.NoEmDash` is advisory. Failures are explained in the run's step summary plus inline annotations. See `.github/scripts/vale_pr_lint.py`.
 - **plan-lint.yml**: when a PR changes a page that carries a `<TestPlan>`, or a partial such a page imports, checks out [timescale/doc-tester](https://github.com/timescale/doc-tester) at its `main` and runs its `lint-plan` on that page as the PR leaves it. A finding (a statement the page changed but the plan still runs in the old form, a statement deleted from the page while the plan still runs it, a new statement no step runs, a reordered procedure, a control the page no longer names) is reported as a warning and in the job summary; the check is advisory for now and does not fail the PR. The deletion check reads the page at the PR's base too, from a second checkout. `.github/scripts/plan_lint_pages.mjs` maps changed files to pages.
 - **secrets.yml**: runs gitleaks on the commits a PR adds and fails on a committed credential (connection string, private key, API token, high-entropy key). Rules and allowlist: `.gitleaks.toml`. Write sample credentials as `<PLACEHOLDER>` values.
