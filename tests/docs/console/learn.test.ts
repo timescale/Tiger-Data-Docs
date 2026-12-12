@@ -1,0 +1,127 @@
+import { expect, test } from "@playwright/test";
+import { learnAnswer, type MadeByTest } from "./learn.ts";
+
+const ADDRESSES = { invite: "invitee@example.com", role: "member@example.com" };
+const fresh = (): MadeByTest => ({
+  accessKeys: [],
+  listIds: [],
+  inviteIds: [],
+  credentials: [],
+  forkIds: [],
+  invited: false,
+  member: { userId: "", roleBefore: "" },
+});
+const learn = (
+  made: MadeByTest,
+  operationName: string,
+  data: unknown,
+  variables: Record<string, unknown> = {},
+  errors?: unknown[],
+) =>
+  learnAnswer(
+    made,
+    ADDRESSES,
+    { operationName, variables },
+    { data: data as Record<string, never>, errors },
+  );
+
+// The shape of the read of calls.ts, which the default test of the members page reads live.
+const INVITES = {
+  getProjectInvites: [
+    { id: "inv-1", email: " Invitee@Example.com " },
+    { id: 42, email: "someone@example.com" },
+  ],
+};
+
+test("learns the invitations to the configured address only after the test invites", () => {
+  const made = fresh();
+  learn(made, "GetProjectInvites", INVITES);
+  expect(made.inviteIds, "before the invite").toEqual([]);
+  made.invited = true;
+  learn(made, "GetProjectInvites", INVITES);
+  learn(made, "GetProjectInvites", INVITES);
+  expect(made.inviteIds, "once, and the address in any case").toEqual([
+    "inv-1",
+  ]);
+});
+
+test("does not take the answer of the invite as an ID", () => {
+  const made = fresh();
+  made.invited = true;
+  learn(made, "InviteProjectMember", { inviteProjectMember: "invited" });
+  learn(made, "InviteProjectMember", { inviteProjectMember: 7 });
+  expect(made.inviteIds).toEqual([]);
+});
+
+test("learns the configured member and the role before, never the owner", () => {
+  const made = fresh();
+  const members = (role: string) => ({
+    getProjectMembers: [
+      {
+        userId: "u-owner",
+        rbacRole: "OWNER",
+        user: { email: "member@example.com" },
+      },
+      {
+        userId: "u-member",
+        rbacRole: role,
+        user: { email: "Member@example.com" },
+      },
+    ],
+  });
+  learn(made, "GetProjectMembers", members("DEVELOPER"));
+  learn(made, "GetProjectMembers", members("VIEWER"));
+  expect(made.member).toEqual({ userId: "u-member", roleBefore: "DEVELOPER" });
+});
+
+test("learns a credential, its new name and its delete, and ignores an answer with errors", () => {
+  const made = fresh();
+  learn(made, "CreatePATRecord", {
+    createPATRecord: { clientCredentials: { accessKey: "KEY1" }, name: "" },
+  });
+  learn(
+    made,
+    "RenamePATRecord",
+    { renamePATRecord: null },
+    {
+      accessKey: "KEY1",
+      newName: "docs-ci-run-key1",
+    },
+  );
+  learn(
+    made,
+    "DeletePATRecord",
+    { deletePATRecord: true },
+    { accessKey: "KEY1" },
+    [{ message: "no" }],
+  );
+  expect(made.accessKeys).toEqual(["KEY1"]);
+  expect(made.credentials).toEqual([
+    { accessKey: "KEY1", name: "docs-ci-run-key1", deleted: false },
+  ]);
+  learn(
+    made,
+    "DeletePATRecord",
+    { deletePATRecord: null },
+    { accessKey: "KEY1" },
+  );
+  expect(made.credentials[0].deleted).toBe(true);
+});
+
+test("learns a new allow list and a fork, not a change of a list", () => {
+  const made = fresh();
+  learn(made, "ConfigureIPAllowList", { configureIPAllowList: { listId: 41 } });
+  learn(
+    made,
+    "ConfigureIPAllowList",
+    { configureIPAllowList: { listId: 41 } },
+    {
+      listId: 41,
+    },
+  );
+  learn(made, "CreateServiceFork", {
+    createService: { service: { id: "fork1" } },
+  });
+  expect(made.listIds).toEqual([41]);
+  expect(made.forkIds).toEqual(["fork1"]);
+});
