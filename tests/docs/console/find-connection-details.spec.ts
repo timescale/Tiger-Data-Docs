@@ -1,5 +1,6 @@
 import {
   bindPage,
+  escapeRegExp,
   expect,
   expectPath,
   openProject,
@@ -14,6 +15,7 @@ const doc = bindPage("src/content/docs/integrate/find-connection-details.mdx", {
       "the controls that show the IDs, the arrows of the project switcher and the dots of a service, have no name that a test can find",
   },
 });
+const SERVICE_INFO = doc.label("Service Info");
 const CONNECT = doc.label("Connect");
 const CONNECTION_GUIDE = doc.label("Connection guide");
 const FORGOT_PASSWORD = doc.label("Forgot your password?");
@@ -26,6 +28,14 @@ test("the connection guide of a service shows its connection details", async ({
 }) => {
   await openProject(page);
   await selectService(page, service);
+  // `Service Info` > `Connect` > `Connection guide`. The status of the service, such as `Ready`,
+  // can follow the heading in the same element. The match is case-sensitive, so a heading with
+  // other capital letters fails the test.
+  await expect(
+    page
+      .getByText(new RegExp(`^${escapeRegExp(SERVICE_INFO)}(?![a-z])`))
+      .first(),
+  ).toBeVisible();
   await expect(page.getByText(CONNECT, { exact: true })).toBeVisible();
   await page
     .getByRole("button", { name: CONNECTION_GUIDE, exact: true })
