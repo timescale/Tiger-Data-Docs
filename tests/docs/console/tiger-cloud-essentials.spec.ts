@@ -3,7 +3,9 @@
 // What the tests prove, and how:
 // - The Tiger Console tab loads the sample data: the import of Console takes a small file with the
 //   name and the columns of each sample file, makes crypto_ticks a hypertable on `time`, and loads
-//   the rows. This test runs first, and drops the two tables at the end.
+//   the rows, with the names of the header as the column names. For the assets file, the test
+//   turns on `Skip CSV headers`, as the page says. This test runs first, and drops the two tables
+//   at the end.
 // - The psql tab loads the sample data: the page's connection command, the two tables, direct
 //   compress and the two \COPY statements, in the terminal of a reader, then a quick look.
 // - Continuous aggregates: the page's view, refresh policy and query (the test runs them in psql:
@@ -234,8 +236,9 @@ const SAMPLE =
 test.use({ allowedMutations: ["SetReplicaCount", "ToggleDataTieringInput"] });
 
 // Import one file with the steps of the Console tab: `Actions` > `Import data` > `Import from
-// your computer`, the file, `Next step`, the table name, the partition column when there is one,
-// and `Continue`. It returns when `Process file` shows.
+// your computer`, the file, `Skip CSV headers` on when the page says it is off for the file,
+// `Next step`, the table name, the partition column when there is one, and `Continue`. It returns
+// when `Process file` shows.
 //
 // Each import starts on the page of the service, by its URL, not from the services list. A reader
 // who repeats the process is on the service already. And just after the read scaling spec, the
@@ -246,7 +249,7 @@ async function importFile(
   service: TestService,
   file: string,
   table: string,
-  partition: boolean,
+  { partition, headerOff }: { partition: boolean; headerOff: boolean },
 ): Promise<void> {
   const region = (label: string) =>
     page.getByRole("region", { name: new RegExp(escapeRegExp(label)) });
@@ -263,8 +266,8 @@ async function importFile(
   await upload.locator('input[type="file"]').setInputFiles(file);
   for (const setting of [DETECTED_FILE_TYPE, SKIP_HEADERS, DELIMITER])
     await expect(upload.getByText(setting, { exact: true })).toBeVisible();
-  // The defaults that the page tells the reader to leave, for this file. Each check is soft: the
-  // run then says which default differs, and also goes on to show its effect on the rows.
+  // The defaults that the page tells the reader to leave, for this file. These checks are soft:
+  // the run then says which default differs, and also goes on to show its effect on the rows.
   const name = basename(file);
   await expect
     .soft(
@@ -272,9 +275,27 @@ async function importFile(
       `${name}: \`Detected file type\` is CSV`,
     )
     .toBeVisible();
-  await expect
-    .soft(upload.getByRole("checkbox"), `${name}: \`Skip CSV headers\` is on`)
-    .toBeChecked();
+  const skipHeaders = upload.getByRole("checkbox");
+  if (headerOff) {
+    // The page says that `Skip CSV headers` is off for this file, and to turn it on. When it is on
+    // already, the page step is out of date. The switch draws over its checkbox, so the click
+    // goes to the label that holds both, as the click of a reader does.
+    await expect(
+      skipHeaders,
+      `${name}: \`Skip CSV headers\` is off, as the page says`,
+    ).not.toBeChecked();
+    await upload
+      .locator("label")
+      .filter({ has: page.getByRole("checkbox") })
+      .click();
+    await expect(
+      skipHeaders,
+      `${name}: \`Skip CSV headers\` is on`,
+    ).toBeChecked();
+  } else
+    await expect
+      .soft(skipHeaders, `${name}: \`Skip CSV headers\` is on`)
+      .toBeChecked();
   // The field shows the comma as its value or as its placeholder.
   const delimiter = upload.getByRole("textbox");
   await expect
@@ -350,9 +371,9 @@ test.describe("the Tiger Console tab of Upload data into a hypertable", () => {
       [host],
     );
     const check = (sql: string) => terminal.rows("DOCS_TEST_SERVICE_URL", sql);
-    // `Process file` queues the import. Wait until the table has rows, then compare the count
-    // with the rows of the file. The import loads a file in one go. When the count differs, say
-    // how many rows hold the names of the header, and how many of those names are column names.
+    // `Process file` queues the import. Wait until the table has rows: the import loads a file in
+    // one go. Then the table must hold the rows of the file, no row that holds the names of the
+    // header, and the names of the header as its column names. The error gives the three counts.
     // The rows are the test's own, so these counts tell nothing else.
     const loaded = async (table: string, csv: string) => {
       const header = csv.split("\n")[0].split(",");
@@ -366,17 +387,17 @@ test.describe("the Tiger Console tab of Upload data into a hypertable", () => {
         })
         .toBeGreaterThan(0);
       const loadedRows = await count();
-      if (loadedRows === rows) return;
       const names = header.map((column) => `'${column}'`).join(", ");
       const headerRows = await check(
         `SELECT 1 FROM ${table} t WHERE ARRAY(SELECT value FROM json_each_text(row_to_json(t))) @> ARRAY[${names}]`,
       );
       const columns = await check(
-        `SELECT 1 FROM information_schema.columns WHERE table_name = '${table}' AND column_name IN (${names})`,
+        `SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = '${table}' AND column_name IN (${names})`,
       );
-      throw new Error(
-        `${table} holds ${loadedRows} rows, not the ${rows} rows of the file. ${headerRows} of them hold the names of the header, and ${columns} of the ${header.length} names of the header are column names`,
-      );
+      if (loadedRows !== rows || headerRows || columns !== header.length)
+        throw new Error(
+          `${table} holds ${loadedRows} rows, and the file has ${rows}. ${headerRows} of them hold the names of the header, and ${columns} of the ${header.length} names of the header are column names`,
+        );
     };
     try {
       const ticks = testInfo.outputPath(TICK_FILE);
@@ -384,7 +405,10 @@ test.describe("the Tiger Console tab of Upload data into a hypertable", () => {
       const assets = testInfo.outputPath(ASSET_FILE);
       writeFileSync(assets, ASSET_ROWS);
 
-      await importFile(page, service, ticks, CRYPTO_TICKS, true);
+      await importFile(page, service, ticks, CRYPTO_TICKS, {
+        partition: true,
+        headerOff: false,
+      });
       await loaded(CRYPTO_TICKS, TICK_ROWS);
       expect(
         await check(
@@ -393,7 +417,10 @@ test.describe("the Tiger Console tab of Upload data into a hypertable", () => {
         "the import makes crypto_ticks a hypertable",
       ).toBe(1);
 
-      await importFile(page, service, assets, CRYPTO_ASSETS, false);
+      await importFile(page, service, assets, CRYPTO_ASSETS, {
+        partition: false,
+        headerOff: true,
+      });
       await loaded(CRYPTO_ASSETS, ASSET_ROWS);
     } finally {
       await check(
