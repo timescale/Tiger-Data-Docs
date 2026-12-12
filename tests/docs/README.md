@@ -430,3 +430,142 @@ test:
 On the cloud target there is no machine. A page with a machine and `cloud` in its products runs its
 `sql` fences on the Tiger Cloud service, in one psql, and skips its shell fences,
 with the reason. A page with variants runs on its machines only.
+
+## Console tests
+
+A procedure in Tiger Cloud Console is prose ("Click `Settings`"), not a code fence, so its test is a
+Playwright spec in `tests/docs/console/`: one spec for each page or partial. `pnpm test:docs` does not
+run these specs and starts no browser.
+
+### Run the Console tests
+
+You need the Console account of the doc tests, which logs in with a password (an account with SSO
+cannot), and an API key of its project. Put the values in `tests/docs/.auth/console.env`, which git
+ignores. The docs team fills the file from its password manager, for example with
+`op inject -i <TEMPLATE> -o tests/docs/.auth/console.env --file-mode 0600`.
+
+```bash
+CONSOLE_EMAIL=<EMAIL>
+CONSOLE_PASSWORD=<PASSWORD>
+TIGER_PUBLIC_KEY=<PUBLIC_KEY>
+TIGER_SECRET_KEY=<SECRET_KEY>
+DOCTEST_PROJECT_ID=<PROJECT_ID>
+```
+
+A variable in the environment wins over the file. Then:
+
+```bash
+pnpm exec playwright install chromium   # once, the browser of the pinned Playwright
+pnpm test:console                       # all specs
+pnpm test:console -g privatelink        # only the specs with "privatelink" in the name
+pnpm test:console --headed              # show the browser
+pnpm test:console --list                # load the specs and check their labels, with no browser
+```
+
+- The first run logs in with the password and saves the session to `tests/docs/.auth/state.json`.
+  A later run uses the saved session while Console accepts it, and logs in again when it does not.
+- Each run creates one service through the API: the smallest size, in `us-east-1`, named
+  `docs-ci-` and eight random characters. It takes about one minute, and the teardown deletes it,
+  with its HA replicas and read replica sets. A spec selects the service by its exact name, and
+  the run refuses a service whose name does not start with `docs-ci-`: the project holds services
+  that other people use. The specs run one at a time.
+- `--project console` or `-g <name>` runs only some specs.
+- To keep one service while you write a spec, create a `docs-ci-` service and set
+  `DOCS_TEST_CONSOLE_SERVICE` to its name. The run uses it and does not delete it. Delete it when
+  you finish.
+- `DOCS_TEST_CONSOLE_TRACE=on` records a trace of each test in `tests/docs/test-results/console/`.
+  Open one with `pnpm exec playwright show-trace <TRACE_ZIP>`. A trace holds the session cookies, the
+  request headers and the text of each page: do not share it or commit it. CI refuses the variable.
+
+### Write a Console spec
+
+Bind the spec to its page with `bindPage` of `console.ts`. `doc.label()` returns the label, for a
+locator. It fails the spec when Playwright loads it, before a browser starts, if the page and the
+partials that it renders do not show that exact text in code font. So when the page renames a
+control, the spec fails until it uses the new name, and when Console renames the control, the
+locator fails. Call `bindPage` and `doc.label()` at the top of the spec: in a test body, they fail.
+
+`bindPage` also takes what the spec does with each procedure of the page: the procedures that its
+tests run (`covers`), and the procedures that no test runs, each with the reason (`skips`). A
+procedure is a `NumberedList`, named by the heading above it, as a reader sees it, and by its tab
+when the heading is outside the tabs: `"Manage forks > Tiger CLI"` (`tests/docs/lib/procedures.ts`).
+A heading alone names all its tabs. When the page has a procedure that the spec does not name, the
+spec fails as it loads, with the page, the procedure and what to add, so `pnpm test:console --list`
+fails on the pull request. Each skip becomes a skipped test, with the procedure and the reason in
+its title. A part of a covered procedure that no test runs, or an instruction outside a procedure,
+is a `test.skip("<what>: <reason>", () => {})` at the end of the spec: never only a comment.
+
+```ts
+import { bindPage, expect, expectPath, openProject, test } from "./console.ts";
+
+const doc = bindPage("src/content/docs/integrate/find-connection-details.mdx", {
+  covers: ["Create client credentials"],
+  skips: { "Find your project and service ID": "the controls that show the IDs have no name" },
+});
+const SETTINGS = doc.label("Settings");
+const CREATE_CREDENTIALS = doc.label("Create credentials");
+
+test("the project settings have the control that creates client credentials", async ({ page }) => {
+  await openProject(page);
+  await page.getByRole("tab", { name: SETTINGS, exact: true }).click();
+  await expectPath(page, /^\/projects\/<project>\/settings$/);
+  await expect(page.getByRole("button", { name: CREATE_CREDENTIALS, exact: true })).toBeEnabled();
+});
+```
+
+A module that several specs share binds a page with `bindLabels` of `lib/labels.ts`: labels and
+fences only.
+
+- Use `test` and the helpers of `console.ts`: `openProject`, `selectService` (the run's service, by
+  its exact name), `openSqlEditor` (it checks that the editor runs on the run's service), and
+  `expectPath`.
+- A statement that the page shows in a `sql` fence comes from `doc.fence("SELECT ...")`, which
+  fails the spec as it loads when no fence of the page has that statement.
+- Find controls by role and accessible name, and use web-first assertions. Do not use fixed waits
+  such as `waitForTimeout`.
+- The repository and the logs of CI are public, and Console shows emails, connection strings and
+  keys. Assert with `toBeVisible`, `toBeEnabled` or `toBeChecked` on a locator that names the expected
+  text: these print the locator, not the page. Do not use `toHaveText` or `toContainText` on text
+  that Console shows. Check a query by its row count, with a query that returns a row only when the
+  check passes.
+- The page fixture refuses each Console API call that writes, before it leaves the browser, and
+  fails the test with the name of the call. Two kinds of call are allowed for every spec
+  (`guard.ts`): the layout preference of the user, and the statements of the SQL editor.
+
+Each weekday, the nightly workflow runs the Console tests in the job `console`, with the secrets of
+the GitHub environment `doc-tests-cloud`. To run only the Console tests by hand:
+
+```bash
+gh workflow run doc-tests-nightly.yml -f target=console
+```
+
+#### Screenshots of failed Console tests
+
+The jobs upload no trace and no video: a trace holds the session cookies and the request bodies.
+In CI, Playwright takes a screenshot of each failed test. After the tests, the job packs the
+screenshots into one zip with AES-256 encryption (`console/pack-screenshots.sh`, with 7-Zip from
+`mise.toml`), deletes the PNG files, and uploads only the zip, as the artifact
+`console-screenshots-aws`, for 7 days. The password is the secret `DOCS_TEST_ARTIFACT_PASSWORD` of
+the environment `doc-tests-cloud`. Without it, the job uploads
+nothing, and a notice says so. The artifacts of this repository are public: the encryption is what
+keeps the screenshots private.
+
+To open an archive, download it from the run page, then:
+
+- macOS: `7zz x <ARCHIVE>.zip` (`CI=1 mise install 7zip` installs it), Keka, or The Unarchiver.
+  Archive Utility, which opens a zip in Finder, cannot open an AES-256 zip.
+- Windows: 7-Zip or WinRAR. File Explorer may not open an AES-256 zip.
+- Linux: `7zz x <ARCHIVE>.zip`.
+
+To check this path with no real failure, a manual run can make one harmless test fail on purpose
+in each Console job (`console/fail-on-purpose.spec.ts`): it opens the services list and fails, so
+the archive holds a screenshot of Console.
+
+```bash
+gh workflow run doc-tests-nightly.yml -f target=console -f fail_on_purpose=true
+```
+
+A screenshot shows what Console showed when the test failed: an email address, a connection
+string, a host name with the ID of the project, or a key can be on it. Treat the opened files as
+secrets: do not commit them, paste them in an issue or a chat, or keep them after you have read
+them.
