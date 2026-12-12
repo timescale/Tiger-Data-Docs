@@ -3,9 +3,10 @@
 // What the tests prove, and how:
 // - The Tiger Console tab loads the sample data: the import of Console takes a small file with the
 //   name and the columns of each sample file, makes crypto_ticks a hypertable on `time`, and loads
-//   the rows, with the names of the header as the column names. For the assets file, the test
-//   turns on `Skip CSV headers`, as the page says. This test runs first, and drops the two tables
-//   at the end.
+//   the rows, with no row that holds the header. crypto_ticks gets the names of the header as
+//   its column names. For the assets file, the test turns on `Skip CSV headers`, and the table
+//   gets the names `column_0` and `column_1`, as the page says. This test runs first, and drops
+//   the two tables at the end.
 // - The psql tab loads the sample data: the page's connection command, the two tables, direct
 //   compress and the two \COPY statements, in the terminal of a reader, then a quick look.
 // - Continuous aggregates: the page's view, refresh policy and query (the test runs them in psql:
@@ -76,6 +77,8 @@ const HYPERTABLE_PARTITION = doc.label("Hypertable partition");
 const TIME = doc.label("time");
 const PROCESS_FILE = doc.label("Process file");
 const CRYPTO_ASSETS = doc.label("crypto_assets");
+// The names that `Column mapping` gives the two columns of the assets file.
+const ASSET_COLUMNS = [doc.label("column_0"), doc.label("column_1")];
 
 // "Upload a file using Tiger Console" has the same steps for a CSV file from a local machine. The
 // test of the Console tab runs them, so its labels must be on that page too.
@@ -106,6 +109,7 @@ for (const label of [
   COLUMN_MAPPING,
   HYPERTABLE_PARTITION,
   PROCESS_FILE,
+  ...ASSET_COLUMNS,
   "Continue",
 ])
   importPage.label(label);
@@ -249,7 +253,11 @@ async function importFile(
   service: TestService,
   file: string,
   table: string,
-  { partition, headerOff }: { partition: boolean; headerOff: boolean },
+  {
+    partition,
+    headerOff,
+    mapping,
+  }: { partition: boolean; headerOff: boolean; mapping?: string[] },
 ): Promise<void> {
   const region = (label: string) =>
     page.getByRole("region", { name: new RegExp(escapeRegExp(label)) });
@@ -318,6 +326,11 @@ async function importFile(
   await expect(
     destination.getByText(COLUMN_MAPPING, { exact: true }),
   ).toBeVisible();
+  // The names under `Table column`, when the page gives them.
+  for (const column of mapping ?? [])
+    await expect(
+      destination.getByRole("cell", { name: column, exact: true }),
+    ).toBeVisible();
   if (partition) {
     // The header of the column is `Hypertable partition *`. The row of `time` has a switch. The
     // switch draws over its checkbox, so the click goes to the label that holds both, as the
@@ -373,9 +386,9 @@ test.describe("the Tiger Console tab of Upload data into a hypertable", () => {
     const check = (sql: string) => terminal.rows("DOCS_TEST_SERVICE_URL", sql);
     // `Process file` queues the import. Wait until the table has rows: the import loads a file in
     // one go. Then the table must hold the rows of the file, no row that holds the names of the
-    // header, and the names of the header as its column names. The error gives the three counts.
-    // The rows are the test's own, so these counts tell nothing else.
-    const loaded = async (table: string, csv: string) => {
+    // header, and the column names that the page gives. The error gives the three counts. The
+    // rows are the test's own, so these counts tell nothing else.
+    const loaded = async (table: string, csv: string, names: string[]) => {
       const header = csv.split("\n")[0].split(",");
       const rows = csv.trim().split("\n").length - 1;
       const count = () => check(`SELECT 1 FROM ${table}`).catch(() => 0);
@@ -387,16 +400,17 @@ test.describe("the Tiger Console tab of Upload data into a hypertable", () => {
         })
         .toBeGreaterThan(0);
       const loadedRows = await count();
-      const names = header.map((column) => `'${column}'`).join(", ");
+      const quoted = (list: string[]) =>
+        list.map((item) => `'${item}'`).join(", ");
       const headerRows = await check(
-        `SELECT 1 FROM ${table} t WHERE ARRAY(SELECT value FROM json_each_text(row_to_json(t))) @> ARRAY[${names}]`,
+        `SELECT 1 FROM ${table} t WHERE ARRAY(SELECT value FROM json_each_text(row_to_json(t))) @> ARRAY[${quoted(header)}]`,
       );
       const columns = await check(
-        `SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = '${table}' AND column_name IN (${names})`,
+        `SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = '${table}' AND column_name IN (${quoted(names)})`,
       );
-      if (loadedRows !== rows || headerRows || columns !== header.length)
+      if (loadedRows !== rows || headerRows || columns !== names.length)
         throw new Error(
-          `${table} holds ${loadedRows} rows, and the file has ${rows}. ${headerRows} of them hold the names of the header, and ${columns} of the ${header.length} names of the header are column names`,
+          `${table} holds ${loadedRows} rows, and the file has ${rows}. ${headerRows} of them hold the names of the header, and ${columns} of the ${names.length} column names of the page are column names of the table`,
         );
     };
     try {
@@ -409,7 +423,12 @@ test.describe("the Tiger Console tab of Upload data into a hypertable", () => {
         partition: true,
         headerOff: false,
       });
-      await loaded(CRYPTO_TICKS, TICK_ROWS);
+      // The tick file has a header that Console finds: its names are the column names.
+      await loaded(
+        CRYPTO_TICKS,
+        TICK_ROWS,
+        TICK_ROWS.split("\n")[0].split(","),
+      );
       expect(
         await check(
           `SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_name = '${CRYPTO_TICKS}'`,
@@ -420,8 +439,9 @@ test.describe("the Tiger Console tab of Upload data into a hypertable", () => {
       await importFile(page, service, assets, CRYPTO_ASSETS, {
         partition: false,
         headerOff: true,
+        mapping: ASSET_COLUMNS,
       });
-      await loaded(CRYPTO_ASSETS, ASSET_ROWS);
+      await loaded(CRYPTO_ASSETS, ASSET_ROWS, ASSET_COLUMNS);
     } finally {
       await check(
         `DROP TABLE IF EXISTS ${CRYPTO_TICKS}, ${CRYPTO_ASSETS}`,
