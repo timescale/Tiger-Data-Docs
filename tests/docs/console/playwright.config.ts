@@ -104,7 +104,9 @@ export default defineConfig<{ serviceKey: ServiceKey }>({
   use: {
     baseURL: CONSOLE_URL,
     viewport: { width: 1440, height: 900 },
-    actionTimeout: 20_000,
+    // A click on a link waits for the navigation that it starts. The first page of a run can
+    // take more than 20 seconds to load on the runner, so a click gets the time of a navigation.
+    actionTimeout: 60_000,
     navigationTimeout: 60_000,
     trace: trace ? "on" : "off",
     screenshot: process.env.CI ? "only-on-failure" : "off",
