@@ -3,10 +3,9 @@
 // terminal: Windows has no pseudo-terminal that the bridge can open, and a command that reads its
 // answers from stdin does not need one.
 //
-// The prompt matching follows lib/pty-driver.py of timescale/doc-tester (Apache-2.0): each answer
-// is typed when its prompt text appears in the new output. A prompt that no answer covers stops
-// the command, and the wait fails when no output comes for `idleMs`. Any output restarts that
-// clock, so a slow download does not look like a prompt.
+// This class types each answer when its prompt text appears in the new output. A prompt that no
+// answer covers stops the command, and the wait fails when no output comes for `idleMs`. Any
+// output restarts that clock, so a slow download does not look like a prompt.
 
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { fileURLToPath } from "node:url";
