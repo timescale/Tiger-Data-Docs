@@ -1,6 +1,9 @@
 // The test runs on the "replicas" service of the run, after the HA and read scaling specs.
 //
-// What the test proves, and how:
+// What the tests prove, and how:
+// - The Tiger Console tab loads the sample data: the import of Console takes a small file with the
+//   name and the columns of each sample file, makes crypto_ticks a hypertable on `time`, and loads
+//   the rows. This test runs first, and drops the two tables at the end.
 // - The psql tab loads the sample data: the page's connection command, the two tables, direct
 //   compress and the two \COPY statements, in the terminal of a reader, then a quick look.
 // - Continuous aggregates: the page's view, refresh policy and query (the test runs them in psql:
@@ -12,7 +15,8 @@
 // Each procedure, or part of one, that no test runs is a named skip with its reason: in the
 // bindPage call, and at the end of this file.
 
-import type { Locator } from "@playwright/test";
+import { writeFileSync } from "node:fs";
+import type { Locator, Page } from "@playwright/test";
 import {
   bindPage,
   clickAndWaitFor,
@@ -30,7 +34,7 @@ import {
   removeHaReplica,
   type HaLabels,
 } from "./high-availability.ts";
-import { connection, databasePassword } from "./service.ts";
+import { connection, databasePassword, type TestService } from "./service.ts";
 import { ConsoleTerminal } from "./terminal.ts";
 
 const doc = bindPage(
@@ -48,6 +52,39 @@ const doc = bindPage(
     },
   },
 );
+
+// The Console tab of "Upload data into a hypertable".
+const ACTIONS = doc.label("Actions");
+const IMPORT_DATA = doc.label("Import data");
+const IMPORT_FILES = doc.label("Import Files");
+const FROM_COMPUTER = doc.label("Import from your computer");
+const UPLOAD_FILE = doc.label("Upload file from your computer");
+const DETECTED_FILE_TYPE = doc.label("Detected file type");
+const SKIP_HEADERS = doc.label("Skip CSV headers");
+const DELIMITER = doc.label("Set CSV delimiter");
+const NEXT_STEP = doc.label("Next step");
+const DESTINATION = doc.label("Select destination table");
+const NEW_TABLE = doc.label("Create a new table for your data");
+const TABLE = doc.label("Table");
+const COLUMN_MAPPING = doc.label("Column mapping");
+const HYPERTABLE_PARTITION = doc.label("Hypertable partition");
+const TIME = doc.label("time");
+const PROCESS_FILE = doc.label("Process file");
+const CRYPTO_ASSETS = doc.label("crypto_assets");
+
+// Small files with the names and the columns of the sample data, which the test writes.
+const TICK_FILE = "tutorial_sample_tick.csv";
+const TICK_ROWS = `time,symbol,price,day_volume
+2026-01-14 23:59:00+00,ADA/USD,0.414214,
+2026-01-14 23:58:00+00,BTC/USD,42000.5,1000
+2026-01-14 23:57:00+00,ETH/USD,2500.25,
+`;
+const ASSET_FILE = "tutorial_sample_assets.csv";
+const ASSET_ROWS = `symbol,name
+BTC/USD,Bitcoin USD
+ETH/USD,Ethereum USD
+ADA/USD,Cardano USD
+`;
 
 // The psql tab.
 const CONNECT = doc.fence(
@@ -159,6 +196,120 @@ const SAMPLE =
 
 // Each change is to the run's own service only (guard.ts).
 test.use({ allowedMutations: ["SetReplicaCount", "ToggleDataTieringInput"] });
+
+// Import one file with the steps of the Console tab: `Actions` > `Import data` > `Import from
+// your computer`, the file, `Next step`, the table name, the partition column when there is one,
+// and `Continue`. It returns when `Process file` shows.
+async function importFile(
+  page: Page,
+  service: TestService,
+  file: string,
+  table: string,
+  partition: boolean,
+): Promise<void> {
+  const region = (label: string) =>
+    page.getByRole("region", { name: new RegExp(escapeRegExp(label)) });
+  await openProject(page);
+  await selectService(page, service);
+  await page.getByRole("tab", { name: ACTIONS, exact: true }).click();
+  await page.getByRole("link", { name: IMPORT_DATA, exact: true }).click();
+  await expect(page.getByText(IMPORT_FILES, { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: FROM_COMPUTER, exact: true }).click();
+  // The page says to leave the settings of the file as they are.
+  const upload = region(UPLOAD_FILE);
+  await upload.locator('input[type="file"]').setInputFiles(file);
+  for (const setting of [DETECTED_FILE_TYPE, SKIP_HEADERS, DELIMITER])
+    await expect(upload.getByText(setting, { exact: true })).toBeVisible();
+  await upload.getByRole("button", { name: NEXT_STEP, exact: true }).click();
+  const destination = region(DESTINATION);
+  await expect(
+    destination.getByRole("radio", { name: NEW_TABLE, exact: true }),
+  ).toBeChecked();
+  await expect(destination.getByText(TABLE, { exact: true })).toBeVisible();
+  // The field of `Table` holds the name of the file. Console names the field table_name.
+  await destination.getByRole("textbox", { name: "table_name" }).fill(table);
+  await expect(
+    destination.getByText(COLUMN_MAPPING, { exact: true }),
+  ).toBeVisible();
+  if (partition) {
+    // The header of the column is `Hypertable partition *`. The row of `time` has the checkbox.
+    await expect(
+      destination.getByRole("columnheader", {
+        name: new RegExp(`^${escapeRegExp(HYPERTABLE_PARTITION)}`),
+      }),
+    ).toBeVisible();
+    await destination
+      .getByRole("row")
+      .filter({ has: page.getByRole("cell", { name: TIME, exact: true }) })
+      .getByRole("checkbox")
+      .check();
+  }
+  await clickAndWaitFor(
+    page,
+    destination.getByRole("button", { name: CONTINUE, exact: true }),
+    "CreateFileImport",
+  );
+  await expect(region(PROCESS_FILE)).toBeVisible();
+}
+
+// The Console tab and the psql tab are alternatives that make the same tables. This test runs
+// first, and drops its tables at the end, also after a failure.
+test.describe("the Tiger Console tab of Upload data into a hypertable", () => {
+  // The import uploads the file, makes the schema of the table, and starts the import. Each
+  // mutation must name the run's own service (guard.ts).
+  test.use({
+    allowedMutations: [
+      "GeneratePresignedURL",
+      "CreateSchema",
+      "CreateFileImport",
+    ],
+  });
+
+  test("import the two sample files with the import of Console", async ({
+    page,
+    service,
+  }, testInfo) => {
+    test.setTimeout(900_000);
+    const { url, host } = await connection(service);
+    const terminal = await ConsoleTerminal.open(
+      { DOCS_TEST_SERVICE_URL: url },
+      [host],
+    );
+    const check = (sql: string) => terminal.rows("DOCS_TEST_SERVICE_URL", sql);
+    // `Process file` queues the import. Wait until the rows are in the table.
+    const loaded = (table: string, rows: number) =>
+      expect
+        .poll(() => check(`SELECT 1 FROM ${table}`).catch(() => 0), {
+          message: `the import loads the ${rows} rows of ${table}`,
+          timeout: 600_000,
+          intervals: [10_000],
+        })
+        .toBe(rows);
+    try {
+      const ticks = testInfo.outputPath(TICK_FILE);
+      writeFileSync(ticks, TICK_ROWS);
+      const assets = testInfo.outputPath(ASSET_FILE);
+      writeFileSync(assets, ASSET_ROWS);
+
+      await importFile(page, service, ticks, CRYPTO_TICKS, true);
+      await loaded(CRYPTO_TICKS, 3);
+      expect(
+        await check(
+          `SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_name = '${CRYPTO_TICKS}'`,
+        ),
+        "the import makes crypto_ticks a hypertable",
+      ).toBe(1);
+
+      await importFile(page, service, assets, CRYPTO_ASSETS, false);
+      await loaded(CRYPTO_ASSETS, 3);
+    } finally {
+      await check(
+        `DROP TABLE IF EXISTS ${CRYPTO_TICKS}, ${CRYPTO_ASSETS}`,
+      ).catch(() => {});
+      await terminal.close();
+    }
+  });
+});
 
 test("load the sample data, aggregate it, tier it, and add an HA replica", async ({
   page,
@@ -363,6 +514,3 @@ test.afterEach(async ({ page, service }) => {
   await openServiceOverview(page, service);
   await removeHaReplica(page, service, ha);
 });
-
-// The parts of covered procedures, and the instructions outside a procedure, that no test runs.
-test.skip("Upload data into a hypertable, the Tiger Console tab: the page says Upload Files, Upload your files, CSV, Upload .CSV, Table and Hypertable partition, but Console now offers Import from your computer, Upload file from your computer, Select destination table and Process file. The page must change first", () => {});

@@ -659,7 +659,8 @@ fences only.
   - Put back in the test and after a failure: the HA replica (`ha-high-availability`,
     `tiger-cloud-essentials`), the read replica set (`ha-read-scaling`), the pooler and its role
     (`connection-pooling`), the IP allow list (`security-ip-allow-list`), a paused service
-    (`service-management`), and passwordless access (`security-passwordless-access`).
+    (`service-management`), passwordless access (`security-passwordless-access`), and the two
+    tables of the import of Console, which the psql tab makes again (`tiger-cloud-essentials`).
   - Put back in the test only: the compute size (`change-resources`), the environment
     (`service-management`), and the `conditions` table, which `quickstart-5-minutes` drops before
     and after.
