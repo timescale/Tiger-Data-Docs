@@ -1,6 +1,10 @@
 // The Tiger Cloud services of a Console run. A setup creates each through the API (lib/cloud.ts),
 // the specs open it in Console by its exact name, and its teardown deletes it.
 //
+// A run has two services, so that the long replica specs run beside the others:
+// - "main": the specs that read, and the specs that change the service itself.
+// - "replicas": the specs that add an HA replica or a read replica set.
+//
 // The project holds services that other people use. So a spec gets a service only from
 // readService(), which refuses a name that does not start with docs-ci-, and lib/cloud.ts deletes
 // only such a service.
@@ -16,13 +20,13 @@ import {
   readCredentials,
 } from "../lib/cloud.ts";
 
-// The key of a service of the run. The config sets it for each project.
-export type ServiceKey = "main";
+export type ServiceKey = "main" | "replicas";
 
 // The variable that names an existing docs-ci- service for each key. The run uses that service
 // and does not delete it: a developer keeps one service while writing a spec.
 const REUSE: Record<ServiceKey, string> = {
   main: "DOCS_TEST_CONSOLE_SERVICE",
+  replicas: "DOCS_TEST_CONSOLE_REPLICA_SERVICE",
 };
 
 export interface TestService {
