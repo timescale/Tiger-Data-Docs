@@ -234,6 +234,11 @@ test.use({ allowedMutations: ["SetReplicaCount", "ToggleDataTieringInput"] });
 // Import one file with the steps of the Console tab: `Actions` > `Import data` > `Import from
 // your computer`, the file, `Next step`, the table name, the partition column when there is one,
 // and `Continue`. It returns when `Process file` shows.
+//
+// Each import starts on the page of the service, by its URL, not from the services list. A reader
+// who repeats the process is on the service already. And just after the read scaling spec, the
+// services list did not show the name of the service for a minute. Many other specs select the
+// service in the list, and the next test of this spec does too.
 async function importFile(
   page: Page,
   service: TestService,
@@ -243,8 +248,7 @@ async function importFile(
 ): Promise<void> {
   const region = (label: string) =>
     page.getByRole("region", { name: new RegExp(escapeRegExp(label)) });
-  await openProject(page);
-  await selectService(page, service);
+  await openServiceOverview(page, service);
   await page.getByRole("tab", { name: ACTIONS, exact: true }).click();
   await page.getByRole("link", { name: IMPORT_DATA, exact: true }).click();
   await expect(page.getByText(IMPORT_FILES, { exact: true })).toBeVisible();
