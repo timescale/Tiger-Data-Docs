@@ -1,6 +1,9 @@
-// The checks of a sql fence: what its `expect` says about the result of psql. sql.spec.ts runs the
-// fences of a page in one psql (lib/psql-session.ts).
+// The checks of a sql fence: what its `expect` says about the result of psql. sql.spec.ts and the
+// cloud target of shell.spec.ts run the fences of a page in one psql (lib/psql-session.ts). A sql
+// fence of a machine page that does not go to the terminal of the reader runs in a psql of its own
+// (runSqlStep).
 
+import type { Result } from "./db.ts";
 import { errorMessages, messages } from "./psql-error.ts";
 import type { FenceResult } from "./psql-session.ts";
 import type { StepKind } from "./extract.ts";
@@ -52,4 +55,31 @@ export function checkFence(
         `the statement succeeded, but psql printed no ${severity} that contains "${text}"${output(result.stderr)}`,
       );
   }
+}
+
+type Psql = (args: string[], input?: string) => Promise<Result>;
+
+// Run a fence in a psql of its own, and check it. A row check goes to psql with -c, so that the
+// query needs no final semicolon, and ROW_COUNT is the number of rows that it returned.
+export async function runSqlStep(
+  psql: Psql,
+  step: { kind: StepKind; text: string; error?: string; warning?: string; notice?: string },
+): Promise<void> {
+  if (step.kind === "rows" || step.kind === "no-rows") {
+    const result = await psql([
+      "-tA",
+      "-c",
+      step.text,
+      "-c",
+      "\\echo DOCS_TEST_ROW_COUNT=:ROW_COUNT",
+    ]);
+    const count = /DOCS_TEST_ROW_COUNT=(\d+)/.exec(result.stdout);
+    checkFence(step, {
+      ...result,
+      stdout: result.stdout.replace(/DOCS_TEST_ROW_COUNT=\d+\s*$/, ""),
+      rows: Number(count?.[1] ?? NaN),
+    });
+    return;
+  }
+  checkFence(step, { ...(await psql(["-f", "-"], step.text)), rows: NaN });
 }

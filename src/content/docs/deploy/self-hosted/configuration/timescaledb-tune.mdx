@@ -3,10 +3,13 @@ title: TimescaleDB tuning tool
 description: Use timescaledb-tune to automatically configure your TimescaleDB instance based on your system's resources
 products: [self_hosted]
 keywords: [configuration, settings, timescaledb-tune]
+test:
+  machine: timescaledb
+  vars: { PATH_TO_POSTGRESQL_CONF: /home/postgres/pgdata/data/postgresql.conf }
 ---
 
 import * as C from "@constants";
-import TestPlan from "@components/TestPlan.astro";
+import TestOnly from "@components/TestOnly.astro";
 
 To help make configuring {C.TIMESCALE_DB} a little easier, you can use the [`timescaledb-tune`](https://github.com/timescale/timescaledb-tune)
 tool. This tool handles setting the most common parameters to good values based
@@ -16,15 +19,31 @@ dependency, so if you installed {C.TIMESCALE_DB} from a binary release (includin
 Docker), you should already have access to the tool. Alternatively, you can use
 the `go install` command to install it:
 
+<TestOnly>
+The page assumes a Go toolchain. `go install` gets the newer toolchain that the module needs.
+
+```bash user=root
+apt-get update -qq
+apt-get install -y -qq golang-1.23-go > /dev/null
+ln -s /usr/lib/go-1.23/bin/go /usr/local/bin/go
+```
+</TestOnly>
+
 ```bash
 go install github.com/timescale/timescaledb-tune/cmd/timescaledb-tune@latest
 ```
+
+<TestOnly>
+```bash
+~/go/bin/timescaledb-tune --version
+```
+</TestOnly>
 
 The `timescaledb-tune` tool reads your system's `postgresql.conf` file and
 offers interactive suggestions for your settings. Here is an example of the tool
 running:
 
-```bash
+```bash notest="the output of the tool; the hidden steps after it run the tool and answer its prompts"
 Using postgresql.conf at this path:
 /usr/local/var/postgres/postgresql.conf
 
@@ -57,6 +76,23 @@ work_mem = 26214kB
 Is this okay? [(y)es/(s)kip/(q)uit]:
 ```
 
+<TestOnly>
+The TimescaleDB image tunes the server when it creates it, so `shared_buffers` goes back to the
+default first. Then the tool runs, and each prompt gets the answer yes.
+
+```bash
+sed -i 's/^shared_buffers = .*/shared_buffers = 128MB/' <PATH_TO_POSTGRESQL_CONF>
+```
+
+```bash answer="[(y)es/ => y"
+timescaledb-tune --conf-path=<PATH_TO_POSTGRESQL_CONF>
+```
+
+```bash
+! grep -q '^shared_buffers = 128MB' <PATH_TO_POSTGRESQL_CONF>
+```
+</TestOnly>
+
 When you have answered the questions, the changes are written to your
 `postgresql.conf` and take effect when you next restart.
 
@@ -64,30 +100,27 @@ If you are starting on a fresh instance and don't want to approve each group of
 changes, you can automatically accept and append the suggestions to the end of
 your `postgresql.conf` by using some additional flags when you run the tool:
 
+<TestOnly>
+The same starting point for the command below.
+
+```bash
+sed -i 's/^shared_buffers = .*/shared_buffers = 128MB/' <PATH_TO_POSTGRESQL_CONF>
+```
+</TestOnly>
+
 ```bash
 timescaledb-tune --quiet --yes --dry-run >> <PATH_TO_POSTGRESQL_CONF>
 ```
 
-<TestPlan>
-target: self-hosted
+<TestOnly>
+The appended settings apply when the server restarts.
 
-1. fork the service
-2. run command: `apt-get install -y golang-go`
-3. run command: `HOME=/root go install github.com/timescale/timescaledb-tune/cmd/timescaledb-tune@latest`
-4. run command: `test -x /root/go/bin/timescaledb-tune && /root/go/bin/timescaledb-tune --version`
-5. run command: `sed -i 's/^shared_buffers = .*/shared_buffers = 128MB/' "$(sudo -u postgres psql -d postgres -tAc 'SHOW config_file;')"`
-6. run command: `yes | timescaledb-tune`
-7. run command: `test "$(grep -c '^shared_buffers = 128MB' "$(sudo -u postgres psql -d postgres -tAc 'SHOW config_file;')")" = 0`
-8. run command: `sed -i 's/^shared_buffers = .*/shared_buffers = 128MB/' "$(sudo -u postgres psql -d postgres -tAc 'SHOW config_file;')"`
-9. run command: `test "$(timescaledb-tune --quiet --yes --dry-run | grep -c '^shared_buffers')" -ge 1`
-10. run command: `timescaledb-tune --quiet --yes --dry-run >> "$(sudo -u postgres psql -d postgres -tAc 'SHOW config_file;')"`
-11. run command: `systemctl restart postgresql`
-12. run command: `systemctl is-active postgresql`
-13. expect rows: `SELECT 1 FROM pg_settings WHERE name = 'shared_buffers' AND setting::bigint > 16384`
+```bash
+tail -n 30 <PATH_TO_POSTGRESQL_CONF> | grep -q '^shared_buffers = '
+pg_ctl restart -D "$PGDATA" -m fast -w -l /tmp/postgres.log > /dev/null
+```
 
-Step 2 is a fixture: the page assumes a Go toolchain, and `HOME=` in step 3 is the shell a reader has
-and a remote command does not. Step 6 is the interactive run with every
-prompt answered yes; step 7 shows it rewrote `shared_buffers` in place. Step 8 resets the file so
-the append in step 10 is tested from the same starting point.
-
-</TestPlan>
+```sql expect=rows
+SELECT 1 FROM pg_settings WHERE name = 'shared_buffers' AND setting::bigint > 16384
+```
+</TestOnly>

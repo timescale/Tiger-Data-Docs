@@ -153,7 +153,14 @@ const layoutSchema = z.object({
  * database, so a job or a policy runs only when a fence runs it; `backgroundJobs: true` lets the
  * scheduler run, for a page about jobs that run on their schedule. The object is strict, so an
  * unknown key fails the build. See `tests/docs/README.md`.
+ *
+ * A page with `bash`, `shell` or `sh` fences names the machine that they run on in `machine`. A
+ * page with tabs gives one variant for each path through the tabs in `variants` instead: the key
+ * joins the tab labels with " > ", and the value is a machine, `{ machine, vars }` when the variant
+ * needs other values for some placeholders, or `{ skip: "the reason" }`.
+ * `tests/docs/lib/machines.ts` defines the machines.
  */
+const machineName = z.string().regex(/^[a-z][a-z0-9-]*$/);
 // TEST_ID is the placeholder that the test fills: a name unique to the page and the run.
 const testVars = z
   .record(z.string().regex(/^[A-Z][A-Z0-9_]*$/), z.string())
@@ -166,6 +173,20 @@ const testSchema = z.object({
       vars: testVars.optional(),
       skipCloud: z.string().trim().min(1).optional(),
       backgroundJobs: z.literal(true).optional(),
+      machine: machineName.optional(),
+      variants: z
+        .record(
+          z.string().regex(/^[^>]*[^>\s][^>]*(>[^>]*[^>\s][^>]*)*$/),
+          z.union([
+            machineName,
+            z.strictObject({ machine: machineName, vars: testVars.optional() }),
+            z.strictObject({ skip: z.string().trim().min(1) }),
+          ]),
+        )
+        .optional(),
+    })
+    .refine((test) => !(test.machine && test.variants), {
+      message: "test takes machine or variants, not both",
     })
     .optional(),
 });

@@ -68,3 +68,17 @@ test("the summary lists a failed test that is not a page", () => {
   );
   expect(summarize(junit(failedSetup, pages))).toContain(failure);
 });
+
+test("the summary lists a variant of a page with a machine as a page", () => {
+  const shell = `<testsuite name="shell.spec.ts" hostname="shell" tests="1" failures="0" skipped="0" time="51.2" errors="0">
+<testcase name="src/content/docs/i.mdx (Linux &gt; Ubuntu)" classname="shell.spec.ts" time="51.2">
+</testcase>
+</testsuite>`;
+  expect(summarize(junit(shell))).toBe(
+    [
+      "| Page | Result | Time | Details |",
+      "| --- | --- | --- | --- |",
+      "| src/content/docs/i.mdx (Linux > Ubuntu) | passed | 51.2 s |  |",
+    ].join("\n"),
+  );
+});
