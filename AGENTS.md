@@ -115,7 +115,7 @@ keywords: [topic, technology]    # optional; terms readers search for to find th
 ```
 
 - `title` is required. `description` is strongly recommended.
-- `products` is required on every content page. Use `cloud` and/or `self_hosted`.
+- `products` is required on every content page. Use `cloud` and/or `self_hosted`, or `mst` (the `mst-products` lint checks where `mst` goes).
 - Other optional fields (`seoDescription`, `pageLabels`, `learnMore`, integration metadata) are defined in `src/content.config.ts`.
 
 ### Components
