@@ -9,8 +9,11 @@ import type { Made } from "./guard.ts";
 export interface MadeByTest extends Made {
   credentials: { accessKey: string; name: string; deleted: boolean }[];
   forkIds: string[]; // services that CreateServiceFork made
-  // The spec is about to invite the configured address, and no invitation to it exists.
+  // The spec is about to invite the configured address.
   invited: boolean;
+  // The invitations to the configured address that existed before the test invited. They are
+  // not the test's: the test never records or cancels them.
+  invitesBefore: string[];
   // The configured member: the user ID, and the role before the test. Empty until the Members
   // page loads.
   member: { userId: string; roleBefore: string };
@@ -28,6 +31,12 @@ export const LEARNED = new Set([
   "GetProjectInvites",
   "GetProjectMembers",
 ]);
+
+// The invitations of the test among the invitations to the address now: the ones that did not
+// exist before the test invited.
+export function invitesOfTest(now: string[], before: string[]): string[] {
+  return now.filter((id) => !before.includes(id));
+}
 
 // One answer of Console to one operation. A mutation that returns no object, such as a rename,
 // succeeds when its answer has no errors.
@@ -85,16 +94,16 @@ export function learnAnswer(
     }
     case "GetProjectInvites": {
       const invites = (data.getProjectInvites ?? []) as Answer[];
-      // The spec sets `invited` just before it invites, and only when no invitation to the
-      // address exists (security-members.spec.ts). So from then on, each invitation to the
-      // address is the test's.
+      // The spec sets `invited` just before it invites (security-members.spec.ts). From then on,
+      // each invitation to the address that did not exist before is the test's.
       if (made.invited)
-        for (const invite of invites)
-          if (
-            same(invite?.email, addresses.invite) &&
-            !made.inviteIds.includes(String(invite?.id))
-          )
-            made.inviteIds.push(String(invite?.id));
+        for (const id of invitesOfTest(
+          invites
+            .filter((invite) => same(invite?.email, addresses.invite))
+            .map((invite) => String(invite?.id)),
+          made.invitesBefore,
+        ))
+          if (!made.inviteIds.includes(id)) made.inviteIds.push(id);
       break;
     }
     case "GetProjectMembers":

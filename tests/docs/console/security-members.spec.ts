@@ -39,6 +39,7 @@ import {
   test,
   typeSecret,
 } from "./console.ts";
+import { invitesOfTest } from "./learn.ts";
 
 const doc = bindPage("src/partials/_security-members.mdx", {
   covers: [
@@ -235,13 +236,15 @@ test.describe("an invitation of the test", () => {
 
   // The teardown does not use the page: it reads the invitations with a call of its own, cancels
   // each invitation of the test by its ID with the call of the remove control, and confirms with
-  // a new read.
+  // a new read. An invitation that existed before the test invited is not the test's: it stays.
   test.afterEach(async ({ page, made }) => {
     if (!made.invited) return;
+    const ofTest = async () =>
+      invitesOfTest(await invitationsToAddress(page), made.invitesBefore);
     try {
       // A Console page gives the calls the session and the origin of the run.
       await openProject(page);
-      const present = await invitationsToAddress(page);
+      const present = await ofTest();
       // The guard lets the cancel through only for an invitation of this test.
       for (const inviteId of present)
         await callConsole(page, "CancelProjectInvite", {
@@ -249,7 +252,7 @@ test.describe("an invitation of the test", () => {
           projectId: projectId(),
         });
       await expect
-        .poll(async () => (await invitationsToAddress(page)).length, {
+        .poll(async () => (await ofTest()).length, {
           message: "no invitation of this test is in the project",
           timeout: 30_000,
           intervals: [2_000],
@@ -274,13 +277,15 @@ test.describe("an invitation of the test", () => {
     needProjectActions();
     test.skip(!addresses.invite, "DOCTEST_INPUT_INVITE_EMAIL is not set");
     await openMembers(page);
-    // An invitation to the address from before is not this test's: do not touch it.
+    // An invitation to the address from before is not this test's: the test does not invite, and
+    // it touches none. The read is a call of Console, not the page, so a slow page cannot hide one.
+    made.invitesBefore = await invitationsToAddress(page);
     test.skip(
-      (await markRows(page, addresses.invite, "invite")) > 0,
+      made.invitesBefore.length > 0,
       "an invitation to DOCTEST_INPUT_INVITE_EMAIL exists already. Remove it in Console > Members",
     );
 
-    // From here on, each invitation to the address is the test's (learn in console.ts).
+    // From here on, each new invitation to the address is the test's (learn.ts).
     made.invited = true;
 
     // `Invite new member`, type the address, keep the role `Viewer`, and `Invite member`.

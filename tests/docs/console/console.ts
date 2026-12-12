@@ -144,6 +144,7 @@ export const test = base.extend<{
       credentials: [],
       forkIds: [],
       invited: false,
+      invitesBefore: [],
       member: { userId: "", roleBefore: "" },
     }),
 

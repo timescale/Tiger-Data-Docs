@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { learnAnswer, type MadeByTest } from "./learn.ts";
+import { invitesOfTest, learnAnswer, type MadeByTest } from "./learn.ts";
 
 const ADDRESSES = { invite: "invitee@example.com", role: "member@example.com" };
 const fresh = (): MadeByTest => ({
@@ -9,6 +9,7 @@ const fresh = (): MadeByTest => ({
   credentials: [],
   forkIds: [],
   invited: false,
+  invitesBefore: [],
   member: { userId: "", roleBefore: "" },
 });
 const learn = (
@@ -124,4 +125,23 @@ test("learns a new allow list and a fork, not a change of a list", () => {
   });
   expect(made.listIds).toEqual([41]);
   expect(made.forkIds).toEqual(["fork1"]);
+});
+
+test("never takes an invitation that existed before the test invited", () => {
+  const made = fresh();
+  made.invitesBefore = ["inv-old"];
+  made.invited = true;
+  learn(made, "GetProjectInvites", {
+    getProjectInvites: [
+      { id: "inv-old", email: "invitee@example.com" },
+      { id: "inv-new", email: "invitee@example.com" },
+    ],
+  });
+  expect(made.inviteIds).toEqual(["inv-new"]);
+});
+
+test("the invitations of the test are the ones that did not exist before", () => {
+  expect(invitesOfTest(["a", "b", "c"], ["b"])).toEqual(["a", "c"]);
+  expect(invitesOfTest(["b"], ["b"])).toEqual([]);
+  expect(invitesOfTest([], [])).toEqual([]);
 });
