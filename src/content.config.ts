@@ -148,7 +148,8 @@ const layoutSchema = z.object({
 /**
  * Opts the page in to the SQL tests in `tests/docs/`: the test runs every `sql` fence of the page.
  * `vars` gives the values for the `<NAME>` placeholders in the fences; in a value, `<TEST_ID>` is a
- * name that is unique to the page and the run, for a role. The test stops the job scheduler of the
+ * name that is unique to the page and the run, for a role. `skipCloud` gives the reason
+ * why the Tiger Cloud target does not run the page. The test stops the job scheduler of the
  * database, so a job or a policy runs only when a fence runs it; `backgroundJobs: true` lets the
  * scheduler run, for a page about jobs that run on their schedule. The object is strict, so an
  * unknown key fails the build. See `tests/docs/README.md`.
@@ -163,6 +164,7 @@ const testSchema = z.object({
   test: z
     .strictObject({
       vars: testVars.optional(),
+      skipCloud: z.string().trim().min(1).optional(),
       backgroundJobs: z.literal(true).optional(),
     })
     .optional(),

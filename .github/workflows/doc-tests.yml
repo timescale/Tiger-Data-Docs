@@ -4,22 +4,64 @@ name: Doc tests
 # TimescaleDB container, with `pnpm test:docs` (Playwright Test). See tests/docs/README.md.
 #
 # To shard, add entries to `matrix.shard` ("1/2", "2/2"). Each entry is one job.
+#
+# With `target: cloud`, the job runs the pages on a new Tiger Cloud service for each shard, and it
+# uses the environment doc-tests-cloud for the API keys. The caller must give `secrets: inherit`:
+# without it, a called workflow does not get the secrets of its environment.
+# doc-tests-nightly.yml does this. The pull request runs (ci.yml) give no target and no secrets, so
+# they use no environment and no secret.
 
 on:
   workflow_call:
+    inputs:
+      image:
+        description: >-
+          The TimescaleDB image to test against. Empty means the image that
+          tests/docs/lib/db.ts pins. With the cloud target, only psql runs in it.
+        type: string
+        default: ""
+      target:
+        description: >-
+          "local" runs the pages in a container. "cloud" runs them on a new
+          Tiger Cloud service. Empty means local.
+        type: string
+        default: ""
   workflow_dispatch:
+    inputs:
+      image:
+        description: >-
+          The TimescaleDB image to test against. Empty means the image that
+          tests/docs/lib/db.ts pins. With the cloud target, only psql runs in it.
+        type: string
+        default: ""
+      target:
+        description: >-
+          "local" runs the pages in a container. "cloud" runs them on a new
+          Tiger Cloud service.
+        type: choice
+        options: [local, cloud]
+        default: local
 
 permissions:
   contents: read
 
 jobs:
   sql:
-    name: SQL, local TimescaleDB (${{ matrix.shard }})
+    # Without an image and a target, the name is the same as before the inputs existed.
+    name: SQL, ${{ inputs.target == 'cloud' && 'Tiger Cloud' || 'local TimescaleDB' }} (${{ inputs.image && format('{0}, {1}', matrix.shard, inputs.image) || matrix.shard }})
     runs-on: runs-on/fleet=linux-2cpu/env=ue1
-    # Above the globalTimeout of tests/docs/playwright.config.ts (15 minutes),
-    # so a run that hangs still writes its report and fails, and is not
-    # cancelled.
-    timeout-minutes: 20
+    # An empty name means no environment. The job uses the environment only
+    # for its secrets. Without `deployment: false`, it creates a deployment
+    # for the commit, and the events of that deployment start the link-check
+    # and affected-pages runs, which replace or cancel the checks of the real
+    # preview.
+    environment:
+      name: ${{ inputs.target == 'cloud' && 'doc-tests-cloud' || '' }}
+      deployment: false
+    # Above the globalTimeout of tests/docs/playwright.config.ts (15 minutes
+    # local, 45 minutes cloud), so a run that hangs still writes its report
+    # and fails, and is not cancelled. A cloud run usually takes five minutes.
+    timeout-minutes: ${{ inputs.target == 'cloud' && 55 || 20 }}
     strategy:
       fail-fast: false
       matrix:
@@ -40,16 +82,51 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # The secrets are empty without the environment, that is, without the cloud target.
       - name: Run the tests
         env:
           SHARD: ${{ matrix.shard }}
-        run: pnpm test:docs --shard "$SHARD"
+          DOCS_TEST_IMAGE: ${{ inputs.image }}
+          DOCS_TEST_TARGET: ${{ inputs.target }}
+          TIGER_PUBLIC_KEY: ${{ secrets.TIGER_PUBLIC_KEY }}
+          TIGER_SECRET_KEY: ${{ secrets.TIGER_SECRET_KEY }}
+          DOCTEST_PROJECT_ID: ${{ vars.DOCTEST_PROJECT_ID }}
+        run: |
+          # The setup sets this password on the service. The mask hides it in
+          # the log from here on. DOCTEST_PROJECT_ID is a configuration
+          # variable, not a secret: the log shows it in the env of this step.
+          if [ "$DOCS_TEST_TARGET" = cloud ]; then
+            DOCS_TEST_CLOUD_PASSWORD="$(openssl rand -hex 24)"
+            echo "::add-mask::$DOCS_TEST_CLOUD_PASSWORD"
+            export DOCS_TEST_CLOUD_PASSWORD
+          fi
+          pnpm test:docs --shard "$SHARD"
+
+      # The jobs of one workflow run share the artifact names. Each image and
+      # target gets its own name, so the calls of a matrix do not collide. An
+      # artifact name cannot hold "/" or ":", so the step replaces them.
+      - name: Name the JUnit artifact
+        id: artifact
+        if: ${{ !cancelled() }}
+        env:
+          INDEX: ${{ strategy.job-index }}
+          IMAGE: ${{ inputs.image }}
+          TARGET: ${{ inputs.target }}
+        run: |
+          name="doc-tests-junit-$INDEX"
+          if [ "$TARGET" = cloud ]; then
+            name="$name-cloud"
+          fi
+          if [ -n "$IMAGE" ]; then
+            name="$name-$(printf '%s' "$IMAGE" | tr -c 'A-Za-z0-9._-' '-')"
+          fi
+          echo "name=$name" >> "$GITHUB_OUTPUT"
 
       - name: Upload the JUnit file
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: doc-tests-junit-${{ strategy.job-index }}
+          name: ${{ steps.artifact.outputs.name }}
           path: tests/docs/test-results/junit.xml
           if-no-files-found: warn
 

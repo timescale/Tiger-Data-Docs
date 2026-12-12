@@ -1,17 +1,19 @@
 // One test for each page that opts in with `test:` in its frontmatter. The test runs the sql fences
 // of the page in page order, one step for each fence, in one psql (lib/psql-session.ts), in a fresh
-// database (see lib/db.ts).
+// database. On Tiger Cloud, that is tsdb after a reset (see lib/db.ts).
 
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { test } from "@playwright/test";
-import { pageDatabase, releaseDatabase, testId } from "./lib/db.ts";
+import { pageDatabase, releaseDatabase, target, testId } from "./lib/db.ts";
 import { extractSteps, type Step } from "./lib/extract.ts";
 import { PsqlSession } from "./lib/psql-session.ts";
-import { findTestPages, withTestId } from "./lib/resolve.ts";
+import { cloudSkipReason, findTestPages, withTestId } from "./lib/resolve.ts";
 import { checkFence } from "./lib/sql-step.ts";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
+
+const cloud = target() === "cloud";
 
 // The session of the running test. A test that hits its time limit stops where it is, so this
 // hook closes the session after it.
@@ -21,11 +23,20 @@ test.afterEach(async () => {
   session = undefined;
 });
 
-// Why the test does not run a fence, or undefined.
-const skipReason = (step: Step) => (step.kind === "skip" ? step.reason : undefined);
+// Why the test does not run a fence, or undefined. A fence with skipCloud is a skip on the cloud
+// target only.
+const skipReason = (step: Step) =>
+  step.kind === "skip" ? step.reason : cloud ? step.skipCloud : undefined;
 
 for (const page of findTestPages(ROOT)) {
+  // A page with a machine runs its sql fences with its shell fences, in shell.spec.ts.
+  if (page.machine || page.variants) continue;
   test(page.rel, async () => {
+    const notOnCloud = cloud ? cloudSkipReason(page) : undefined;
+    // The reason goes to the console and to the JUnit file, as the "skip" annotation.
+    if (notOnCloud)
+      console.log(`skipped ${page.rel} on Tiger Cloud: ${notOnCloud}`);
+    test.skip(!!notOnCloud, notOnCloud);
     const { steps, problems } = extractSteps(page.file, {
       root: ROOT,
       vars: withTestId(page.vars, testId(page.rel)),

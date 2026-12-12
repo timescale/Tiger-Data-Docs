@@ -15,12 +15,92 @@ pnpm test:docs --project unit        # only the tests of the harness, no Docker 
 
 The run starts a `timescale/timescaledb-ha` container, gives each page a new database with the
 `timescaledb` and `timescaledb_toolkit` extensions, and removes the container at the end. The image
-is `IMAGE` in `lib/db.ts`.
+is `IMAGE` in `lib/db.ts`. To use a different image, set `DOCS_TEST_IMAGE`:
+
+```bash
+DOCS_TEST_IMAGE=timescale/timescaledb-ha:pg18 pnpm test:docs
+```
+
+Each weekday, `.github/workflows/doc-tests-nightly.yml` runs the tests against several images, so a
+new release that breaks a page shows up in a tracking issue with the `doc-tests` label.
 
 To use a server of your own, set `DOCS_TEST_PGURL` to a `postgres://` URL. The tests then use the
-`psql` on your machine and create one database for each page on that server.
+`psql` on your machine and create one database for each page on that server, and they ignore
+`DOCS_TEST_IMAGE`.
 
 Results go to `tests/docs/test-results/`. `junit.xml` is the JUnit report.
+
+## Run the tests on Tiger Cloud
+
+`DOCS_TEST_TARGET=cloud` runs the same pages on a new Tiger Cloud service. You need Docker, because
+psql runs in a container of `IMAGE`, and an API key of a Tiger Cloud project:
+
+```bash
+DOCS_TEST_TARGET=cloud TIGER_PUBLIC_KEY=<PUBLIC_KEY> TIGER_SECRET_KEY=<SECRET_KEY> \
+  DOCTEST_PROJECT_ID=<PROJECT_ID> pnpm test:docs
+```
+
+- The setup creates one service for each run and shard: the smallest size (0.5 CPU, 2 GB), in
+  `us-east-1`, named `docs-ci-` and eight random characters. It sets a new password on the service:
+  `DOCS_TEST_CLOUD_PASSWORD`, or a random one. The teardown deletes the service.
+- The project can hold other services. `lib/cloud.ts` deletes a service only when its name starts
+  with `docs-ci-`, and the run deletes only the service that it created.
+- After a network error, HTTP 429 or HTTP 5xx, the setup and the teardown send the API request
+  again, for up to two minutes, or until the service is ready. They send the create only once,
+  because a second create can make a second service.
+- The admin role of a service cannot create a database ("tsdb_admin: database ... is not an
+  allowed database name"), so the pages take turns in `tsdb`, one at a time. The setup records what
+  `tsdb` holds. Before each page, a reset removes everything that is not in that record: jobs,
+  continuous aggregates, schemas, extensions, the objects in `public`, and database settings.
+  The reset also drops each role whose name starts with a test ID (see
+  [Names outside the database](#names-outside-the-database)), and other roles stay.
+  The reset first stops the other sessions of the admin role in `tsdb`: a page that hits the time
+  limit can leave a statement running there, with its locks. `reset.spec.ts` tests the reset. The
+  local target runs it too, in a new database.
+- A schema for each page does not work: pages grant on `public` by name, and two pages create the
+  same extension.
+- The admin role is not a superuser. A hidden fixture must work without one: for example, it
+  cannot create an event trigger.
+- A run takes about four minutes, one of them to create the service.
+- The output of psql shows `<host>` for the host name of the service, which changes in each run.
+- `DOCTEST_PROJECT_ID` is not a secret. In CI it is a configuration variable of the environment,
+  and the public log of the job shows it.
+- The target runs each opted-in page whose `products` include `cloud`, and skips the others.
+
+Each weekday, the nightly workflow also runs the cloud target, with the keys of the GitHub
+environment `doc-tests-cloud`. A cancelled run cannot delete its service, so the workflow then runs
+`cloud-cleanup.ts`, which deletes the `docs-ci-` services that are older than three hours and lists
+the `docs-ci-` services that are left. When it cannot delete a service, it tries the others, lists
+the service with the error, and fails. To run only the cloud tests by hand, start the workflow with
+`target` set to `cloud`:
+
+```bash
+gh workflow run doc-tests-nightly.yml -f target=cloud
+```
+
+### Opt a page out of the cloud target
+
+When a statement on the page does not work on Tiger Cloud, the page cannot pass there. Give the
+reason, with the error, in `skipCloud`. The cloud target reports the page as skipped, with the
+reason:
+
+```yaml
+test:
+  skipCloud: 'CREATE TABLESPACE fails: "permission denied to create tablespace"'
+```
+
+A hidden fixture that fails on Tiger Cloud is not a reason. Change the fixture so that it works on
+both targets.
+
+When only some fences cannot run there, and the page says so, give each of them `skipCloud` with
+the reason and the error. The cloud target reports the fence as skipped. A check that reads what
+such a fence did needs `skipCloud` too:
+
+````mdx
+```sql skipCloud='COPY from a file on the server: "permission denied to COPY from a file"'
+COPY conditions FROM '/path/to/data.csv' WITH (FORMAT CSV, HEADER);
+```
+````
 
 ## Opt a page in
 
@@ -47,9 +127,9 @@ snake case, such as `<table_name>`, also fails: rename it to `<TABLE_NAME>`.
 ### Names outside the database
 
 A role belongs to the whole server, not to the database of the page. Pages run at the same time on
-one server, so two pages that create the same role collide. In a value of `test.vars`, `<TEST_ID>`
-is a name that is unique to the page and to the run, such as `docs_1a2b3c4d_9f8e7d6c`. Use it for
-each role that the page creates:
+one server, and on Tiger Cloud a role stays after the reset, so two pages that create the same
+role collide. In a value of `test.vars`, `<TEST_ID>` is a name that is unique to the page and to the
+run, such as `docs_1a2b3c4d_9f8e7d6c`. Use it for each role that the page creates:
 
 ```yaml
 test:
@@ -60,8 +140,9 @@ test:
 The visible fence keeps `<ROLE_NAME>`, which a reader fills. A fence in `<TestOnly>` can use
 `<TEST_ID>` itself. The test drops each role whose name starts with the test ID of the page, with
 what the role owns and its privileges: before the page, which removes the roles that an earlier run
-left, and after the page passes. So a page needs no fixture that drops its roles. A role that a
-page creates under another name stays.
+left, and after the page passes. On Tiger Cloud, the reset before each page drops the roles of every
+page. So a page needs no fixture that drops its roles. A role that a page creates under another name
+stays.
 
 ### Fences that do not run
 
@@ -129,7 +210,7 @@ The site build removes each `<TestOnly>` with the remark plugin
 
 ## How a fence runs
 
-- Every page gets a new, empty database.
+- Every page gets a new, empty database. On Tiger Cloud, it gets `tsdb` after a reset.
 - The fences of a page run in one psql, in page order, as a reader pastes them into one psql. A
   `SET`, a temporary table, a prepared statement, a psql variable and an open transaction carry over
   to the next fence, also between a visible fence and a fence in `<TestOnly>`. So a page needs no
@@ -155,5 +236,6 @@ The site build removes each `<TestOnly>` with the remark plugin
     backgroundJobs: true
   ```
 
+  The owner of a database can stop and start its scheduler, so this works on Tiger Cloud too.
 - With `DOCS_TEST_PGURL`, a failed page keeps its database until the next run, so you can look at
   it. The container is removed at the end of every run.

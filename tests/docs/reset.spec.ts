@@ -1,9 +1,26 @@
-// Tests of the database of a page (see lib/db.ts): the settings that each page gets, its psql
-// session, and its roles. Each test runs in a new database.
+// Tests of the database of a page (see lib/db.ts): the reset that runs before each page on the
+// cloud target, and the settings that each page gets. The local target runs them in a new
+// database, so a pull request checks them too. The cloud target runs them in tsdb, as a page.
 
 import { expect, test } from "@playwright/test";
-import { pageDatabase, psql, releaseDatabase, setScheduler, testId } from "./lib/db.ts";
+import {
+  type Leftover,
+  pageDatabase,
+  pageRoles,
+  psql,
+  readLeftovers,
+  releaseDatabase,
+  resetDatabase,
+  setScheduler,
+  target,
+  testId,
+} from "./lib/db.ts";
 import { type Fence, PsqlSession } from "./lib/psql-session.ts";
+
+const cloud = target() === "cloud";
+
+const sorted = (leftovers: Leftover[]) =>
+  leftovers.map((l) => `${l.kind} ${l.name}`).sort();
 
 async function run(database: string, sql: string): Promise<void> {
   const result = await psql(database, ["-c", sql]);
@@ -158,6 +175,33 @@ async function rolesLike(database: string, prefix: string): Promise<string[]> {
   return result.stdout.split("\n").filter(Boolean);
 }
 
+test("the reset drops the roles of the pages, with their privileges, and no other role", async () => {
+  const rel = "reset.spec.ts/roles";
+  const database = await pageDatabase(rel);
+  const baseline = await readLeftovers(database);
+  const id = testId(rel);
+  const other = `docs_reset_spec_${id.slice(-8)}`;
+  await run(
+    database,
+    [
+      `CREATE ROLE ${id}_reader`,
+      `CREATE ROLE ${id}_user LOGIN`,
+      `GRANT ${id}_reader TO ${id}_user`,
+      `GRANT USAGE ON SCHEMA public TO ${id}_reader`,
+      `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO ${id}_reader`,
+      "CREATE TABLE public.docs_roles (x int)",
+      `GRANT SELECT ON public.docs_roles TO ${id}_reader`,
+      `CREATE ROLE ${other}`,
+    ].join("; "),
+  );
+  await resetDatabase(database, baseline, pageRoles(rel));
+  expect(await rolesLike(database, id)).toEqual([]);
+  expect(await rolesLike(database, other)).toEqual([other]);
+  await run(database, `DROP ROLE ${other}`);
+  expect(sorted(await readLeftovers(database))).toEqual(sorted(baseline));
+  await releaseDatabase(database, rel);
+});
+
 test("a page drops the roles that an earlier run of it left, and its own when it passes", async () => {
   const rel = "reset.spec.ts/page-roles";
   // The test ID of the same page in another run.
@@ -168,5 +212,58 @@ test("a page drops the roles that an earlier run of it left, and its own when it
   expect(await rolesLike(database, earlier)).toEqual([]);
   await run(database, `CREATE ROLE ${testId(rel)}_reader`);
   await releaseDatabase(database, rel);
-  expect(await rolesLike("postgres", testId(rel))).toEqual([]);
+  // On Tiger Cloud, the reset before the next page drops it.
+  if (!cloud) expect(await rolesLike("postgres", testId(rel))).toEqual([]);
+});
+
+test("the reset removes an extension that creates its own schema", async () => {
+  // The script of pg_repack creates the schema "repack". The image of the local target has it.
+  test.skip(cloud, "a service does not have to allow pg_repack");
+  const available = await psql("postgres", [
+    "-tA",
+    "-c",
+    "SELECT 1 FROM pg_available_extensions WHERE name = 'pg_repack'",
+  ]);
+  test.skip(available.stdout.trim() !== "1", "the server has no pg_repack");
+  const database = await pageDatabase("reset.spec.ts/extension-schema");
+  const baseline = await readLeftovers(database);
+  await run(database, "CREATE EXTENSION pg_repack");
+  expect(sorted(await readLeftovers(database))).toContain(
+    "EXTENSION pg_repack",
+  );
+  await resetDatabase(database, baseline);
+  expect(sorted(await readLeftovers(database))).toEqual(sorted(baseline));
+  await releaseDatabase(database, "reset.spec.ts/extension-schema");
+});
+
+test("the reset stops a statement that a page left running", async () => {
+  // A page that hits the test timeout leaves its statement running, with its locks. Without the
+  // stop, the reset waits for the lock on the table until this test times out.
+  test.setTimeout(120_000);
+  const database = await pageDatabase("reset.spec.ts/running-statement");
+  const baseline = await readLeftovers(database);
+  await run(database, "CREATE TABLE public.docs_reset_lock AS SELECT 1 AS x");
+  const running = psql(database, [
+    "-c",
+    "SELECT pg_sleep(600) FROM public.docs_reset_lock",
+  ]);
+  await expect
+    .poll(
+      async () =>
+        (
+          await psql(database, [
+            "-tA",
+            "-c",
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND state = 'active' AND query LIKE 'SELECT pg_sleep(600)%'",
+          ])
+        ).stdout.trim(),
+      { timeout: 30_000 },
+    )
+    .toBe("1");
+  await resetDatabase(database, baseline);
+  expect((await running).stderr).toContain(
+    "terminating connection due to administrator command",
+  );
+  expect(sorted(await readLeftovers(database))).toEqual(sorted(baseline));
+  await releaseDatabase(database, "reset.spec.ts/running-statement");
 });
