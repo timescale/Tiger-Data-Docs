@@ -284,6 +284,8 @@ for (const page of findTestPages(ROOT)) {
     { name: "", tabs: [], machine: page.machine },
   ];
   for (const variant of variants) {
+    // A machine with a spec of its own: that spec runs the variant (see lib/machines.ts).
+    if (variant.machine && MACHINES[variant.machine]?.spec) continue;
     const title = variant.name ? `${page.rel} (${variant.name})` : page.rel;
     const tag = `@machine:${variant.machine ?? "none"}`;
     test(title, { tag }, () => runVariant(page, variant));
