@@ -36,7 +36,7 @@ export default defineConfig({
   // time, and the teardown can take 5 minutes. 45 minutes leave room for slow
   // pages. A run that hits the limit skips the teardown, so its service stays
   // until the cleanup job of a later run deletes it.
-  // A run on the slow machines can set a longer limit in DOCS_TEST_GLOBAL_MINUTES.
+  // The nightly jobs of the slow machines set a longer limit in DOCS_TEST_GLOBAL_MINUTES.
   globalTimeout: Number(process.env.DOCS_TEST_GLOBAL_MINUTES || (cloud ? 45 : 15)) * 60_000,
   reporter,
   projects: [
