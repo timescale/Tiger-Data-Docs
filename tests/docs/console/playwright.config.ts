@@ -45,6 +45,7 @@ const REPLICA_SPECS = [
   "create-service.spec.ts",
   "ha-high-availability.spec.ts",
   "ha-read-scaling.spec.ts",
+  "tiger-cloud-essentials.spec.ts",
 ];
 
 const reporter: ReporterDescription[] = [
