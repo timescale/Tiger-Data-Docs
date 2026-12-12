@@ -57,14 +57,6 @@ installation steps are required.
 
 ## Update {C.TOOLKIT_LONG}
 
-To get the latest version of {C.TOOLKIT_SHORT}, update the {C.TIMESCALE_DB} HA docker image.
-
-## Uninstall {C.TOOLKIT_LONG}
-
-{C.TOOLKIT_SHORT} is included in the {C.TIMESCALE_DB} HA Docker image and cannot be uninstalled separately. To remove {C.TOOLKIT_SHORT}, you need to remove the entire {C.TIMESCALE_DB} container. See [Uninstall {C.TIMESCALE_DB} from Docker](/deploy/self-hosted/uninstall).
-
-To remove the extension from a specific database without removing the container:
-
 <TestOnly>
 The container of the install guide, on the Docker of this computer. The test stops when this
 computer has a container named `timescaledb`, so it removes only the container that it created.
@@ -89,6 +81,37 @@ docker exec timescaledb pg_isready -q -h 127.0.0.1 || { docker logs --tail 20 ti
 test "$(docker exec timescaledb psql -U postgres -tAc "SELECT count(*) FROM pg_extension WHERE extname = 'timescaledb_toolkit'")" = 1
 ```
 </TestOnly>
+
+To get the latest version of {C.TOOLKIT_SHORT},
+[upgrade the {C.TIMESCALE_DB} HA Docker image](/deploy/self-hosted/upgrades/upgrade-docker). Then update the
+extension in each database that uses it:
+
+<NumberedList>
+<NumberedItem title="Connect to your database">
+
+```bash
+docker exec -it timescaledb psql -U postgres -d <DATABASE_NAME>
+```
+</NumberedItem>
+<NumberedItem title={`Update the ${C.TOOLKIT_SHORT} extension`}>
+
+```sql
+ALTER EXTENSION timescaledb_toolkit UPDATE;
+```
+
+<TestOnly>
+```bash outside
+test "$(docker exec timescaledb psql -U postgres -tAc "SELECT count(*) FROM pg_extension e JOIN pg_available_extensions a ON a.name = e.extname WHERE e.extname = 'timescaledb_toolkit' AND e.extversion = a.default_version")" = 1
+```
+</TestOnly>
+</NumberedItem>
+</NumberedList>
+
+## Uninstall {C.TOOLKIT_LONG}
+
+{C.TOOLKIT_SHORT} is included in the {C.TIMESCALE_DB} HA Docker image and cannot be uninstalled separately. To remove {C.TOOLKIT_SHORT}, you need to remove the entire {C.TIMESCALE_DB} container. See [Uninstall {C.TIMESCALE_DB} from Docker](/deploy/self-hosted/uninstall).
+
+To remove the extension from a specific database without removing the container:
 
 <NumberedList>
 <NumberedItem title="Connect to your database">
@@ -252,7 +275,7 @@ test "$(kubectl exec test-pod -- psql -h timescaledb -U postgres -d postgres -tA
 
 ## Uninstall {C.TOOLKIT_LONG}
 
-{C.TOOLKIT_SHORT} is included in the TimescaleDB HA Docker image and cannot be uninstalled separately. To remove {C.TOOLKIT_SHORT}, you need to remove the entire TimescaleDB deployment. See [Uninstall TimescaleDB from Kubernetes](/deploy/self-hosted/uninstall).
+{C.TOOLKIT_SHORT} is included in the {C.TIMESCALE_DB} HA Docker image and cannot be uninstalled separately. To remove {C.TOOLKIT_SHORT}, you need to remove the entire {C.TIMESCALE_DB} deployment. See [Uninstall {C.TIMESCALE_DB} from Kubernetes](/deploy/self-hosted/uninstall).
 
 If you only want to remove the extension from a specific database without removing the deployment:
 
@@ -267,7 +290,7 @@ kubectl exec -it test-pod -- bash -c "psql -h \$PGHOST -U \$PGUSER -d \$PGDATABA
 At the `psql` prompt:
 
 ```sql
-DROP EXTENSION timescaledb_toolkit;
+DROP EXTENSION IF EXISTS timescaledb_toolkit CASCADE;
 ```
 
 <TestOnly>
@@ -325,7 +348,7 @@ These instructions use the `apt` package manager.
 sudo apt update
 ```
 </NumberedItem>
-<NumberedItem title="Install TimescaleDB Toolkit">
+<NumberedItem title={`Install ${C.TOOLKIT_LONG}`}>
 
 ```bash answer="[Y/n] => Y"
 sudo apt install timescaledb-toolkit-postgresql-18
@@ -485,7 +508,7 @@ These instructions use the `apt` package manager.
 sudo apt update
 ```
 </NumberedItem>
-<NumberedItem title="Install TimescaleDB Toolkit">
+<NumberedItem title={`Install ${C.TOOLKIT_LONG}`}>
 
 ```bash answer="[Y/n] => Y"
 sudo apt install timescaledb-toolkit-postgresql-18
@@ -648,7 +671,7 @@ These instructions use the `yum` package manager.
 <NumberedItem title="Update your local repository list">
 
 ```bash answer="Is this ok [y/N]: => y"
-sudo yum update
+sudo yum makecache
 ```
 </NumberedItem>
 <NumberedItem title={`Install ${C.TOOLKIT_LONG}`}>
@@ -685,7 +708,7 @@ Update {C.TOOLKIT_SHORT} by installing the latest version and running `ALTER EXT
 <NumberedItem title="Update your local repository list">
 
 ```bash answer="Is this ok [y/N]: => y"
-sudo yum update
+sudo yum makecache
 ```
 </NumberedItem>
 <NumberedItem title={`Install the latest version of ${C.TOOLKIT_LONG}`}>
@@ -814,7 +837,7 @@ These instructions use the `yum` package manager.
 <NumberedItem title="Update your local repository list">
 
 ```bash answer="Is this ok [y/N]: => y"
-sudo yum update
+sudo yum makecache
 ```
 </NumberedItem>
 <NumberedItem title={`Install ${C.TOOLKIT_LONG}`}>
@@ -851,7 +874,7 @@ Update {C.TOOLKIT_SHORT} by installing the latest version and running `ALTER EXT
 <NumberedItem title="Update your local repository list">
 
 ```bash answer="Is this ok [y/N]: => y"
-sudo yum update
+sudo yum makecache
 ```
 </NumberedItem>
 <NumberedItem title={`Install the latest version of ${C.TOOLKIT_LONG}`}>
@@ -982,7 +1005,7 @@ These instructions use the `dnf` package manager.
 <NumberedItem title="Update your local repository list">
 
 ```bash answer="Is this ok [y/N]: => y"
-sudo dnf update
+sudo dnf makecache
 ```
 </NumberedItem>
 <NumberedItem title={`Install ${C.TOOLKIT_LONG}`}>
@@ -1019,7 +1042,7 @@ Update {C.TOOLKIT_SHORT} by installing the latest version and running `ALTER EXT
 <NumberedItem title="Update your local repository list">
 
 ```bash answer="Is this ok [y/N]: => y"
-sudo dnf update
+sudo dnf makecache
 ```
 </NumberedItem>
 <NumberedItem title={`Install the latest version of ${C.TOOLKIT_LONG}`}>
@@ -1264,7 +1287,7 @@ To install {C.TOOLKIT_SHORT} from source:
 
 <NumberedList>
 <NumberedItem title="Build the extension from the latest source code">
-Follow the build instructions in the [TimescaleDB Toolkit GitHub repository](https://github.com/timescale/timescaledb-toolkit#-installing-from-source) to download and
+Follow the build instructions in the [{C.TOOLKIT_LONG} GitHub repository](https://github.com/timescale/timescaledb-toolkit#-installing-from-source) to download and
 build the latest version.
 </NumberedItem>
 <NumberedItem title="Connect to your database">
@@ -1293,7 +1316,7 @@ To update {C.TOOLKIT_SHORT} installed from source:
 
 <NumberedList>
 <NumberedItem title="Build the extension from the latest source code">
-Follow the build instructions in the [TimescaleDB Toolkit GitHub repository](https://github.com/timescale/timescaledb-toolkit#-installing-from-source) to download and
+Follow the build instructions in the [{C.TOOLKIT_LONG} GitHub repository](https://github.com/timescale/timescaledb-toolkit#-installing-from-source) to download and
 build the latest version.
 </NumberedItem>
 <NumberedItem title="Connect to your database">
