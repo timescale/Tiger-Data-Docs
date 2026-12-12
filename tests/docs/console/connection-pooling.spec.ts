@@ -91,14 +91,19 @@ test("add a pooler, connect on it with a new role, and remove it", async ({
   // database, which is the session pooler. The page does not name the tab of the session pooler.
   await page.getByRole("tab", { name: /^Session pooler/ }).click();
   const panel = page.getByRole("tabpanel", { name: /^Session pooler/ });
-  const field = (caption: string) =>
-    panel
+  // Console fills the fields after it draws them, so wait for a value.
+  const field = async (caption: string) => {
+    const input = panel
       .getByText(caption, { exact: true })
-      .locator("xpath=following::input[1]")
-      .inputValue();
+      .locator("xpath=following::input[1]");
+    await expect(
+      input,
+      `the tab shows the ${caption.toLowerCase()} of the pooler`,
+    ).not.toHaveValue("");
+    return input.inputValue();
+  };
   const poolerHost = await field("Host");
   const poolerPort = await field("Port");
-  expect(poolerHost, "the tab shows the host of the pooler").not.toBe("");
   expect(poolerPort, "the tab shows the port of the pooler").toMatch(/^\d+$/);
 
   const { url, host } = await connection(service);

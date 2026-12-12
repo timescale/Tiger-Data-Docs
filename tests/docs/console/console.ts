@@ -18,7 +18,13 @@ import {
 import { cloudClient, readCredentials } from "../lib/cloud.ts";
 import { CONSOLE_URL, projectId } from "./auth.ts";
 import { type Allowance, type Made, refusal } from "./guard.ts";
-import { readService, type ServiceKey, type TestService } from "./service.ts";
+import {
+  connection,
+  readService,
+  type ServiceKey,
+  type TestService,
+} from "./service.ts";
+import { ConsoleTerminal } from "./terminal.ts";
 
 // The read replica sets of the run's service, which an allowed mutation may name too. The API lists
 // the replica sets of the service, which proves that they belong to it.
@@ -451,20 +457,48 @@ export async function markRestart(
   await editor.run("CREATE TABLE docs_test_restart AS SELECT now() AS marked");
 }
 
+const RESTARTED =
+  "SELECT 1 FROM docs_test_restart WHERE pg_postmaster_start_time() > marked";
+
 // Wait until the server has restarted since markRestart, and runs SQL again. The API status can
 // stay READY through a restart, and a query can still answer before the restart begins, so ask the
 // server when it started.
+//
+// SQL Editor goes through Console, and it can reach the new server while the old server still
+// takes connections from outside and shuts down. Then the next spec fails on psql with "the
+// database system is shutting down", or Console shows a pooler without its host. So also wait
+// until psql from outside reaches the new server three times in a row.
 export async function expectRestarted(
   page: Page,
   service: TestService,
   timeout = 600_000,
 ): Promise<void> {
-  await expectQuery(
-    page,
-    service,
-    "SELECT 1 FROM docs_test_restart WHERE pg_postmaster_start_time() > marked",
-    timeout,
-  );
+  await expectQuery(page, service, RESTARTED, timeout);
+  const { url } = await connection(service);
+  const terminal = await ConsoleTerminal.open({ DOCS_TEST_SERVICE_URL: url }, [
+    url,
+  ]);
+  try {
+    let inARow = 0;
+    await expect
+      .poll(
+        async () => {
+          const rows = await terminal
+            .rows("DOCS_TEST_SERVICE_URL", RESTARTED)
+            .catch(() => 0);
+          inARow = rows === 1 ? inARow + 1 : 0;
+          return inARow;
+        },
+        {
+          message: "psql from outside reaches the restarted server",
+          timeout,
+          intervals: [5_000],
+        },
+      )
+      .toBe(3);
+  } finally {
+    await terminal.close();
+  }
 }
 
 // Run a query that returns one row when the check passes. Try again on a new load of the page
