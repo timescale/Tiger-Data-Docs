@@ -1,0 +1,57 @@
+name: Stainless sync
+
+# The Tiger Cloud REST reference renders only the endpoints stainless/stainless.yml maps to a
+# page; an endpoint that is in stainless/openapi.yml but not in the config is silently absent.
+# The spec arrives by automated PR from the API's release pipeline, which does not run the sync
+# script, so this check runs it here: on a PR that touches either file, it syncs the config and
+# fails when the result differs from what the PR commits, or when an endpoint needs a hand-placed
+# entry. The report lands in the job summary. Fix locally with `pnpm stainless:sync` and commit.
+# The first such gap went unnoticed from 2026-11-30 to 2026-12-03 (one replica set endpoint).
+
+on:
+  pull_request:
+    paths:
+      - stainless/openapi.yml
+      - stainless/stainless.yml
+      - scripts/sync-stainless-resources.mjs
+      - .github/workflows/stainless-sync.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stainless-sync-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sync:
+    name: Stainless sync
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4 # version from package.json's packageManager
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Sync stainless.yml with openapi.yml
+        run: |
+          set -euo pipefail
+          pnpm --silent stainless:sync --report "$RUNNER_TEMP/report.md" | tee "$RUNNER_TEMP/sync.log"
+          cat "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"
+          if ! git diff --quiet -- stainless/stainless.yml; then
+            echo "::error file=stainless/stainless.yml::stainless.yml is out of sync with openapi.yml. Run 'pnpm stainless:sync' and commit the result:"
+            git --no-pager diff -- stainless/stainless.yml
+            exit 1
+          fi
+          if grep -q '^NEEDS_REVIEW=true$' "$RUNNER_TEMP/sync.log"; then
+            echo "::error file=stainless/stainless.yml::Endpoints in openapi.yml need a hand-placed entry in stainless.yml; see the job summary."
+            exit 1
+          fi
