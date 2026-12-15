@@ -1,0 +1,71 @@
+name: Docs ingest
+
+# Starts the docs ingest of pg-aiguide (timescale/pg-aiguide, "Ingest Docs")
+# with the commit of the push, so the docs search of its MCP server follows
+# main. pg-aiguide checks out src/content/docs, src/partials,
+# src/constants.ts and src/lib/glossary-data.ts at that commit and converts
+# the MDX to markdown itself: it runs no site build. Keep the paths below the
+# same as the tiger paths of .github/scripts/plan_ingest.py in pg-aiguide.
+#
+# Needs the secret PG_AIGUIDE_DISPATCH_TOKEN: a fine-grained personal access
+# token of one person, for timescale/pg-aiguide only, with the permission
+# "Actions: read and write". It expires, and it stops when that person loses
+# access. The run then fails with status 401 or 403: make a new token and
+# replace the secret.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/content/docs/**"
+      - "src/partials/**"
+      - "src/constants.ts"
+      - "src/lib/glossary-data.ts"
+      - ".github/workflows/docs-ingest.yml"
+  workflow_dispatch:
+
+permissions: {}
+
+# pg-aiguide ingests the commit of the newest run, so an older run that waits
+# has nothing to add.
+concurrency:
+  group: docs-ingest
+  cancel-in-progress: true
+
+jobs:
+  dispatch:
+    name: Start the ingest
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Start the ingest of the docs
+        env:
+          DISPATCH_TOKEN: ${{ secrets.PG_AIGUIDE_DISPATCH_TOKEN }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DISPATCH_TOKEN" ]; then
+            echo "::error title=No token::The secret PG_AIGUIDE_DISPATCH_TOKEN is empty."
+            exit 1
+          fi
+          body=$(jq -n --arg sha "$SHA" '{ref: "main", inputs: {source: "tiger", ref: $sha}}')
+          status=$(curl -sS -o response.txt -w '%{http_code}' -X POST \
+            https://api.github.com/repos/timescale/pg-aiguide/actions/workflows/ingest-docs.yaml/dispatches \
+            -H "Authorization: Bearer ${DISPATCH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            -d "$body")
+          case $status in
+          2*) ;;
+          401 | 403)
+            cat response.txt
+            echo "::error title=Token refused (${status})::PG_AIGUIDE_DISPATCH_TOKEN is expired or has lost access to timescale/pg-aiguide. Make a new token and replace the secret (see AGENTS.md, CI checks)."
+            exit 1
+            ;;
+          *)
+            cat response.txt
+            echo "::error title=Dispatch failed (${status})::pg-aiguide did not accept the dispatch."
+            exit 1
+            ;;
+          esac
+          echo "Started the ingest of ${SHA}: https://github.com/timescale/pg-aiguide/actions/workflows/ingest-docs.yaml"

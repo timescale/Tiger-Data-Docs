@@ -3,20 +3,18 @@ name: Plan lint
 # Keeps a page and its doc-testing test plan in step. When a PR changes a page that carries a
 # `<TestPlan>`, or a partial such a page imports, the doc-testing tool's `lint-plan` reads the
 # page as the PR leaves it and reports a plan step that no longer matches the page: a statement
-# the page changed but the plan still runs in the old form, a new fenced statement no step runs,
-# a reordered procedure, a control the page no longer names. A finding is a warning annotation,
-# and the lint's own report (step and fix) goes to the job summary.
+# the page changed but the plan still runs in the old form, a statement the page no longer prints
+# but the plan still runs (read against the PR's base), a new fenced statement no step runs, a
+# reordered procedure, a control the page no longer names. A finding is a warning annotation, and
+# the lint's own report (step and fix) goes to the job summary.
 #
 # Advisory for now: the check stays green on a finding. To make it gate, delete the
 # `continue-on-error` line on the lint step and change its `::warning::` to `::error::`.
 #
 # This is the page-side half of the guardrail; the plan-side half (a run) stays out of CI because it
-# needs a service, a browser and credentials. The lint needs only the two checkouts: no browser, no
-# service, no secret (the tool repo is public). Pages without a plan are reported as
-# "nothing to lint" and never fail.
-#
-# Not caught here: a statement deleted from the page while its plan still runs it. The run still
-# passes, so say in the PR when you remove a documented statement from a page with a plan.
+# needs a service, a browser and credentials. The lint needs only the checkouts: the PR, its base
+# and the tool; no browser, no service, no secret (the tool repo is public). Pages without a plan
+# are reported as "nothing to lint" and never fail.
 
 on:
   pull_request:
@@ -40,6 +38,14 @@ jobs:
         with:
           # Full history so the base commit is available for the diff below.
           fetch-depth: 0
+
+      # The pages as they stood before the PR: how the lint tells a statement deleted from a page
+      # from a fixture the plan invented, which matches nothing on either side.
+      - name: Check out the base
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: docs-base
 
       - name: Check out the doc tester
         # The tool's main: a lint change reaches docs CI as soon as it merges there, with no bump to
@@ -85,7 +91,7 @@ jobs:
           DOCS_REPO: ${{ github.workspace }}
         run: |
           set +e
-          node scripts/lint-plan.mjs $(cat /tmp/pages.txt) | tee /tmp/lint.txt
+          node scripts/lint-plan.mjs --base "${{ github.workspace }}/docs-base" $(cat /tmp/pages.txt) | tee /tmp/lint.txt
           status=${PIPESTATUS[0]}
           {
             echo "## Plan lint"

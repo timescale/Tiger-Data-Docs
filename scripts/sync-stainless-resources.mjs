@@ -106,16 +106,14 @@ function placeEndpoint({ method, path }, resources) {
 }
 
 async function main() {
+  // Defaults are the checked-in files, so `pnpm stainless:sync` works from the repo root; --report is optional.
   const { values } = parseArgs({
     options: {
-      openapi: { type: "string" },
-      config: { type: "string" },
+      openapi: { type: "string", default: "stainless/openapi.yml" },
+      config: { type: "string", default: "stainless/stainless.yml" },
       report: { type: "string" },
     },
   });
-  if (!values.openapi || !values.config || !values.report) {
-    throw new Error("Usage: --openapi <path> --config <path> --report <path>");
-  }
 
   const openapi = parse(await readFile(values.openapi, "utf8"));
   const configText = await readFile(values.config, "utf8");
@@ -196,7 +194,7 @@ async function main() {
       lines.push("");
     }
   }
-  await writeFile(values.report, lines.join("\n"), "utf8");
+  if (values.report) await writeFile(values.report, lines.join("\n"), "utf8");
 
   console.log(lines.join("\n"));
   console.log(`NEEDS_REVIEW=${needsReview.length > 0}`);
