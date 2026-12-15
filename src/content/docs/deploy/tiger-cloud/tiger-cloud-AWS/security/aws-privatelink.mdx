@@ -294,7 +294,7 @@ Your own zone must already resolve the {C.SERVICE_SHORT} hostname before you rem
 
 ## Migrate from {C.VPC} peering to PrivateLink without downtime
 
-A {C.SERVICE_SHORT} can be attached to a Peering {C.VPC} and to a private endpoint at the same time, and both paths accept connections at once. This lets you move a {C.SERVICE_SHORT} from [{C.VPC} peering](/deploy/tiger-cloud/tiger-cloud-aws/security/vpc) to PrivateLink without downtime: you attach the {C.SERVICE_SHORT} to a private endpoint, move your clients to it, then detach the Peering {C.VPC}. Your {C.SERVICE_SHORT} stays private during the whole migration and is never reachable from the public internet.
+A {C.SERVICE_SHORT} can be attached to a Peering {C.VPC} and to a private endpoint at the same time, and both paths accept connections at once. This lets you move a {C.SERVICE_SHORT} from [{C.VPC} peering](/deploy/tiger-cloud/tiger-cloud-aws/security/vpc) to PrivateLink without downtime: you attach the {C.SERVICE_SHORT} to a private endpoint, move your clients to it, then detach the Peering {C.VPC}. The {C.SERVICE_SHORT} stays private throughout.
 
 While both are attached, each path has its own hostname:
 
@@ -315,11 +315,11 @@ Follow [Set up a private endpoint connection](#set-up-a-private-endpoint-connect
 
 <NumberedItem title="Publish the hostname only where the endpoint is reachable">
 
-Create the private hosted zone and records as described in [Publish the service hostname in your private DNS](#set-up-a-private-endpoint-connection). Associate the zone only with the {C.VPC}s that reach your private endpoint.
+Create the private hosted zone and records as described in [Publish the service hostname in your private DNS](#set-up-a-private-endpoint-connection).
 
 <Callout variant="warning">
 
-Do not associate the private hosted zone with a peered Customer {C.VPC} that cannot reach your private endpoint. In that {C.VPC}, the standard hostname then resolves to the endpoint's IP addresses, which it cannot reach.
+Associate the zone only with the {C.VPC}s that reach your private endpoint. In a peered Customer {C.VPC} that cannot, the standard hostname resolves to the endpoint's IP addresses and connections fail.
 
 </Callout>
 
@@ -327,17 +327,15 @@ Do not associate the private hosted zone with a peered Customer {C.VPC} that can
 
 <NumberedItem title="Move your clients">
 
-Point each client that moves to PrivateLink at the standard hostname, `<service-id>.<project-id>.tsdb.cloud.timescale.com`, with the port shown for the endpoint in `Operations` > `Security`. Then run the checks in [Test the connection](#set-up-a-private-endpoint-connection) from where that client runs.
-
-Clients that still use the {C.VPC} hostname keep working while you move the others.
+Point each client that moves to PrivateLink at the standard hostname, `<service-id>.<project-id>.tsdb.cloud.timescale.com`, with the port shown for the endpoint. Then run the checks in [Test the connection](#set-up-a-private-endpoint-connection) from where that client runs. Clients on the {C.VPC} hostname keep working meanwhile.
 
 </NumberedItem>
 
 <NumberedItem title="Detach the Peering VPC">
 
-When every client connects through PrivateLink and you have verified each one, detach the Peering {C.VPC}: in {C.CONSOLE}, select your {C.SERVICE_SHORT}, go to `Operations` > `Security` > `VPC`, and click the trash icon next to the Peering {C.VPC}.
+When every client connects through PrivateLink, detach the Peering {C.VPC}: in {C.CONSOLE}, select your {C.SERVICE_SHORT}, go to `Operations` > `Security` > `VPC Peering`, and click the trash icon next to the Peering {C.VPC}.
 
-Detaching the Peering {C.VPC} does not affect connections through your private endpoint, and the {C.SERVICE_SHORT} stays private. From then on, the {C.SERVICE_SHORT}'s primary hostname is the PrivateLink one, and the `Overview` tab shows the PrivateLink connection string.
+The {C.SERVICE_SHORT}'s primary hostname is now the PrivateLink one, and the `Overview` tab shows the PrivateLink connection string.
 
 </NumberedItem>
 
