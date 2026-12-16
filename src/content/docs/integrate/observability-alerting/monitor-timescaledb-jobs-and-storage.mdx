@@ -1,0 +1,166 @@
+---
+title: "Monitor TimescaleDB jobs and storage with exported metrics"
+description: "Enable TimescaleDB metrics on a Tiger Cloud exporter, then alert on failing or overdue background jobs and track hypertable storage"
+products: [cloud]
+integrationPlatforms: ["aws", "azure"]
+keywords: ["monitoring", "alerting", "background jobs", "columnstore policy", "continuous aggregates", "prometheus", "exported metrics"]
+sidebar:
+  label: "Monitor jobs and storage"
+---
+
+import * as C from "@constants";
+
+import IntegrationPrereqsCloud from '@partials/_prereqs-cloud-no-connection.mdx';
+import { Prerequisites } from "@components/Prerequisites";
+import { NumberedList, NumberedItem } from "@components/NumberedList";
+import { Image } from "astro:assets";
+import imgStorageMetrics from "../../../../assets/images/integrate/observability-alerting/grafana-timescaledb-storage-metrics.png";
+
+{C.CLOUD_LONG} exporters can send {C.TIMESCALE_DB} job and hypertable metrics alongside system and {C.PG} metrics. This guide shows you how to enable them, alert when a policy fails or stops running, and track how much space your hypertables use.
+
+The examples use Prometheus rules and PromQL. The same metrics are exported to Amazon CloudWatch, Azure Monitor, and Datadog, where you build the equivalent alert in that tool. For every metric and label, see [{C.TIMESCALE_DB} metrics](/integrate/observability-alerting/exported-metrics#timescaledb-metrics).
+
+Exporters are available for [Scale and Enterprise](/deploy/tiger-cloud/tiger-cloud-aws/pricing-and-account-management#features-included-in-each-pricing-plan) {C.PRICING_PLAN}s.
+
+<Prerequisites context="integration">
+<IntegrationPrereqsCloud />
+
+- A metrics exporter attached to your {C.SERVICE_SHORT}. To create one, see [Prometheus](/integrate/observability-alerting/prometheus), [Datadog](/integrate/observability-alerting/datadog), [Amazon CloudWatch](/integrate/observability-alerting/cloudwatch), or [Azure Monitor](/integrate/observability-alerting/azure-monitor).
+- For the alert examples, a Prometheus server that scrapes the exporter and loads rule files.
+</Prerequisites>
+
+## Enable {C.TIMESCALE_DB} metrics
+
+<NumberedList>
+
+<NumberedItem title={`In ${C.CONSOLE}, open \`Exporters\` for your ${C.PROJECT_SHORT}`}></NumberedItem>
+
+<NumberedItem title="Open the menu next to your metrics exporter and click `Edit`"></NumberedItem>
+
+<NumberedItem title="Under `Additional metrics`, tick `TimescaleDB metrics`, then save"></NumberedItem>
+
+</NumberedList>
+
+`TimescaleDB metrics` is separate from `PostgreSQL metrics`. Enabling one does not enable the other. The exporter keeps its endpoint and credentials, and {C.SERVICE_SHORT}s already attached to it start sending the new metrics within a minute. You do not need to reattach them.
+
+## Check that metrics are arriving
+
+Every {C.SERVICE_SHORT} with at least one background job reports a schedule interval. Use it to confirm that data is arriving:
+
+```text
+count by (service_id) (timescaledb_job_schedule_interval_seconds)
+```
+
+Job metrics arrive first. Hypertable and chunk metrics are collected every five minutes, so allow a little longer for those.
+
+## Alert on job health
+
+Job metrics cover columnstore, retention, continuous aggregate refresh, reorder, and tiering policies, plus your own scheduled jobs. Each series carries a `job_type` label, along with `proc_name` and `target_object`, so one rule covers every policy on every {C.SERVICE_SHORT} attached to the exporter, including policies you create later.
+
+Save the following rules to a file and load it with `rule_files` in your Prometheus configuration. The thresholds are starting points. Adjust them to how often your jobs run.
+
+```yaml
+groups:
+- name: timescaledb-jobs
+  rules:
+  - alert: TimescaleDBJobFailing
+    expr: max by (service_id, job_type, proc_name, target_object) (timescaledb_job_failing_for_seconds) > 3600
+    for: 10m
+    labels:
+      severity: warning
+    annotations:
+      summary: "{{ $labels.job_type }} job on {{ $labels.target_object }} has been failing for over an hour"
+  - alert: TimescaleDBJobOverdue
+    expr: max by (service_id, job_type, proc_name, target_object) (timescaledb_job_overdue_seconds) > 1800
+    for: 10m
+    labels:
+      severity: warning
+    annotations:
+      summary: "{{ $labels.job_type }} job on {{ $labels.target_object }} is more than 30 minutes overdue"
+  - alert: TimescaleDBContinuousAggregateStale
+    expr: |
+      sum by (service_id, target_object, refresh_window) (
+        increase(timescaledb_job_runs_total{job_type="continuous aggregate refresh", status="success"}[6h])
+      ) == 0
+    for: 10m
+    labels:
+      severity: warning
+    annotations:
+      summary: "{{ $labels.target_object }} has not refreshed successfully in six hours"
+  - alert: TimescaleDBJobMetricsMissing
+    expr: absent_over_time(timescaledb_job_schedule_interval_seconds{service_id="YOUR_SERVICE_ID"}[10m])
+    for: 5m
+    labels:
+      severity: warning
+    annotations:
+      summary: "No TimescaleDB job metrics received from YOUR_SERVICE_ID for 10 minutes"
+```
+
+### A job that keeps failing
+
+`timescaledb_job_failing_for_seconds` exists only while a job's last run failed. Its value is the time since the job last succeeded, so a single failed run that recovers on retry never crosses the threshold.
+
+Choose the threshold by job type. An hour is generous for a refresh policy that runs every five minutes and too tight for a retention job that runs nightly.
+
+### A job that is not running on schedule
+
+`timescaledb_job_overdue_seconds` reports how late a job is. A failing job and an overdue job are different problems. An overdue job usually means the scheduler has no free background worker, or a long-running job is holding up the queue.
+
+### A continuous aggregate that stops refreshing
+
+The third rule fires when a refresh policy has had no successful run in six hours. Set the window to be longer than the policy's schedule interval. The `refresh_window` label tells you which policy stopped when an aggregate has more than one.
+
+A policy you paused on purpose matches this rule too. Silence the alert, or drop the policy if the pause is permanent.
+
+### Missing metrics
+
+A missing series does not mean the job is healthy. If the exporter stops delivering, the failure metric disappears along with everything else, and the first three rules stay quiet.
+
+The fourth rule fires when a {C.SERVICE_SHORT} stops reporting job metrics. Replace `YOUR_SERVICE_ID` with your {C.SERVICE_SHORT} ID and add one rule for each {C.SERVICE_SHORT} you rely on.
+
+## Track storage
+
+Hypertable and chunk metrics report the size of each hypertable and continuous aggregate, and how its chunks are split across rowstore, columnstore, and tiered storage.
+
+To find the hypertables that use the most space:
+
+```text
+topk(10, sum by (name) (timescaledb_object_size_bytes{service_id="YOUR_SERVICE_ID"}))
+```
+
+To see how much of each hypertable has moved to the columnstore:
+
+```text
+max by (name, storage) (timescaledb_chunk_count_by_storage{service_id="YOUR_SERVICE_ID"})
+```
+
+Plot the second query over time next to `timescaledb_object_size_bytes` to watch a columnstore policy work. The columnstore chunk count goes up and the total size comes down. If rowstore chunks keep accumulating, the policy is falling behind, and the job alerts usually tell you why.
+
+<Image src={imgStorageMetrics} alt="Grafana panels showing size and chunk counts before and after chunks are converted to the columnstore" />
+
+## Estimate the cost
+
+{C.CLOUD_LONG} does not charge for {C.TIMESCALE_DB} metrics. Your monitoring provider might. Datadog, for example, bills custom metrics by the number of distinct series.
+
+Expect roughly six series for each policy and around a dozen for each hypertable or continuous aggregate, depending on how many storage types it uses. Jobs that run the same procedure against the same target share one set of series.
+
+## Limits
+
+- Each {C.SERVICE_SHORT} reports up to 1,000 jobs, 1,000 hypertables, and 1,000 continuous aggregates. Jobs beyond the limit are summed into a series labeled `overflow`.
+- Size metrics are not collected for {C.SERVICE_SHORT}s with more than 30,000 chunks. Chunk counts still are.
+- Sizes are approximate.
+- Jobs run only on the primary, so job metrics describe the {C.SERVICE_SHORT} as a whole and are not reported for each replica.
+
+## Query the metrics without an exporter
+
+The same metrics are available through {C.CLI_LONG} and {C.MCP_LONG}:
+
+```bash
+tiger service metrics available YOUR_SERVICE_ID
+```
+
+```bash
+tiger service metrics series YOUR_SERVICE_ID --metric timescaledb_job_failing_for_seconds
+```
+
+See [`tiger service metrics`](/reference/tiger-cloud/tiger-cli#tiger-service-metrics-available) and the [metrics tools](/reference/tiger-cloud/tiger-mcp#metrics-tools) in {C.MCP_LONG}.
