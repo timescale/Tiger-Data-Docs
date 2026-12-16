@@ -55,7 +55,7 @@ Job metrics arrive first. Hypertable and chunk metrics are collected every five 
 
 ## Alert on job health
 
-Job metrics cover columnstore, retention, continuous aggregate refresh, reorder, and tiering policies, plus your own scheduled jobs. Each series carries a `job_type` label, along with `proc_name` and `target_object`, so one rule covers every policy on every {C.SERVICE_SHORT} attached to the exporter, including policies you create later.
+Job metrics cover columnstore, retention, continuous aggregate refresh, reorder, and tiering policies, plus your own scheduled jobs. Each series carries a `job_type` label, along with `proc_name` and `target_object`, so one rule covers every policy on every {C.SERVICE_SHORT} attached to the exporter, including policies you create later. Jobs you schedule yourself have no `target_object`, so the alert summaries also print `proc_name`.
 
 Save the following rules to a file and load it with `rule_files` in your Prometheus configuration. The thresholds are starting points. Adjust them to how often your jobs run.
 
@@ -69,19 +69,23 @@ groups:
     labels:
       severity: warning
     annotations:
-      summary: "{{ $labels.job_type }} job on {{ $labels.target_object }} has been failing for over an hour"
+      summary: "{{ $labels.job_type }} job {{ $labels.proc_name }}{{ if $labels.target_object }} on {{ $labels.target_object }}{{ end }} has been failing for over an hour"
   - alert: TimescaleDBJobOverdue
     expr: max by (service_id, job_type, proc_name, target_object) (timescaledb_job_overdue_seconds) > 1800
     for: 10m
     labels:
       severity: warning
     annotations:
-      summary: "{{ $labels.job_type }} job on {{ $labels.target_object }} is more than 30 minutes overdue"
+      summary: "{{ $labels.job_type }} job {{ $labels.proc_name }}{{ if $labels.target_object }} on {{ $labels.target_object }}{{ end }} is more than 30 minutes overdue"
   - alert: TimescaleDBContinuousAggregateStale
     expr: |
-      sum by (service_id, target_object, refresh_window) (
-        increase(timescaledb_job_runs_total{job_type="continuous aggregate refresh", status="success"}[6h])
-      ) == 0
+      (
+        sum by (service_id, target_object, refresh_window) (
+          increase(timescaledb_job_runs_total{job_type="continuous aggregate refresh", status="success"}[6h])
+        ) == 0
+      )
+      and on (service_id, target_object, refresh_window)
+        timescaledb_job_schedule_interval_seconds{scheduled="true"}
     for: 10m
     labels:
       severity: warning
@@ -110,7 +114,7 @@ Choose the threshold by job type. An hour is generous for a refresh policy that 
 
 The third rule fires when a refresh policy has had no successful run in six hours. Set the window to be longer than the policy's schedule interval. The `refresh_window` label tells you which policy stopped when an aggregate has more than one.
 
-A policy you paused on purpose matches this rule too. Silence the alert, or drop the policy if the pause is permanent.
+The rule skips policies you have paused. A paused policy reports its schedule interval with the `scheduled` label set to `false`, and the rule only matches policies where it is `true`.
 
 ### Missing metrics
 
