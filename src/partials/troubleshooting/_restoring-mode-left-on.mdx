@@ -1,0 +1,65 @@
+import * as C from "@constants";
+import { Callout } from "@stainless-api/docs/components";
+
+## Errors or missing rows after a restore because `timescaledb.restoring` is still on
+
+**Message:**
+
+```
+ERROR: unrecognized parameter namespace "timescaledb"
+```
+
+or
+
+```
+ERROR: unrecognized parameter namespace "tsdb"
+```
+
+You might see these errors when you enable the {C.COLUMNSTORE} with `ALTER TABLE ... SET (timescaledb.enable_columnstore)`,
+create a {C.HYPERTABLE} with `CREATE TABLE ... WITH (tsdb.hypertable)`, or create a {C.CAGG}. Background
+{C.JOB}s also stop running. Rows that you insert into a {C.HYPERTABLE} at this time do not appear in queries later.
+
+`timescaledb_pre_restore()` sets `timescaledb.restoring` to `on` for the database. In restoring mode
+{C.TIMESCALE_DB} turns off its internal hooks, so {C.PG} rejects the `timescaledb` and `tsdb` options, the
+scheduler does not start background {C.JOB}s, and inserts into a {C.HYPERTABLE} are not routed to {C.CHUNK}s. If
+the restore fails, or you skip `timescaledb_post_restore()`, the setting stays on for every new session.
+
+To check whether restoring mode is on:
+
+```sql
+SHOW timescaledb.restoring;
+```
+
+To turn it off, run `timescaledb_post_restore()` in the database, then reconnect:
+
+```sql
+SELECT timescaledb_post_restore();
+```
+
+If you set `timescaledb.restoring` yourself with `ALTER DATABASE`, reset it instead:
+
+```sql
+ALTER DATABASE <database_name> RESET timescaledb.restoring;
+```
+
+<Callout variant="warning">
+  Rows that you insert into a {C.HYPERTABLE} while restoring mode is on are stored in the {C.HYPERTABLE}'s parent
+  table, not in a {C.CHUNK}. When restoring mode is off, {C.TIMESCALE_DB} does not read the parent table, so these
+  rows are missing from query results.
+</Callout>
+
+To move these rows into {C.CHUNK}s, read them from the parent table with restoring mode on in the current
+transaction, then insert them through the {C.HYPERTABLE}. Changing `timescaledb.restoring` with `SET` requires
+superuser privileges:
+
+```sql
+BEGIN;
+SET LOCAL timescaledb.restoring = on;
+CREATE TEMP TABLE rescued AS SELECT * FROM ONLY <hypertable_name>;
+DELETE FROM ONLY <hypertable_name>;
+COMMIT;
+
+INSERT INTO <hypertable_name> SELECT * FROM rescued;
+```
+
+For the full restore procedure, see [Logical backups](/deploy/self-hosted/backup-and-restore/logical-backup).
