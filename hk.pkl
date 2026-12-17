@@ -1,0 +1,68 @@
+// Git hooks and lint steps, run by hk (https://hk.jdx.dev).
+//
+// `mise install` installs hk and the git hooks. `mise run lint` runs every
+// check on every file, as CI does (.github/workflows/hk.yml).
+//
+// To add a step, add it to `steps`. If the step needs a tool, pin the tool in
+// mise.toml and add it to `tools` in .github/workflows/hk.yml.
+
+amends "package://github.com/jdx/hk/releases/download/v2.16.0/hk@2.16.0#/Config.pkl"
+import "package://github.com/jdx/hk/releases/download/v2.16.0/hk@2.16.0#/Builtins.pkl"
+
+min_hk_version = "2.16.0"
+
+// The workflow linters check only these files. The older workflows do not
+// pass yet. Add each workflow to this list when it passes.
+local workflows = List(
+  ".github/workflows/ci.yml",
+  ".github/workflows/hk.yml",
+)
+
+// The pre-commit, pre-push, check and fix hooks run each of these steps.
+steps {
+  ["check-merge-conflict"] = Builtins.check_merge_conflict
+  ["check-case-conflict"] = Builtins.check_case_conflict
+  ["check-symlinks"] = Builtins.check_symlinks
+  ["detect-private-key"] = Builtins.detect_private_key
+  ["mixed-line-ending"] = Builtins.mixed_line_ending
+  ["byte-order-marker"] = Builtins.byte_order_marker
+
+  // The limit is 5 MiB. Astro makes images smaller when it builds the site,
+  // but git keeps each version of a file forever. These three files are
+  // larger than the limit. When you make one smaller, remove it from the list.
+  ["check-added-large-files"] = (Builtins.check_added_large_files) {
+    exclude = List(
+      "src/assets/images/get-started/news/console-expanded-logs.gif",
+      "src/assets/images/get-started/news/timescale-sql-assistant-agent-mode.gif",
+      "src/assets/images/learn/deep-dive/hypercore-data-mutability-light.png",
+    )
+    check { command { argv = List("hk", "util", "check-added-large-files", "--maxkb", "5120", "{{files}}") } }
+  }
+
+  // actionlint reads .github/actionlint.yaml. It checks `run:` scripts with
+  // shellcheck.
+  ["actionlint"] = (Builtins.actionlint) {
+    glob = workflows
+  }
+  // zizmor finds security problems in workflows and actions. It reads
+  // .github/zizmor.yml. Offline mode gives the same result locally and in CI.
+  // A person must review each security change, so this step has no fixer.
+  ["zizmor"] = (Builtins.zizmor) {
+    glob = workflows + List(".github/actions/*/action.yml")
+    env { ["ZIZMOR_OFFLINE"] = "true" }
+    fix = null
+  }
+}
+
+hooks {
+  // A fixer changes the staged files. hk stashes the unstaged changes first.
+  ["pre-commit"] {
+    fix = true
+    stash = "git"
+  }
+  // The same steps, on the files of the commits that you push.
+  ["pre-push"] {
+    steps = module.steps
+  }
+  ["check"] {}
+}
