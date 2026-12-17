@@ -393,6 +393,7 @@ export default defineConfig({
                 { label: "Tiger Data cookbook", link: "/learn/tutorials/cookbook" },
                 { label: "Diagnose and fix a slow hypertable query", link: "learn/tutorials/diagnose-and-fix-a-slow-hypertable-query" },
                 { label: "Migrate a large production table to a hypertable while it receives writes", link: "learn/tutorials/migrate-a-table-to-a-hypertable" },
+                { label: "Ingest MQTT sensor data into TimescaleDB in batches with Node-RED", link: "learn/tutorials/ingest-mqtt-sensor-data-with-node-red" },
               ],
             },
             {
