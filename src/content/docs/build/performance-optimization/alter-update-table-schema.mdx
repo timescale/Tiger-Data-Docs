@@ -2,12 +2,15 @@
 title: "Alter and update table schemas"
 description: "Modify the schema of an existing hypertable with the ALTER TABLE command in PostgreSQL"
 products: [cloud, self_hosted]
+test:
+  vars:
+    JOB_ID: "(SELECT job_id FROM timescaledb_information.jobs WHERE proc_name = 'policy_compression' AND hypertable_name = 'conditions')"
 ---
 
 import * as C from "@constants";
 import { Callout } from "@stainless-api/docs/components";
 import { NumberedList, NumberedItem } from "@components/NumberedList";
-import TestPlan from "@components/TestPlan.astro";
+import TestOnly from "@components/TestOnly.astro";
 
 Schema changes on a {C.HYPERTABLE} use normal {C.PG} `ALTER TABLE` syntax, and {C.TIMESCALE_DB} propagates those changes to every underlying {C.CHUNK}.
 
@@ -23,10 +26,22 @@ Other schema changes are not supported.
 
 For example, to add a new column called `address` to a table called `distributors`:
 
+<TestOnly>
+```sql
+CREATE TABLE distributors (time TIMESTAMPTZ NOT NULL, name TEXT, zipcode TEXT) WITH (tsdb.hypertable, tsdb.partition_column = 'time');
+```
+</TestOnly>
+
 ```sql
 ALTER TABLE distributors
   ADD COLUMN address varchar(30);
 ```
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM information_schema.columns WHERE table_name = 'distributors' AND column_name = 'address' AND data_type = 'character varying' AND character_maximum_length = 30
+```
+</TestOnly>
 
 This creates the new column, with all existing entries recording `NULL` for the
 new column.
@@ -41,6 +56,16 @@ ALTER TABLE distributors
   ADD CONSTRAINT zipchk
   CHECK (char_length(zipcode) = 5);
 ```
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM pg_constraint WHERE conrelid = 'distributors'::regclass AND conname = 'zipchk' AND contype = 'c'
+```
+
+```sql expect=error error="zipchk"
+INSERT INTO distributors VALUES (now(), 'Acme', '1234');
+```
+</TestOnly>
 
 This scans the table to verify that existing rows meet the constraint, but does
 not require a table rewrite.
@@ -62,6 +87,28 @@ When you attempt a blocked operation, you receive an error such as:
 ERROR: operation not supported on hypertables with compressed chunks
 ERROR: operation not supported on hypertables that have columnstore enabled
 ```
+
+<TestOnly>
+{/* A hypertable with every chunk in the columnstore, for the blocked operation and the example below. */}
+
+```sql
+CREATE TABLE conditions (time TIMESTAMPTZ NOT NULL, device_id INTEGER, temperature REAL) WITH (tsdb.hypertable, tsdb.partition_column = 'time', tsdb.orderby = 'time DESC', tsdb.segmentby = 'device_id');
+INSERT INTO conditions SELECT now() - INTERVAL '20 days' + i * INTERVAL '1 hour', i % 3, i FROM generate_series(1, 48) AS i;
+DO $$ DECLARE compression_job INTEGER; BEGIN SELECT j.job_id INTO compression_job FROM timescaledb_information.jobs AS j WHERE j.hypertable_name = 'conditions' AND j.proc_name = 'policy_compression'; CALL run_job(compression_job); END $$;
+```
+
+```sql expect=rows
+SELECT 1 FROM timescaledb_information.chunks WHERE hypertable_name = 'conditions' AND is_compressed
+```
+
+```sql expect=no-rows
+SELECT 1 FROM timescaledb_information.chunks WHERE hypertable_name = 'conditions' AND NOT is_compressed
+```
+
+```sql expect=error error="operation not supported on hypertables that have columnstore enabled"
+ALTER TABLE conditions ALTER COLUMN temperature SET STORAGE PLAIN;
+```
+</TestOnly>
 
 If you encounter this error, you need to:
 
@@ -88,6 +135,12 @@ WHERE proc_name = 'policy_compression'
   AND hypertable_name = 'conditions';
 ```
 
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM timescaledb_information.jobs WHERE proc_name = 'policy_compression' AND hypertable_name = 'conditions' AND scheduled
+```
+</TestOnly>
+
 </NumberedItem>
 
 <NumberedItem title="Pause the columnstore policy">
@@ -97,6 +150,12 @@ If a policy exists, pause it so it does not convert {C.CHUNK}s while you are mod
 ```sql
 SELECT alter_job(<JOB_ID>, scheduled => false);
 ```
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM timescaledb_information.jobs WHERE proc_name = 'policy_compression' AND hypertable_name = 'conditions' AND NOT scheduled
+```
+</TestOnly>
 
 </NumberedItem>
 
@@ -113,6 +172,12 @@ BEGIN
 END $$;
 ```
 
+<TestOnly>
+```sql expect=no-rows
+SELECT 1 FROM timescaledb_information.chunks WHERE hypertable_name = 'conditions' AND is_compressed
+```
+</TestOnly>
+
 </NumberedItem>
 
 <NumberedItem title="Perform the schema modification">
@@ -122,6 +187,12 @@ ALTER TABLE conditions
   ALTER COLUMN temperature TYPE double precision;
 ```
 
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM information_schema.columns WHERE table_name = 'conditions' AND column_name = 'temperature' AND data_type = 'double precision'
+```
+</TestOnly>
+
 </NumberedItem>
 
 <NumberedItem title="Restart the columnstore policy">
@@ -129,6 +200,12 @@ ALTER TABLE conditions
 ```sql
 SELECT alter_job(<JOB_ID>, scheduled => true);
 ```
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM timescaledb_information.jobs WHERE proc_name = 'policy_compression' AND hypertable_name = 'conditions' AND scheduled
+```
+</TestOnly>
 
 </NumberedItem>
 
@@ -146,41 +223,15 @@ BEGIN
 END $$;
 ```
 
+<TestOnly>
+```sql expect=no-rows
+SELECT 1 FROM timescaledb_information.chunks WHERE hypertable_name = 'conditions' AND NOT is_compressed
+```
+</TestOnly>
+
 </NumberedItem>
 
 </NumberedList>
 
 For more information about {C.PG} `ALTER TABLE` operations, see the
 [{C.PG} `ALTER TABLE` documentation](https://www.postgresql.org/docs/current/sql-altertable.html).
-
-<TestPlan>
-target: cloud, self-hosted
-
-1. fork the service
-2. [cloud] select the service
-3. [self-hosted] run SQL: `CREATE EXTENSION IF NOT EXISTS timescaledb;`
-4. run SQL: `CREATE TABLE distributors (time TIMESTAMPTZ NOT NULL, name TEXT, zipcode TEXT) WITH (tsdb.hypertable, tsdb.partition_column = 'time');`
-5. run SQL: `ALTER TABLE distributors ADD COLUMN address varchar(30);`
-6. expect rows: `SELECT 1 FROM information_schema.columns WHERE table_name = 'distributors' AND column_name = 'address' AND data_type = 'character varying' AND character_maximum_length = 30`
-7. run SQL: `ALTER TABLE distributors ADD CONSTRAINT zipchk CHECK (char_length(zipcode) = 5);`
-8. expect rows: `SELECT 1 FROM pg_constraint WHERE conrelid = 'distributors'::regclass AND conname = 'zipchk' AND contype = 'c'`
-9. expect error containing `zipchk`: `INSERT INTO distributors VALUES (now(), 'Acme', '1234')`
-10. run SQL: `CREATE TABLE conditions (time TIMESTAMPTZ NOT NULL, device_id INTEGER, temperature REAL) WITH (tsdb.hypertable, tsdb.partition_column = 'time', tsdb.orderby = 'time DESC', tsdb.segmentby = 'device_id');`
-11. run SQL: `INSERT INTO conditions SELECT now() - INTERVAL '20 days' + i * INTERVAL '1 hour', i % 3, i FROM generate_series(1, 48) AS i;`
-12. run SQL: `DO $$ DECLARE compression_job INTEGER; BEGIN SELECT j.job_id INTO compression_job FROM timescaledb_information.jobs AS j WHERE j.hypertable_name = 'conditions' AND j.proc_name = 'policy_compression'; CALL run_job(compression_job); END $$;`
-13. expect rows: `SELECT 1 FROM timescaledb_information.chunks WHERE hypertable_name = 'conditions' AND is_compressed`
-14. expect no rows: `SELECT 1 FROM timescaledb_information.chunks WHERE hypertable_name = 'conditions' AND NOT is_compressed`
-15. expect error containing `operation not supported on hypertables that have columnstore enabled`: `ALTER TABLE conditions ALTER COLUMN temperature SET STORAGE PLAIN`
-16. run SQL: `SELECT job_id, config FROM timescaledb_information.jobs WHERE proc_name = 'policy_compression' AND hypertable_name = 'conditions';`
-17. expect rows: `SELECT 1 FROM timescaledb_information.jobs WHERE proc_name = 'policy_compression' AND hypertable_name = 'conditions' AND scheduled`
-18. run SQL: `SELECT alter_job((SELECT job_id FROM timescaledb_information.jobs WHERE proc_name = 'policy_compression' AND hypertable_name = 'conditions'), scheduled => false);`
-19. expect rows: `SELECT 1 FROM timescaledb_information.jobs WHERE proc_name = 'policy_compression' AND hypertable_name = 'conditions' AND NOT scheduled`
-20. run SQL: `DO $$ DECLARE chunk regclass; BEGIN FOR chunk IN SELECT show_chunks('conditions') LOOP CALL convert_to_rowstore(chunk); END LOOP; END $$;`
-21. expect no rows: `SELECT 1 FROM timescaledb_information.chunks WHERE hypertable_name = 'conditions' AND is_compressed`
-22. run SQL: `ALTER TABLE conditions ALTER COLUMN temperature TYPE double precision;`
-23. expect rows: `SELECT 1 FROM information_schema.columns WHERE table_name = 'conditions' AND column_name = 'temperature' AND data_type = 'double precision'`
-24. run SQL: `SELECT alter_job((SELECT job_id FROM timescaledb_information.jobs WHERE proc_name = 'policy_compression' AND hypertable_name = 'conditions'), scheduled => true);`
-25. expect rows: `SELECT 1 FROM timescaledb_information.jobs WHERE proc_name = 'policy_compression' AND hypertable_name = 'conditions' AND scheduled`
-26. run SQL: `DO $$ DECLARE chunk regclass; BEGIN FOR chunk IN SELECT show_chunks('conditions') LOOP CALL convert_to_columnstore(chunk); END LOOP; END $$;`
-27. expect no rows: `SELECT 1 FROM timescaledb_information.chunks WHERE hypertable_name = 'conditions' AND NOT is_compressed`
-</TestPlan>
