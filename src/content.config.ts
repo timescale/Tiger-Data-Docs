@@ -51,7 +51,7 @@ const productsSchema = z.object({
 /**
  * Right-rail "Learn more" card (Figma 3588-7875, -7948, -7974, -8047).
  * All fields optional — card is hidden if nothing is set. Href accepts relative
- * (`/build/foo/`) or absolute URLs; absolute ones open in a new tab.
+ * (`/build/foo`) or absolute URLs; absolute ones open in a new tab.
  */
 const learnMoreLinkSchema = z.object({
   label: z.string(),
