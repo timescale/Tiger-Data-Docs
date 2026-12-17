@@ -1,0 +1,46 @@
+import * as C from "@constants";
+
+## Queries scan every {C.CHUNK} when the time filter uses an expression
+
+A query that filters on the time column scans all {C.CHUNK}s of the {C.HYPERTABLE}, or takes a long time to
+plan, although the filter only matches a few {C.CHUNK}s. `EXPLAIN` shows every {C.CHUNK}, or shows
+`Chunks excluded during startup` with a high number.
+
+{C.TIMESCALE_DB} excludes {C.CHUNK}s by comparing the filter with the time range of each {C.CHUNK}. This only
+works when the filter compares the time column itself with a value:
+
+- **The time column is wrapped in a function or a cast**: for example `WHERE time::date >= current_date - 1` or
+  `WHERE date_trunc('day', time) = '2026-01-01'`. {C.TIMESCALE_DB} cannot compare the result with the
+  {C.CHUNK} ranges, so it scans every {C.CHUNK}. Comparisons on `time_bucket()` are an exception:
+  {C.TIMESCALE_DB} rewrites them so that {C.CHUNK}s can be excluded.
+- **The time column is `timestamp` and the filter uses `now()`**: for example
+  `WHERE time > now() - INTERVAL '1 day'`. {C.TIMESCALE_DB} only excludes {C.CHUNK}s at plan time when the time
+  column is `timestamptz`. For a `timestamp` column, the query planner plans every {C.CHUNK}, and the {C.CHUNK}s
+  are excluded when the query starts. With many {C.CHUNK}s, planning takes a long time and uses a lot of memory.
+  The same applies to expressions such as `now() AT TIME ZONE 'UTC'`.
+
+To fix the problem:
+
+- Move the function or the cast to the other side of the comparison, so that the time column stands alone:
+
+  ```sql
+  -- scans every chunk
+  SELECT count(*) FROM metrics WHERE time::date >= current_date - 1;
+
+  -- only scans the chunks for the last two days
+  SELECT count(*) FROM metrics WHERE time >= current_date - 1;
+  ```
+
+- Use `timestamptz` for the time column. {C.TIMESCALE_DB} shows this warning when you create a {C.HYPERTABLE}
+  on a `timestamp` column:
+
+  ```
+  WARNING: column type "timestamp without time zone" used for "time" does not follow best practices
+  HINT: Use datatype TIMESTAMPTZ instead.
+  ```
+
+- If you cannot change the column type, calculate the time range in your application and pass it to the query
+  as constants.
+
+To check the result, compare the output of `EXPLAIN` before and after the change. For more information about
+reading query plans, see [A particular query executes more slowly than expected](#a-particular-query-executes-more-slowly-than-expected).
