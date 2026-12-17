@@ -11,6 +11,7 @@ import sitemap from "@astrojs/sitemap";
 import rehypeBasePath from "./src/plugins/rehype-base-path";
 import rehypePagefindWeight from "./src/plugins/rehype-pagefind-weight";
 import remarkResolveConstantsInHeadings from "./src/plugins/remark-resolve-constants-in-headings";
+import remarkStripTestOnly from "./src/plugins/remark-strip-test-only";
 import { createSitemapSerializer } from "./src/lib/sitemap-lastmod";
 import { getRestTopics, isRestReferencePage, isRestReferencePath, REST_REFERENCE_PATH } from "./src/lib/rest-topics";
 
@@ -150,13 +151,15 @@ export default defineConfig({
   // specificity our overrides were written against.
   scopedStyleStrategy: "where",
   markdown: {
-    // Astro 7 defaults to the Sätteri processor; our three plugins are remark/rehype, so keep the
+    // Astro 7 defaults to the Sätteri processor; our plugins are remark/rehype, so keep the
     // unified pipeline explicitly (the top-level remarkPlugins/rehypePlugins keys are deprecated).
     processor: unified({
       gfm: true,
       // The MDX pipeline never applied smart punctuation before Astro 7; keep the straight quotes.
       smartypants: false,
-      remarkPlugins: [remarkResolveConstantsInHeadings],
+      // Keep remarkStripTestOnly in remarkPlugins. Expressive Code adds itself to the end of
+      // rehypePlugins, and all remark plugins run before it, so it never sees <TestOnly> blocks.
+      remarkPlugins: [remarkStripTestOnly, remarkResolveConstantsInHeadings],
       rehypePlugins: [[rehypeBasePath, { base: BASE }], rehypePagefindWeight],
     }),
   },
