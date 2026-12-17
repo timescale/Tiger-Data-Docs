@@ -42,7 +42,7 @@ the target database to restore to:
 
 ```bash
 export SOURCE=postgres://<USER>:<PASSWORD>@<SOURCE_HOST>:<SOURCE_PORT>/<DB_NAME>
-export TARGET=postgres://<USER>:<PASSWORD>@<SOURCE_HOST>:<SOURCE_PORT>
+export TARGET=postgres://<USER>:<PASSWORD>@<TARGET_HOST>:<TARGET_PORT>
 ```
 </NumberedItem>
 <NumberedItem title="Back up your database">
@@ -76,10 +76,16 @@ You may see some errors while `pg_dump` is running. These can usually be safely 
 1. Exit `psql`, then restore the database from your shell:
 
    ```bash
-   pg_restore -Fc -d <RESTORATION_DATABASE> <DB_NAME>.bak
+   pg_restore -Fc -d "$TARGET/<RESTORATION_DATABASE>" <DB_NAME>.bak
    ```
 
-1. Connect to `<RESTORATION_DATABASE>` with `psql` again, then return your database to normal operations:
+1. Connect to `<RESTORATION_DATABASE>` again:
+
+   ```bash
+   psql -d "$TARGET/<RESTORATION_DATABASE>"
+   ```
+
+1. Return your database to normal operations:
 
    ```sql
    SELECT timescaledb_post_restore();
@@ -109,7 +115,7 @@ the target database to restore to:
 
 ```bash
 export SOURCE=postgres://<USER>:<PASSWORD>@<SOURCE_HOST>:<SOURCE_PORT>/<DB_NAME>
-export TARGET=postgres://<USER>:<PASSWORD>@<SOURCE_HOST>:<SOURCE_PORT>/<DB_NAME>
+export TARGET=postgres://<USER>:<PASSWORD>@<TARGET_HOST>:<TARGET_PORT>/<TARGET_DB_NAME>
 ```
 </NumberedItem>
 <NumberedItem title="Back up the database schema and individual tables">
@@ -127,6 +133,13 @@ export TARGET=postgres://<USER>:<PASSWORD>@<SOURCE_HOST>:<SOURCE_PORT>/<DB_NAME>
    ```
 </NumberedItem>
 <NumberedItem title="Restore the schema to the target database">
+The target database needs the {C.TIMESCALE_DB} extension before you recreate a hypertable in it. Enable
+the extension, then restore the schema:
+
+```bash
+psql -d $TARGET -c "CREATE EXTENSION IF NOT EXISTS timescaledb"
+```
+
 ```bash
 psql -d $TARGET < schema.sql
 ```
@@ -136,7 +149,7 @@ For each hypertable to backup:
 1. Recreate the hypertable:
 
    ```bash
-   psql -d $TARGET -c "SELECT create_hypertable(<TABLE_NAME>, <PARTITION>)"
+   psql -d $TARGET -c "SELECT create_hypertable('<TABLE_NAME>', by_range('<PARTITION_COLUMN>'))"
    ```
 
    When you [create the new hypertable](/reference/timescaledb/hypertables/create_hypertable), you do not need to use the
