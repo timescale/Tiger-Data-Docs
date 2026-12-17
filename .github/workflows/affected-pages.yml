@@ -34,9 +34,12 @@ jobs:
               repo: context.repo.repo,
               commit_sha: process.env.DEPLOY_SHA,
             });
-            const pr = prs.find((p) => p.state === "open");
+            // The later steps run scripts from the deployed commit. Run them
+            // only for a branch of this repository, not for a fork.
+            const here = `${context.repo.owner}/${context.repo.repo}`;
+            const pr = prs.find((p) => p.state === "open" && p.head.repo?.full_name === here);
             if (!pr) {
-              core.info("No open PR for this deployment; skipping.");
+              core.info("No open PR from a branch of this repository for this deployment; skipping.");
               return;
             }
             core.setOutput("number", pr.number);
