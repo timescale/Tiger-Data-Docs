@@ -1,6 +1,10 @@
 import { test as teardown } from "@playwright/test";
-import { removeContainer } from "./lib/db.ts";
+import { deleteService, removeContainer, target } from "./lib/db.ts";
 
 teardown("remove TimescaleDB", async () => {
-  await removeContainer();
+  try {
+    if (target() === "cloud") await deleteService();
+  } finally {
+    await removeContainer();
+  }
 });
