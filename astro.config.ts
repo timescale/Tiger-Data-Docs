@@ -12,6 +12,7 @@ import rehypeBasePath from "./src/plugins/rehype-base-path";
 import rehypePagefindWeight from "./src/plugins/rehype-pagefind-weight";
 import remarkResolveConstantsInHeadings from "./src/plugins/remark-resolve-constants-in-headings";
 import remarkStripTestOnly from "./src/plugins/remark-strip-test-only";
+import { markdownCanonicalUrl } from "./src/lib/markdown-canonical-url";
 import { createSitemapSerializer } from "./src/lib/sitemap-lastmod";
 import { getRestTopics, isRestReferencePage, isRestReferencePath, REST_REFERENCE_PATH } from "./src/lib/rest-topics";
 
@@ -1951,7 +1952,7 @@ export default defineConfig({
       // The REST reference lists only the pages the site links: the overview and the topic
       // pages. The pages Stainless generates from the spec are noindexed by the route middleware.
       filter: (page: string) => !isRestReferencePath(page) || isRestReferencePage(page),
-    }), ...(process.env.PUBLIC_SENTRY_DSN
+    }), markdownCanonicalUrl({ site: SITE, base: BASE }), ...(process.env.PUBLIC_SENTRY_DSN
       // Browser errors only: the site is static, so there is no server to instrument. The SDK
       // options live in sentry.client.config.ts; the integration's own option passthrough is
       // deprecated. Source maps stay off until an auth token is set up (EDU-992).
