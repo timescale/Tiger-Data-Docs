@@ -18,6 +18,8 @@ export interface TestPage {
   file: string; // absolute path
   rel: string; // relative to the repository root, with forward slashes
   vars: Record<string, string>;
+  products: string[]; // from the `products` frontmatter
+  skipCloud?: string; // why the cloud target does not run the page
   backgroundJobs?: boolean; // the job scheduler of the database runs (see pageDatabase in lib/db.ts)
   problems: Problem[];
 }
@@ -54,9 +56,24 @@ export function findTestPages(root: string): TestPage[] {
       Record<string, unknown> | undefined;
     if (!frontmatter || !("test" in frontmatter)) continue;
     const rel = relPath(root, file);
-    pages.push({ file, rel, ...readTestBlock(frontmatter.test, rel) });
+    const products = Array.isArray(frontmatter.products)
+      ? frontmatter.products.map(String)
+      : [];
+    pages.push({
+      file,
+      rel,
+      products,
+      ...readTestBlock(frontmatter.test, rel),
+    });
   }
   return pages;
+}
+
+// Why the cloud target skips the page, or undefined when it runs the page.
+export function cloudSkipReason(page: TestPage): string | undefined {
+  if (!page.products.includes("cloud"))
+    return "the page is not for Tiger Cloud: its products do not include cloud";
+  return page.skipCloud;
 }
 
 // The same rules as the `test` schema in src/content.config.ts. The build applies that schema.
@@ -66,11 +83,13 @@ export function readTestBlock(
   rel: string,
 ): {
   vars: Record<string, string>;
+  skipCloud?: string;
   backgroundJobs?: boolean;
   problems: Problem[];
 } {
   const problems: Problem[] = [];
   const vars: Record<string, string> = {};
+  let skipCloud: string | undefined;
   let backgroundJobs: boolean | undefined;
   const problem = (message: string) =>
     problems.push({ file: rel, line: 1, message });
@@ -79,6 +98,12 @@ export function readTestBlock(
     return { vars, problems };
   }
   for (const [key, value] of Object.entries(block)) {
+    if (key === "skipCloud") {
+      if (typeof value !== "string" || !value.trim())
+        problem("frontmatter `test.skipCloud` must be the reason, as text");
+      else skipCloud = value;
+      continue;
+    }
     if (key === "backgroundJobs") {
       if (value !== true)
         problem(
@@ -93,7 +118,7 @@ export function readTestBlock(
     }
     Object.assign(vars, readVars(value, "test.vars", problem));
   }
-  return { vars, backgroundJobs, problems };
+  return { vars, skipCloud, backgroundJobs, problems };
 }
 
 // The placeholder that the harness fills: a name that is unique to the page and to the run, for a

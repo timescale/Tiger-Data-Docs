@@ -169,7 +169,7 @@ test("reports bad test meta at collection time", () => {
     ],
     [
       "sql expcet=rows",
-      'unknown fence meta "expcet"; the test knows notest, expect, error, warning and notice',
+      'unknown fence meta "expcet"; the test knows notest, expect, error, warning, notice and skipCloud',
     ],
     [
       "sql notest",
@@ -193,6 +193,14 @@ test("reports bad test meta at collection time", () => {
     [
       "sql expect=info",
       'unknown expect value "info"; use rows, no-rows, error, warning or notice',
+    ],
+    [
+      "sql skipCloud",
+      'skipCloud needs the reason, with the error: skipCloud="why Tiger Cloud cannot run this fence"',
+    ],
+    [
+      'sql notest="x" skipCloud="y"',
+      "notest excludes the fence on every target; remove skipCloud",
     ],
   ];
   for (const [meta, message] of cases) {
@@ -245,4 +253,16 @@ test("an MDX syntax error is a problem with its line", () => {
   expect(problems).toHaveLength(1);
   expect(problems[0]).toMatchObject({ file: PAGE, line: 10 });
   expect(problems[0].message).toMatch(/^cannot parse the MDX/);
+});
+
+test("skipCloud keeps the fence, with the reason for the cloud target", () => {
+  const { steps, problems } = extract({
+    [PAGE]: page(
+      "```sql skipCloud=\"COPY from a file needs superuser\" expect=rows\nSELECT 1\n```",
+    ),
+  });
+  expect(problems).toEqual([]);
+  expect(steps).toMatchObject([
+    { kind: "rows", skipCloud: "COPY from a file needs superuser" },
+  ]);
 });

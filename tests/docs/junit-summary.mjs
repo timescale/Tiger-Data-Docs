@@ -47,7 +47,7 @@ export function summarize(xml) {
         );
       continue;
     }
-    // A page that the run skips, with the reason.
+    // A page that the target does not run. The cloud target gives the reason.
     const skipped = /<property name="skip" value="([^"]*)"/.exec(body);
     const skips = [
       ...body.matchAll(/<property name="skipped fence" value="([^"]*)"/g),
