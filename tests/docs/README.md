@@ -23,7 +23,9 @@ DOCS_TEST_IMAGE=timescale/timescaledb-ha:pg18 pnpm test:docs
 ```
 
 Each weekday, `.github/workflows/doc-tests-nightly.yml` runs the tests against several images, so a
-new release that breaks a page shows up in a tracking issue with the `doc-tests` label.
+new release that breaks a page shows up in a tracking issue with the `doc-tests` label. It also
+runs the pages with shell fences on each machine that does not run by default (see
+[Pages with shell fences](#pages-with-shell-fences)).
 
 To use a server of your own, set `DOCS_TEST_PGURL` to a `postgres://` URL. The tests then use the
 `psql` on your machine and create one database for each page on that server, and they ignore
@@ -269,6 +271,8 @@ command to run, such as output, needs `notest` with a reason, as a `sql` fence d
 | `arch`        | Arch Linux with systemd, `sudo` and the user `reader`, as amd64            | no              |
 | `docker`      | This computer, with its Docker, in a new empty folder                      | no              |
 | `kind`        | This computer, with a new local Kubernetes cluster in `KUBECONFIG`         | no              |
+| `macos-homebrew` | This Mac itself, with Homebrew, in a new empty folder: a host machine   | no, and not with `all` |
+| `macos-macports` | This Mac itself, with MacPorts, in a new empty folder: a host machine   | no, and not with `all` |
 
 `lib/machines.ts` defines the machines, and `machines/` holds the Dockerfiles. The machines that
 do not run by default are slower, or use the Docker of this computer. Name them in
@@ -278,18 +282,31 @@ do not run by default are slower, or use the Docker of this computer. Name them 
 DOCS_TEST_MACHINES=ubuntu,debian pnpm test:docs --project shell
 ```
 
+**Do not run a host machine on your own computer.** A host machine has no container: the page
+installs packages on this computer, changes its shell configuration and starts services on it,
+and the test does not undo any of it. So `all` does not include the host machines, and a host
+machine runs only when `DOCS_TEST_MACHINES` gives its name. The nightly workflow runs each one on
+a new runner, which is thrown away after the job: a GitHub-hosted macOS runner. A host machine
+skips its tests on another operating system.
+
 The `timescaledb` machine runs the server beside the main process of the container, so a page
 can stop, start and restart it with `pg_ctl`. An install machine has the operating system, an
 init system, `sudo` and a time zone, and nothing else: the guide must install each package that it
 uses. The `source` machine is the exception: it also has what the guide to build from source lists
 as its prerequisites, and the commands of the guide build TimescaleDB. The RPM packages of TimescaleDB, the Fedora packages of PostgreSQL and the image of Arch
 Linux exist for x86_64 only, so the `redhat`, `rocky`, `fedora` and `arch` machines run as amd64:
-natively on an x64 computer, and under Rosetta on Apple silicon. The `arch` machine
+on an x64 runner in the nightly workflow, and under Rosetta on Apple silicon. The `arch` machine
 does not boot under Rosetta, because its systemd exits at start there.
 
 The `docker` machine uses the Docker of this computer, so its pages take a lock and run one at a
 time. A page there must stop when the container name that it uses is taken, and remove only the
 containers that it created. The `kind` machine needs `kind` and `kubectl`, which `mise.toml` pins.
+
+The host machines take the same lock. Their shell is bash, as on the other machines, and it gets
+the environment of the test, so it finds the tools that are in the `PATH` of the test. The macOS
+runner of GitHub has Homebrew. It does not have MacPorts, so the nightly job of the
+`macos-macports` machine runs the MacPorts installer first, as the guide tells the reader to do.
+The tests on one host machine share the computer: a test sees what the tests before it installed.
 
 ### The terminal of the reader
 
@@ -377,10 +394,10 @@ replace the values of `test.vars` for that variant only:
 
 ```yaml
 test:
-  vars: { CONFIG_FILE: /etc/postgresql/postgresql.conf }
+  vars: { USERNAME: postgres }
   variants:
     Linux > Ubuntu: ubuntu
-    Source > Linux: { machine: source, vars: { CONFIG_FILE: /etc/postgresql/17/main/postgresql.conf } }
+    macOS > Homebrew: { machine: macos-homebrew, vars: { USERNAME: $USER } }
 ```
 
 On the cloud target there is no machine. A page with a machine and `cloud` in its products runs its

@@ -3,10 +3,15 @@ name: Doc tests (nightly)
 # Runs the doc tests of doc-tests.yml against several TimescaleDB images, so a
 # new PostgreSQL or TimescaleDB release that breaks a documented statement
 # shows up within a day, not on the next pull request. It also runs them on a
-# new Tiger Cloud service, the product that most readers use. A scheduled run
-# that fails opens a tracking issue, or updates the open one in place. A
-# scheduled run that passes closes the open issue. A manual run does not
-# change issues. This workflow is not part of the required gate in ci.yml.
+# new Tiger Cloud service, the product that most readers use. It also runs the
+# pages with shell fences on the slow machines: the install guides on Ubuntu,
+# Debian, Red Hat, Rocky Linux, Fedora and Arch Linux containers, the source
+# build in a Debian container, the macOS install guides on GitHub-hosted macOS
+# runners, the Docker pages on the Docker of the runner, and the Kubernetes
+# pages on a kind cluster. A scheduled run that fails opens a tracking issue,
+# or updates the open one in place. A scheduled run that passes closes the
+# open issue. A manual run does not change issues. This workflow is not part
+# of the required gate in ci.yml.
 
 on:
   schedule:
@@ -15,11 +20,12 @@ on:
     inputs:
       target:
         description: >-
-          The tests to run: "local" runs the images, "cloud" runs Tiger
-          Cloud, "all" runs both. A scheduled run runs all. Only "local" uses
-          no secret.
+          The tests to run: "local" runs the images and the machines,
+          "machines" runs the machines alone, "cloud" runs Tiger Cloud, "all"
+          runs all of them. A scheduled run runs all. Only "local" and
+          "machines" use no secret.
         type: choice
-        options: [all, local, cloud]
+        options: [all, local, machines, cloud]
         default: all
 
 permissions:
@@ -29,7 +35,7 @@ jobs:
   # A scheduled run has no inputs, so `inputs.target` is empty there.
   doc-tests:
     name: Doc tests (${{ matrix.image || 'pinned image' }})
-    if: ${{ inputs.target != 'cloud' }}
+    if: ${{ inputs.target != 'cloud' && inputs.target != 'machines' }}
     strategy:
       fail-fast: false
       matrix:
@@ -58,11 +64,103 @@ jobs:
   # `secrets: inherit`. A job that names no environment gets none of them.
   doc-tests-cloud:
     name: Doc tests (Tiger Cloud)
-    if: ${{ inputs.target != 'local' }}
+    if: ${{ inputs.target != 'local' && inputs.target != 'machines' }}
     uses: ./.github/workflows/doc-tests.yml
     with:
       target: cloud
     secrets: inherit # zizmor: ignore[secrets-inherit]
+
+  # The pages with shell fences on the machines that do not run on pull
+  # requests (tests/docs/lib/machines.ts), one job for each machine. Each job
+  # runs every test on its machine. The RPM packages of TimescaleDB, the Fedora
+  # packages of PostgreSQL and the image of Arch Linux exist for x86_64 only, so
+  # those machines run on an x64 runner. The macOS machines are the runner
+  # itself, so they run on a GitHub-hosted macOS runner, which GitHub throws
+  # away after the job. The others run on an arm64 runner.
+  machines:
+    name: Doc tests (${{ matrix.machine }} machine)
+    if: ${{ inputs.target != 'cloud' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { machine: ubuntu, runner: runs-on/fleet=linux-2cpu/env=ue1 }
+          - { machine: debian, runner: runs-on/fleet=linux-2cpu/env=ue1 }
+          - { machine: source, runner: runs-on/fleet=linux-2cpu/env=ue1 }
+          - { machine: redhat, runner: runs-on/fleet=linux-2cpu-x64-ondemand/env=ue1 }
+          - { machine: rocky, runner: runs-on/fleet=linux-2cpu-x64-ondemand/env=ue1 }
+          - { machine: fedora, runner: runs-on/fleet=linux-2cpu-x64-ondemand/env=ue1 }
+          - { machine: arch, runner: runs-on/fleet=linux-2cpu-x64-ondemand/env=ue1 }
+          - { machine: docker, runner: runs-on/fleet=linux-2cpu/env=ue1 }
+          - { machine: kind, runner: runs-on/fleet=linux-2cpu/env=ue1 }
+          - { machine: macos-homebrew, runner: macos-15 }
+          - { machine: macos-macports, runner: macos-15 }
+    steps:
+      # The macOS runners are GitHub-hosted, not RunsOn runners.
+      - uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2.7.1
+        if: ${{ !startsWith(matrix.runner, 'macos-') }}
+
+      - name: Check out the docs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # kind and kubectl are for the kind machine only. The terminal of the
+      # tests needs python3, which the runner has.
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          tools: ${{ matrix.machine == 'kind' && 'node,pnpm,kind,kubectl' || 'node,pnpm' }}
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # The macOS runner has no MacPorts. The guide tells the reader to
+      # download and run the MacPorts installer package, so this step does
+      # that for the macos-macports machine only: a pinned release, checked
+      # against its SHA-256 (from MacPorts-2.12.7.chk.txt of the release)
+      # before it runs. The installer adds /opt/local/bin and /opt/local/sbin
+      # to the PATH of a new terminal. GITHUB_PATH does the same for the next
+      # steps.
+      - name: Install MacPorts (macos-macports machine only)
+        if: ${{ matrix.machine == 'macos-macports' }}
+        env:
+          PKG_URL: https://github.com/macports/macports-base/releases/download/v2.12.7/MacPorts-2.12.7-15-Sequoia.pkg
+          PKG_SHA256: 87b2e87ed7adc4aca947b42eb7ff991614cc0edfccb486237f2bbc75f28aae63
+        run: |
+          pkg="$RUNNER_TEMP/MacPorts.pkg"
+          curl --fail --silent --show-error --location --output "$pkg" "$PKG_URL"
+          echo "$PKG_SHA256  $pkg" | shasum --algorithm 256 --check
+          sudo installer -pkg "$pkg" -target /
+          echo /opt/local/sbin >> "$GITHUB_PATH"
+          echo /opt/local/bin >> "$GITHUB_PATH"
+
+      # The Docker pages run psql on the runner, as the install guide says.
+      - name: Show the tools of the runner
+        if: ${{ matrix.machine == 'docker' }}
+        run: |
+          docker version --format 'Docker {{.Server.Version}}'
+          psql --version
+
+      - name: Run the tests
+        env:
+          MACHINE: ${{ matrix.machine }}
+          DOCS_TEST_MACHINES: ${{ matrix.machine }}
+          DOCS_TEST_GLOBAL_MINUTES: "50"
+        run: pnpm test:docs --project shell --grep "@machine:$MACHINE"
+
+      - name: Upload the JUnit file
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: doc-tests-machine-${{ matrix.machine }}-junit
+          path: tests/docs/test-results/junit.xml
+          if-no-files-found: warn
+
+      - name: Write the summary
+        if: ${{ !cancelled() }}
+        run: node tests/docs/junit-summary.mjs tests/docs/test-results/junit.xml >> "$GITHUB_STEP_SUMMARY"
 
   # A cancelled run cannot delete its service. This job deletes the doc-test
   # services (named docs-ci-...) that are older than three hours, and nothing
@@ -71,7 +169,7 @@ jobs:
   cloud-cleanup:
     name: Delete stale Tiger Cloud test services
     needs: [doc-tests-cloud]
-    if: ${{ always() && inputs.target != 'local' }}
+    if: ${{ always() && inputs.target != 'local' && inputs.target != 'machines' }}
     runs-on: runs-on/fleet=linux-2cpu/env=ue1
     # Only for the secrets: no deployment, as in doc-tests.yml.
     environment:
@@ -101,7 +199,7 @@ jobs:
   # Only a scheduled run changes the tracking issue. A manual run is skipped.
   tracking-issue:
     name: Update the tracking issue
-    needs: [doc-tests, doc-tests-cloud, cloud-cleanup]
+    needs: [doc-tests, doc-tests-cloud, cloud-cleanup, machines]
     if: ${{ always() && github.event_name == 'schedule' }}
     runs-on: runs-on/fleet=linux-2cpu/env=ue1
     timeout-minutes: 5
@@ -114,9 +212,9 @@ jobs:
       - name: Open, update or close the tracking issue
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
-          # The images, the Tiger Cloud service and the cleanup of old
-          # services.
-          RESULTS: ${{ needs.doc-tests.result }} ${{ needs.doc-tests-cloud.result }} ${{ needs.cloud-cleanup.result }}
+          # The images, the Tiger Cloud service, the cleanup of old services,
+          # and the machines.
+          RESULTS: ${{ needs.doc-tests.result }} ${{ needs.doc-tests-cloud.result }} ${{ needs.cloud-cleanup.result }} ${{ needs.machines.result }}
         with:
           script: |
             const marker = "<!-- doc-tests-nightly -->";
@@ -140,7 +238,7 @@ jobs:
               }
               return;
             }
-            // The name of each failed job holds its image or Tiger Cloud.
+            // The name of each failed job holds its image, Tiger Cloud, or its machine.
             const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, { ...repo, run_id: context.runId, per_page: 100 });
             const failed = jobs.filter((j) => j.conclusion === "failure").map((j) => `- [${j.name}](${j.html_url})`);
             const details = [`Failed jobs (${failed.length}):`, "", ...failed, "", "The summary of each job lists the failed pages, with the file and line of the fence that failed."].join("\n");
