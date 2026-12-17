@@ -60,6 +60,7 @@ Key overrides and components in `src/components/`:
 - `Header.astro`, `Footer.astro`, `PageTitle.astro`, `PageNavigation.astro`: Starlight overrides.
 - `PageSidebar.astro` + `LearnMore.astro`: right-rail "Learn more" card driven by per-page frontmatter (`learnMore:` block). Auto-hides when absent. Full authoring guide: [`src/components/LearnMore.README.md`](./src/components/LearnMore.README.md). Prefer this over one-off "related content" patterns.
 - `NumberedList.ts` (re-exporting `numbered-list/NumberedList.astro` and `numbered-list/NumberedItem.astro`): ordered step components for procedures. Astro, not React, on purpose: a React island strips the Expressive Code stylesheet from code blocks inside it.
+- `Show.astro`: renders its children only when `when` is true; lets a shared partial carry a block for one product, with the page passing the prop (`<Show when={props.cloud}>`). Usage in [`README-component.md`](./README-component.md).
 - `AuthorByline.astro`, `SinceRelease.astro`, `ChangelogEntry.astro` (plus `ChangelogFilter`/`ChangelogTag`), `Glossary/`, `IntegrateOverview.astro`, `IntegrateToc/`, `BuildToc/`, `HeaderSearchBar.astro`.
 - React `.tsx` components for interactive pieces: `CopyToClipboard`, `Prerequisites`.
 

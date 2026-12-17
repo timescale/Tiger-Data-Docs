@@ -1,913 +1,349 @@
 import * as C from "@constants";
-import { Callout } from "@stainless-api/docs/components";
-import { NumberedList, NumberedItem } from "@components/NumberedList";
-import IntegrationPrereqsSelfOnly from "./_prereqs-self-instance.mdx";
-import ConnectionDetails from "./_prereqs-connection-details.mdx";
-import { Prerequisites } from "@components/Prerequisites";
+import Show from "@components/Show.astro";
 
-<Prerequisites context="tutorial" id="prerequisites-go">
-<IntegrationPrereqsSelfOnly />
-<ConnectionDetails />
+Go talks to {C.TIMESCALE_DB} through [pgx](https://pkg.go.dev/github.com/jackc/pgx/v5), a {C.PG} driver.
+Add it to your module: `go get github.com/jackc/pgx/v5`. Each program below is its own `main` package, so put
+them in four directories and run them with `go run ./connect`, `go run ./migrate` and so on. Each opens one
+`pgx.Conn`, which one goroutine may use at a time. An app that serves concurrent requests uses `pgxpool.New`
+from `github.com/jackc/pgx/v5/pgxpool`, which has the same `Query`, `Exec` and `SendBatch` methods.
 
-- [Go](https://golang.org/doc/install) installed.
-- The [PGX driver for Go](https://github.com/jackc/pgx) installed.
-</Prerequisites>
+<Show when={props.cloud}>
 
-## Connect to {C.TIMESCALE_DB}
+If your connection string has `sslmode=require`, pgx encrypts the connection but does not check the server
+certificate. Write `sslmode=verify-full` in `DATABASE_URL` to check it against the system's trusted roots.
 
-In this section, you create a connection to {C.TIMESCALE_DB} using the PGX driver.
-PGX is a toolkit designed to help Go developers work directly with {C.PG}.
-You can use it to help your Go application interact directly with {C.TIMESCALE_DB}.
+</Show>
 
-<NumberedList>
+## Connect
 
-<NumberedItem title={`Locate your ${C.TIMESCALE_DB} credentials`}>
+`connect/main.go` reads `DATABASE_URL` from the environment, opens a connection, and reads the
+{C.TIMESCALE_DB} version, which proves the extension is there:
 
-Use them to compose a connection string for PGX.
-
-You'll need:
-
-*   password
-*   username
-*   host URL
-*   port number
-*   database name
-
-</NumberedItem>
-
-<NumberedItem title="Compose your connection string variable">
-
-Use a [libpq connection string](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING) format:
-
-```go
-connStr := "postgres://username:password@host:port/dbname"
-```
-
-If you require an SSL connection, use this format instead:
-
-```go
-connStr := "postgres://username:password@host:port/dbname?sslmode=require"
-```
-
-</NumberedItem>
-
-<NumberedItem title="(Optional) Verify your database connection">
-
-You can check that you're connected to your database with this hello world program:
-
-```go
+```go title="connect/main.go"
 package main
 
 import (
-    "context"
-    "fmt"
-    "os"
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"os"
 
-    "github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5"
 )
 
-//connect to database using a single connection
 func main() {
-    /***********************************************/
-    /* Single Connection to TimescaleDB/ PostgreSQL */
-    /***********************************************/
-    ctx := context.Background()
-    connStr := "yourConnectionStringHere"
-    conn, err := pgx.Connect(ctx, connStr)
-    if err != nil {
-        fmt.Fprintf(os.Stderr, "Unable to connect to database: %v\n", err)
-        os.Exit(1)
-    }
-    defer conn.Close(ctx)
-
-    //run a simple query to check our connection
-    var greeting string
-    err = conn.QueryRow(ctx, "select 'Hello, Timescale!'").Scan(&greeting)
-    if err != nil {
-        fmt.Fprintf(os.Stderr, "QueryRow failed: %v\n", err)
-        os.Exit(1)
-    }
-    fmt.Println(greeting)
+	if err := run(context.Background()); err != nil {
+		log.Fatal(err)
+	}
 }
 
+func run(ctx context.Context) error {
+	url, ok := os.LookupEnv("DATABASE_URL")
+	if !ok {
+		return errors.New("DATABASE_URL is not set")
+	}
+	conn, err := pgx.Connect(ctx, url)
+	if err != nil {
+		return err
+	}
+	defer conn.Close(ctx)
+
+	var version string
+	err = conn.QueryRow(ctx,
+		"SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'").Scan(&version)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errors.New("TimescaleDB is not installed in this database")
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Println("Connected. TimescaleDB " + version)
+	return nil
+}
 ```
 
-If you'd like to specify your connection string as an environment variable,
-you can use this syntax to access it in place of the `connStr` variable:
-
-```go
-os.Getenv("DATABASE_CONNECTION_STRING")
+```text
+Connected. TimescaleDB 2.32.1
 ```
 
-</NumberedItem>
+## Create the schema
 
-</NumberedList>
+`migrate/main.go` is the {C.TIMESCALE_DB} part of a schema migration. It creates a {C.HYPERTABLE} with its
+{C.COLUMNSTORE} settings, replaces the default {C.COLUMNSTORE} policy with one that converts data after three
+days, and creates a {C.CAGG} that keeps hourly averages up to date.
 
-Alternatively, you can connect to {C.TIMESCALE_DB} using a connection pool.
-Connection pooling is useful to conserve computing resources, and can also
-result in faster database queries:
+Everything runs inside one transaction, so it fits a migration tool as one step. `WITH NO DATA` is what makes
+that possible for the {C.CAGG}; the refresh policy fills it afterwards.
 
-<NumberedList>
-
-<NumberedItem title="Create a connection pool">
-
-To create a connection pool for concurrent connections to your database, use the `pgxpool.New()` function instead of `pgx.Connect()`. Also note that this script imports `github.com/jackc/pgx/v5/pgxpool`, instead of `pgx/v5` which was used to create a single connection:
-
-```go
+```go title="migrate/main.go"
 package main
 
 import (
-    "context"
-    "fmt"
-    "os"
+	"context"
+	"fmt"
+	"log"
+	"os"
 
-    "github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5"
 )
 
+// Everything here runs inside one transaction: WITH NO DATA lets the continuous
+// aggregate be created without materializing, and the policy fills it.
+var statements = []string{
+	`CREATE TABLE readings (
+		time        TIMESTAMPTZ NOT NULL,
+		sensor_id   INTEGER     NOT NULL,
+		temperature DOUBLE PRECISION,
+		humidity    DOUBLE PRECISION
+	) WITH (
+		tsdb.hypertable,
+		tsdb.partition_column = 'time',
+		tsdb.chunk_interval = '1 day',
+		tsdb.segmentby = 'sensor_id'
+	)`,
+
+	// The table comes with a columnstore policy that converts chunks older than
+	// the chunk interval. To convert later, replace the policy.
+	`CALL remove_columnstore_policy('readings')`,
+	`CALL add_columnstore_policy('readings', after => INTERVAL '3 days')`,
+
+	`CREATE MATERIALIZED VIEW readings_hourly
+	WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS
+	SELECT
+		time_bucket('1 hour', time) AS bucket,
+		sensor_id,
+		avg(temperature) AS avg_temperature,
+		max(humidity)    AS max_humidity
+	FROM readings
+	GROUP BY bucket, sensor_id
+	WITH NO DATA`,
+	`SELECT add_continuous_aggregate_policy('readings_hourly',
+		start_offset      => INTERVAL '3 days',
+		end_offset        => INTERVAL '1 hour',
+		schedule_interval => INTERVAL '1 hour')`,
+}
+
 func main() {
+	if err := run(context.Background()); err != nil {
+		log.Fatal(err)
+	}
+}
 
-    ctx := context.Background()
-    connStr := "yourConnectionStringHere"
-    dbpool, err := pgxpool.New(ctx, connStr)
-    if err != nil {
-        fmt.Fprintf(os.Stderr, "Unable to connect to database: %v\n", err)
-        os.Exit(1)
-    }
-    defer dbpool.Close()
+func run(ctx context.Context) error {
+	conn, err := pgx.Connect(ctx, os.Getenv("DATABASE_URL"))
+	if err != nil {
+		return err
+	}
+	defer conn.Close(ctx)
 
-    //run a simple query to check our connection
-    var greeting string
-    err = dbpool.QueryRow(ctx, "select 'Hello, Tiger Data (but concurrently)'").Scan(&greeting)
-    if err != nil {
-        fmt.Fprintf(os.Stderr, "QueryRow failed: %v\n", err)
-        os.Exit(1)
-    }
-    fmt.Println(greeting)
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) // safe after a successful Commit
+
+	for i, stmt := range statements {
+		if _, err := tx.Exec(ctx, stmt); err != nil {
+			return fmt.Errorf("statement %d: %w", i+1, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	fmt.Println("Schema created: readings, readings_hourly")
+	return nil
 }
 ```
 
-</NumberedItem>
-
-</NumberedList>
-
-## Create a relational table
-
-In this section, you create a table called `sensors` which holds the ID, type,
-and location of your fictional sensors. Additionally, you create a hypertable
-called `sensor_data` which holds the measurements of those sensors. The
-measurements contain the time, sensor_id, temperature reading, and CPU
-percentage of the sensors.
-
-<NumberedList>
-
-<NumberedItem title="Compose the SQL statement to create a relational table">
-
-This example creates a table called `sensors`, with columns for ID, type, and location:
-
-```go
-queryCreateTable := `CREATE TABLE sensors (id SERIAL PRIMARY KEY, type VARCHAR(50), location VARCHAR(50));`
+```text
+Schema created: readings, readings_hourly
 ```
 
-</NumberedItem>
+`timescaledb.materialized_only = false` makes the {C.CAGG} include rows newer than its last refresh, so a query
+sees the latest data without waiting for the policy.
 
-<NumberedItem title="Execute the `CREATE TABLE` statement">
+## Insert rows
 
-Use the `Exec()` function on the `dbpool` object, using the arguments of the current context and the statement string you created:
+`insert/main.go` shows the two ways an app writes time-series data: a `pgx.Batch` of parameterized `INSERT`s
+for a few rows, and `CopyFrom` for many.
 
-```go
+```go title="insert/main.go"
 package main
 
 import (
-    "context"
-    "fmt"
-    "os"
+	"context"
+	"fmt"
+	"log"
+	"math/rand/v2"
+	"os"
+	"time"
 
-    "github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5"
 )
 
+type reading struct {
+	sensorID              int
+	temperature, humidity float64
+}
+
 func main() {
-    ctx := context.Background()
-    connStr := "yourConnectionStringHere"
-    dbpool, err := pgxpool.New(ctx, connStr)
-    if err != nil {
-        fmt.Fprintf(os.Stderr, "Unable to connect to database: %v\n", err)
-        os.Exit(1)
-    }
-    defer dbpool.Close()
+	if err := run(context.Background()); err != nil {
+		log.Fatal(err)
+	}
+}
 
-    /********************************************/
-    /* Create relational table                      */
-    /********************************************/
+func run(ctx context.Context) error {
+	conn, err := pgx.Connect(ctx, os.Getenv("DATABASE_URL"))
+	if err != nil {
+		return err
+	}
+	defer conn.Close(ctx)
 
-    //Create relational table called sensors
-    queryCreateTable := `CREATE TABLE sensors (id SERIAL PRIMARY KEY, type VARCHAR(50), location VARCHAR(50));`
-    _, err = dbpool.Exec(ctx, queryCreateTable)
-    if err != nil {
-        fmt.Fprintf(os.Stderr, "Unable to create SENSORS table: %v\n", err)
-        os.Exit(1)
-    }
-    fmt.Println("Successfully created relational table SENSORS")
+	now := time.Now().UTC()
+
+	// A few rows: a batch of parameterized INSERTs in one round trip. The batch
+	// runs in one transaction, so one bad row rolls back all of them.
+	batch := &pgx.Batch{}
+	for _, r := range []reading{{1, 21.5, 40.0}, {2, 22.1, 38.5}, {3, 20.8, 45.2}} {
+		batch.Queue("INSERT INTO readings (time, sensor_id, temperature, humidity) VALUES ($1, $2, $3, $4)",
+			now, r.sensorID, r.temperature, r.humidity)
+	}
+	if err := conn.SendBatch(ctx, batch).Close(); err != nil {
+		return err
+	}
+
+	// Many rows: COPY is the fastest way to load data. CopyFromSlice generates
+	// each row on demand, so the rows never sit in memory at once. Three sensors
+	// per minute, starting one minute before the batch rows.
+	const sensors, minutes = 3, 3 * 24 * 60
+	_, err = conn.CopyFrom(ctx, pgx.Identifier{"readings"},
+		[]string{"time", "sensor_id", "temperature", "humidity"},
+		pgx.CopyFromSlice((minutes-1)*sensors, func(i int) ([]any, error) {
+			minutesAgo := i/sensors + 1
+			sensorID := i%sensors + 1
+			t := now.Add(-time.Duration(minutesAgo) * time.Minute)
+			return []any{t, sensorID, 20 + rand.Float64()*5, 35 + rand.Float64()*15}, nil
+		}))
+	if err != nil {
+		return err
+	}
+
+	var count int64
+	if err := conn.QueryRow(ctx, "SELECT count(*) FROM readings").Scan(&count); err != nil {
+		return err
+	}
+	fmt.Printf("Inserted. readings now holds %d rows\n", count)
+	return nil
 }
 ```
 
-</NumberedItem>
-
-</NumberedList>
-
-## Generate a hypertable
-
-When you have created the relational table, you can create a hypertable.
-Creating tables and indexes, altering tables, inserting data, selecting data,
-and most other tasks are executed on the hypertable.
-
-<NumberedList>
-
-<NumberedItem title="Create a variable for the `CREATE TABLE SQL` statement for your hypertable.">
-
-Notice how the hypertable has the compulsory time column:
-
-```go
-queryCreateTable := `CREATE TABLE sensor_data (
-        time TIMESTAMPTZ NOT NULL,
-        sensor_id INTEGER,
-        temperature DOUBLE PRECISION,
-        cpu DOUBLE PRECISION,
-        FOREIGN KEY (sensor_id) REFERENCES sensors (id));
-        `
+```text
+Inserted. readings now holds 12960 rows
 ```
 
-</NumberedItem>
+## Query
 
-<NumberedItem title="Formulate the `SELECT` statement to convert the table into a hypertable">
+`query/main.go` buckets raw readings with `time_bucket`, then reads the {C.CAGG} like any other table:
 
-You must specify the table name to convert to a hypertable, and its time column name as the second argument. For more information, see the [`create_hypertable` docs](/reference/timescaledb/hypertables/create_hypertable):
-
-```go
-queryCreateHypertable := `SELECT create_hypertable('sensor_data', by_range('time'));`
-```
-
-<Callout variant="note">
-
-
-The `by_range` dimension builder is an addition to {C.TIMESCALE_DB} 2.13.
-
-</Callout>
-
-</NumberedItem>
-
-<NumberedItem title="Execute the statements to create the hypertable">
-
-Execute the `CREATE TABLE` statement and `SELECT` statement which converts the table into a hypertable. You can do this by calling the `Exec()` function on the `dbpool` object, using the arguments of the current context, and the `queryCreateTable` and `queryCreateHypertable` statement strings:
-
-```go
+```go title="query/main.go"
 package main
 
 import (
-    "context"
-    "fmt"
-    "os"
+	"context"
+	"fmt"
+	"log"
+	"os"
+	"time"
 
-    "github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5"
 )
 
-func main() {
-    ctx := context.Background()
-    connStr := "yourConnectionStringHere"
-    dbpool, err := pgxpool.New(ctx, connStr)
-    if err != nil {
-        fmt.Fprintf(os.Stderr, "Unable to connect to database: %v\n", err)
-        os.Exit(1)
-    }
-    defer dbpool.Close()
-
-    /********************************************/
-    /* Create Hypertable                        */
-    /********************************************/
-    // Create hypertable of time-series data called sensor_data
-    queryCreateTable := `CREATE TABLE sensor_data (
-        time TIMESTAMPTZ NOT NULL,
-        sensor_id INTEGER,
-        temperature DOUBLE PRECISION,
-        cpu DOUBLE PRECISION,
-        FOREIGN KEY (sensor_id) REFERENCES sensors (id));
-        `
-
-    queryCreateHypertable := `SELECT create_hypertable('sensor_data', by_range('time'));`
-
-    //execute statement
-    _, err = dbpool.Exec(ctx, queryCreateTable+queryCreateHypertable)
-    if err != nil {
-        fmt.Fprintf(os.Stderr, "Unable to create the `sensor_data` hypertable: %v\n", err)
-        os.Exit(1)
-    }
-    fmt.Println("Successfully created hypertable `sensor_data`")
-}
-```
-
-</NumberedItem>
-
-</NumberedList>
-
-## Insert rows of data
-
-You can insert rows into your database in a couple of different
-ways. Each of these example inserts the data from the two arrays, `sensorTypes` and
-`sensorLocations`, into the relational table named `sensors`.
-
-The first example inserts a single row of data at a time. The second example
-inserts multiple rows of data. The third example uses batch inserts to speed up
-the process.
-
-<NumberedList>
-
-<NumberedItem title="Insert data using prepared statements">
-
-Open a connection pool to the database, then use prepared statements to formulate an `INSERT` SQL statement, and execute it:
-
-```go
-package main
-
-import (
-    "context"
-    "fmt"
-    "os"
-
-    "github.com/jackc/pgx/v5/pgxpool"
-)
+const stamp = "2006-01-02 15:04"
 
 func main() {
-    ctx := context.Background()
-    connStr := "yourConnectionStringHere"
-    dbpool, err := pgxpool.New(ctx, connStr)
-    if err != nil {
-        fmt.Fprintf(os.Stderr, "Unable to connect to database: %v\n", err)
-        os.Exit(1)
-    }
-    defer dbpool.Close()
+	if err := run(context.Background()); err != nil {
+		log.Fatal(err)
+	}
+}
 
-    /********************************************/
-    /* INSERT into  relational table            */
-    /********************************************/
-    //Insert data into relational table
+func run(ctx context.Context) error {
+	conn, err := pgx.Connect(ctx, os.Getenv("DATABASE_URL"))
+	if err != nil {
+		return err
+	}
+	defer conn.Close(ctx)
 
-    // Slices of sample data to insert
-    // observation i has type sensorTypes[i] and location sensorLocations[i]
-    sensorTypes := []string{"a", "a", "b", "b"}
-    sensorLocations := []string{"floor", "ceiling", "floor", "ceiling"}
+	// Aggregate raw readings into 15-minute buckets for the last hour.
+	fmt.Println("Last hour, 15-minute averages for sensor 1:")
+	rows, err := conn.Query(ctx, `
+		SELECT time_bucket('15 minutes', time) AS bucket, avg(temperature)
+		FROM readings
+		WHERE sensor_id = $1 AND time > now() - INTERVAL '1 hour'
+		GROUP BY bucket
+		ORDER BY bucket`, 1)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var bucket time.Time
+		var avgTemperature float64
+		if err := rows.Scan(&bucket, &avgTemperature); err != nil {
+			return err
+		}
+		fmt.Printf("  %s  %.2f\n", bucket.UTC().Format(stamp), avgTemperature)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
 
-    for i := range sensorTypes {
-        //INSERT statement in SQL
-        queryInsertMetadata := `INSERT INTO sensors (type, location) VALUES ($1, $2);`
-
-        //Execute INSERT command
-        _, err := dbpool.Exec(ctx, queryInsertMetadata, sensorTypes[i], sensorLocations[i])
-        if err != nil {
-            fmt.Fprintf(os.Stderr, "Unable to insert data into database: %v\n", err)
-            os.Exit(1)
-        }
-        fmt.Printf("Inserted sensor (%s, %s) into database \n", sensorTypes[i], sensorLocations[i])
-    }
-    fmt.Println("Successfully inserted all sensors into database")
+	// Read the continuous aggregate like any other table.
+	fmt.Println("Last 3 hours from readings_hourly:")
+	rows, err = conn.Query(ctx, `
+		SELECT bucket, sensor_id, avg_temperature, max_humidity
+		FROM readings_hourly
+		WHERE bucket > now() - INTERVAL '3 hours'
+		ORDER BY bucket, sensor_id`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var bucket time.Time
+		var sensorID int
+		var avgTemperature, maxHumidity float64
+		if err := rows.Scan(&bucket, &sensorID, &avgTemperature, &maxHumidity); err != nil {
+			return err
+		}
+		fmt.Printf("  %s  sensor %d  %.2f  %.1f\n", bucket.UTC().Format(stamp), sensorID, avgTemperature, maxHumidity)
+	}
+	return rows.Err()
 }
 ```
 
-</NumberedItem>
-
-</NumberedList>
-
-Instead of inserting a single row of data at a time, you can use this procedure
-to insert multiple rows of data, instead:
-
-<NumberedList>
-
-<NumberedItem title={`Generate sample time-series data`}>
-
-This example uses {C.PG} to generate some sample time-series data to insert into the `sensor_data` hypertable. Define the SQL statement to generate the data, called `queryDataGeneration`. Then use the `.Query()` function to execute the statement and return the sample data. The data returned by the query is stored in `results`, a slice of structs, which is then used as a source to insert data into the hypertable:
-
-```go
-package main
-
-import (
-    "context"
-    "fmt"
-    "os"
-    "time"
-
-    "github.com/jackc/pgx/v5/pgxpool"
-)
-
-func main() {
-    ctx := context.Background()
-    connStr := "yourConnectionStringHere"
-    dbpool, err := pgxpool.New(ctx, connStr)
-    if err != nil {
-        fmt.Fprintf(os.Stderr, "Unable to connect to database: %v\n", err)
-        os.Exit(1)
-    }
-    defer dbpool.Close()
-
-    // Generate data to insert
-
-    //SQL query to generate sample data
-    queryDataGeneration := `
-        SELECT generate_series(now() - interval '24 hour', now(), interval '5 minute') AS time,
-        floor(random() * (3) + 1)::int as sensor_id,
-        random()*100 AS temperature,
-        random() AS cpu
-        `
-    //Execute query to generate samples for sensor_data hypertable
-    rows, err := dbpool.Query(ctx, queryDataGeneration)
-    if err != nil {
-        fmt.Fprintf(os.Stderr, "Unable to generate sensor data: %v\n", err)
-        os.Exit(1)
-    }
-    defer rows.Close()
-
-    fmt.Println("Successfully generated sensor data")
-
-    //Store data generated in slice results
-    type result struct {
-        Time        time.Time
-        SensorId    int
-        Temperature float64
-        CPU         float64
-    }
-
-    var results []result
-    for rows.Next() {
-        var r result
-        err = rows.Scan(&r.Time, &r.SensorId, &r.Temperature, &r.CPU)
-        if err != nil {
-            fmt.Fprintf(os.Stderr, "Unable to scan %v\n", err)
-            os.Exit(1)
-        }
-        results = append(results, r)
-    }
-
-    // Any errors encountered by rows.Next or rows.Scan are returned here
-    if rows.Err() != nil {
-        fmt.Fprintf(os.Stderr, "rows Error: %v\n", rows.Err())
-        os.Exit(1)
-    }
-
-    // Check contents of results slice
-    fmt.Println("Contents of RESULTS slice")
-    for i := range results {
-        var r result
-        r = results[i]
-        fmt.Printf("Time: %s | ID: %d | Temperature: %f | CPU: %f |\n", &r.Time, r.SensorId, r.Temperature, r.CPU)
-    }
-}
+```text
+Last hour, 15-minute averages for sensor 1:
+  2026-12-01 06:30  22.54
+  2026-12-01 06:45  22.59
+  2026-12-01 07:00  22.06
+  2026-12-01 07:15  22.68
+  2026-12-01 07:30  21.60
+Last 3 hours from readings_hourly:
+  2026-12-01 05:00  sensor 1  22.69  49.9
+  2026-12-01 05:00  sensor 2  22.44  49.9
+  2026-12-01 05:00  sensor 3  22.45  50.0
+  2026-12-01 06:00  sensor 1  22.45  49.9
+  2026-12-01 06:00  sensor 2  22.67  49.7
+  2026-12-01 06:00  sensor 3  22.50  49.4
+  2026-12-01 07:00  sensor 1  22.32  48.8
+  2026-12-01 07:00  sensor 2  22.73  48.8
+  2026-12-01 07:00  sensor 3  22.51  49.7
 ```
 
-</NumberedItem>
-
-<NumberedItem title="Formulate an SQL insert statement for the `sensor_data` hypertable:">
-
-```go
-//SQL query to generate sample data
-queryInsertTimeseriesData := `
-    INSERT INTO sensor_data (time, sensor_id, temperature, cpu) VALUES ($1, $2, $3, $4);
-    `
-```
-
-</NumberedItem>
-
-<NumberedItem title="Execute the SQL statement for each sample in the results slice:">
-
-```go
-//Insert contents of results slice into TimescaleDB
-for i := range results {
-    var r result
-    r = results[i]
-    _, err := dbpool.Exec(ctx, queryInsertTimeseriesData, r.Time, r.SensorId, r.Temperature, r.CPU)
-    if err != nil {
-        fmt.Fprintf(os.Stderr, "Unable to insert sample into TimescaleDB %v\n", err)
-        os.Exit(1)
-    }
-    defer rows.Close()
-}
-fmt.Println("Successfully inserted samples into sensor_data hypertable")
-```
-
-</NumberedItem>
-
-<NumberedItem title="(Optional) Full sample code for data generation and insert">
-
-This example `main.go` generates sample data and inserts it into the `sensor_data` hypertable:
-
-```go
-package main
-
-import (
-    "context"
-    "fmt"
-    "os"
-    "time"
-
-    "github.com/jackc/pgx/v5/pgxpool"
-)
-
-func main() {
-    /********************************************/
-    /* Connect using Connection Pool            */
-    /********************************************/
-    ctx := context.Background()
-    connStr := "yourConnectionStringHere"
-    dbpool, err := pgxpool.New(ctx, connStr)
-    if err != nil {
-        fmt.Fprintf(os.Stderr, "Unable to connect to database: %v\n", err)
-        os.Exit(1)
-    }
-    defer dbpool.Close()
-
-    /********************************************/
-    /* Insert data into hypertable              */
-    /********************************************/
-    // Generate data to insert
-
-    //SQL query to generate sample data
-    queryDataGeneration := `
-        SELECT generate_series(now() - interval '24 hour', now(), interval '5 minute') AS time,
-        floor(random() * (3) + 1)::int as sensor_id,
-        random()*100 AS temperature,
-        random() AS cpu
-        `
-    //Execute query to generate samples for sensor_data hypertable
-    rows, err := dbpool.Query(ctx, queryDataGeneration)
-    if err != nil {
-        fmt.Fprintf(os.Stderr, "Unable to generate sensor data: %v\n", err)
-        os.Exit(1)
-    }
-    defer rows.Close()
-
-    fmt.Println("Successfully generated sensor data")
-
-    //Store data generated in slice results
-    type result struct {
-        Time        time.Time
-        SensorId    int
-        Temperature float64
-        CPU         float64
-    }
-    var results []result
-    for rows.Next() {
-        var r result
-        err = rows.Scan(&r.Time, &r.SensorId, &r.Temperature, &r.CPU)
-        if err != nil {
-            fmt.Fprintf(os.Stderr, "Unable to scan %v\n", err)
-            os.Exit(1)
-        }
-        results = append(results, r)
-    }
-    // Any errors encountered by rows.Next or rows.Scan are returned here
-    if rows.Err() != nil {
-        fmt.Fprintf(os.Stderr, "rows Error: %v\n", rows.Err())
-        os.Exit(1)
-    }
-
-    // Check contents of results slice
-    fmt.Println("Contents of RESULTS slice")
-    for i := range results {
-        var r result
-        r = results[i]
-        fmt.Printf("Time: %s | ID: %d | Temperature: %f | CPU: %f |\n", &r.Time, r.SensorId, r.Temperature, r.CPU)
-    }
-
-    //Insert contents of results slice into TimescaleDB
-    //SQL query to generate sample data
-    queryInsertTimeseriesData := `
-        INSERT INTO sensor_data (time, sensor_id, temperature, cpu) VALUES ($1, $2, $3, $4);
-        `
-
-    //Insert contents of results slice into TimescaleDB
-    for i := range results {
-        var r result
-        r = results[i]
-        _, err := dbpool.Exec(ctx, queryInsertTimeseriesData, r.Time, r.SensorId, r.Temperature, r.CPU)
-        if err != nil {
-            fmt.Fprintf(os.Stderr, "Unable to insert sample into TimescaleDB %v\n", err)
-            os.Exit(1)
-        }
-        defer rows.Close()
-    }
-    fmt.Println("Successfully inserted samples into sensor_data hypertable")
-}
-```
-
-</NumberedItem>
-
-</NumberedList>
-
-Inserting multiple rows of data using this method executes as many `insert`
-statements as there are samples to be inserted. This can make ingestion of data
-slow. To speed up ingestion, you can batch insert data instead.
-
-Here's a sample pattern for how to do so, using the sample data you generated in
-the previous procedure. It uses the pgx `Batch` object:
-
-<NumberedList>
-
-<NumberedItem title="This example batch inserts data into the database:">
-
-```go
-package main
-
-import (
-    "context"
-    "fmt"
-    "os"
-    "time"
-
-    "github.com/jackc/pgx/v5"
-    "github.com/jackc/pgx/v5/pgxpool"
-)
-
-func main() {
-    /********************************************/
-    /* Connect using Connection Pool            */
-    /********************************************/
-    ctx := context.Background()
-    connStr := "yourConnectionStringHere"
-    dbpool, err := pgxpool.New(ctx, connStr)
-    if err != nil {
-        fmt.Fprintf(os.Stderr, "Unable to connect to database: %v\n", err)
-        os.Exit(1)
-    }
-    defer dbpool.Close()
-
-    // Generate data to insert
-
-    //SQL query to generate sample data
-    queryDataGeneration := `
-        SELECT generate_series(now() - interval '24 hour', now(), interval '5 minute') AS time,
-        floor(random() * (3) + 1)::int as sensor_id,
-        random()*100 AS temperature,
-        random() AS cpu
-        `
-
-    //Execute query to generate samples for sensor_data hypertable
-    rows, err := dbpool.Query(ctx, queryDataGeneration)
-    if err != nil {
-        fmt.Fprintf(os.Stderr, "Unable to generate sensor data: %v\n", err)
-        os.Exit(1)
-    }
-    defer rows.Close()
-
-    fmt.Println("Successfully generated sensor data")
-
-    //Store data generated in slice results
-    type result struct {
-        Time        time.Time
-        SensorId    int
-        Temperature float64
-        CPU         float64
-    }
-    var results []result
-    for rows.Next() {
-        var r result
-        err = rows.Scan(&r.Time, &r.SensorId, &r.Temperature, &r.CPU)
-        if err != nil {
-            fmt.Fprintf(os.Stderr, "Unable to scan %v\n", err)
-            os.Exit(1)
-        }
-        results = append(results, r)
-    }
-    // Any errors encountered by rows.Next or rows.Scan are returned here
-    if rows.Err() != nil {
-        fmt.Fprintf(os.Stderr, "rows Error: %v\n", rows.Err())
-        os.Exit(1)
-    }
-
-    // Check contents of results slice
-    /*fmt.Println("Contents of RESULTS slice")
-    for i := range results {
-        var r result
-        r = results[i]
-        fmt.Printf("Time: %s | ID: %d | Temperature: %f | CPU: %f |\n", &r.Time, r.SensorId, r.Temperature, r.CPU)
-    }*/
-
-    //Insert contents of results slice into TimescaleDB
-    //SQL query to generate sample data
-    queryInsertTimeseriesData := `
-        INSERT INTO sensor_data (time, sensor_id, temperature, cpu) VALUES ($1, $2, $3, $4);
-        `
-
-    /********************************************/
-    /* Batch Insert into TimescaleDB            */
-    /********************************************/
-    //create batch
-    batch := &pgx.Batch{}
-    //load insert statements into batch queue
-    for i := range results {
-        var r result
-        r = results[i]
-        batch.Queue(queryInsertTimeseriesData, r.Time, r.SensorId, r.Temperature, r.CPU)
-    }
-    batch.Queue("select count(*) from sensor_data")
-
-    //send batch to connection pool
-    br := dbpool.SendBatch(ctx, batch)
-    //execute statements in batch queue
-    _, err = br.Exec()
-    if err != nil {
-        fmt.Fprintf(os.Stderr, "Unable to execute statement in batch queue %v\n", err)
-        os.Exit(1)
-    }
-    fmt.Println("Successfully batch inserted data")
-
-    //Compare length of results slice to size of table
-    fmt.Printf("size of results: %d\n", len(results))
-    //check size of table for number of rows inserted
-    // result of last SELECT statement
-    var rowsInserted int
-    err = br.QueryRow().Scan(&rowsInserted)
-    fmt.Printf("size of table: %d\n", rowsInserted)
-
-    err = br.Close()
-    if err != nil {
-        fmt.Fprintf(os.Stderr, "Unable to closer batch %v\n", err)
-        os.Exit(1)
-    }
-}
-```
-
-</NumberedItem>
-
-</NumberedList>
-
-## Execute a query
-
-This section covers how to execute queries against your database.
-
-<NumberedList>
-
-<NumberedItem title="Define the SQL query">
-
-This example uses a SQL query that combines time-series and relational data. It returns the average CPU values for every 5 minute interval, for sensors located on location `ceiling` and of type `a`:
-
-```go
-// Formulate query in SQL
-// Note the use of prepared statement placeholders $1 and $2
-queryTimebucketFiveMin := `
-    SELECT time_bucket('5 minutes', time) AS five_min, avg(cpu)
-    FROM sensor_data
-    JOIN sensors ON sensors.id = sensor_data.sensor_id
-    WHERE sensors.location = $1 AND sensors.type = $2
-    GROUP BY five_min
-    ORDER BY five_min DESC;
-    `
-```
-
-</NumberedItem>
-
-<NumberedItem title="Execute the query">
-
-Use the `.Query()` function to execute the query string. Make sure you specify the relevant placeholders:
-
-```go
-//Execute query on TimescaleDB
-rows, err := dbpool.Query(ctx, queryTimebucketFiveMin, "ceiling", "a")
-if err != nil {
-    fmt.Fprintf(os.Stderr, "Unable to execute query %v\n", err)
-    os.Exit(1)
-}
-defer rows.Close()
-
-fmt.Println("Successfully executed query")
-```
-
-</NumberedItem>
-
-<NumberedItem title="Access the returned rows">
-
-Create a struct with fields representing the columns that you expect to be returned, then use the `rows.Next()` function to iterate through the rows returned and fill `results` with the array of structs. This uses the `rows.Scan()` function, passing in pointers to the fields that you want to scan for results.
-
-This example prints out the results returned from the query, but you might
-want to use those results for some other purpose. Once you've scanned
-through all the rows returned you can then use the results array however you
-like.
-
-```go
-//Do something with the results of query
-// Struct for results
-type result2 struct {
-    Bucket time.Time
-    Avg    float64
-}
-
-// Print rows returned and fill up results slice for later use
-var results []result2
-for rows.Next() {
-    var r result2
-    err = rows.Scan(&r.Bucket, &r.Avg)
-    if err != nil {
-        fmt.Fprintf(os.Stderr, "Unable to scan %v\n", err)
-        os.Exit(1)
-    }
-    results = append(results, r)
-    fmt.Printf("Time bucket: %s | Avg: %f\n", &r.Bucket, r.Avg)
-}
-
-// Any errors encountered by rows.Next or rows.Scan are returned here
-if rows.Err() != nil {
-    fmt.Fprintf(os.Stderr, "rows Error: %v\n", rows.Err())
-    os.Exit(1)
-}
-
-// use results here…
-```
-
-</NumberedItem>
-
-<NumberedItem title="(Optional) Full sample code for querying">
-
-This example program runs a query, and accesses the results of that query:
-
-```go
-package main
-
-import (
-    "context"
-    "fmt"
-    "os"
-    "time"
-
-    "github.com/jackc/pgx/v5/pgxpool"
-)
-
-func main() {
-    ctx := context.Background()
-    connStr := "yourConnectionStringHere"
-    dbpool, err := pgxpool.New(ctx, connStr)
-    if err != nil {
-        fmt.Fprintf(os.Stderr, "Unable to connect to database: %v\n", err)
-        os.Exit(1)
-    }
-    defer dbpool.Close()
-
-    /********************************************/
-    /* Execute a query                          */
-    /********************************************/
-
-    // Formulate query in SQL
-    // Note the use of prepared statement placeholders $1 and $2
-    queryTimebucketFiveMin := `
-        SELECT time_bucket('5 minutes', time) AS five_min, avg(cpu)
-        FROM sensor_data
-        JOIN sensors ON sensors.id = sensor_data.sensor_id
-        WHERE sensors.location = $1 AND sensors.type = $2
-        GROUP BY five_min
-        ORDER BY five_min DESC;
-        `
-
-    //Execute query on TimescaleDB
-    rows, err := dbpool.Query(ctx, queryTimebucketFiveMin, "ceiling", "a")
-    if err != nil {
-        fmt.Fprintf(os.Stderr, "Unable to execute query %v\n", err)
-        os.Exit(1)
-    }
-    defer rows.Close()
-
-    fmt.Println("Successfully executed query")
-
-    //Do something with the results of query
-    // Struct for results
-    type result2 struct {
-        Bucket time.Time
-        Avg    float64
-    }
-
-    // Print rows returned and fill up results slice for later use
-    var results []result2
-    for rows.Next() {
-        var r result2
-        err = rows.Scan(&r.Bucket, &r.Avg)
-        if err != nil {
-            fmt.Fprintf(os.Stderr, "Unable to scan %v\n", err)
-            os.Exit(1)
-        }
-        results = append(results, r)
-        fmt.Printf("Time bucket: %s | Avg: %f\n", &r.Bucket, r.Avg)
-    }
-    // Any errors encountered by rows.Next or rows.Scan are returned here
-    if rows.Err() != nil {
-        fmt.Fprintf(os.Stderr, "rows Error: %v\n", rows.Err())
-        os.Exit(1)
-    }
-}
-```
-
-</NumberedItem>
-
-</NumberedList>
-
-## Next steps
-
-Now that you're able to connect, read, and write to a {C.TIMESCALE_DB} instance from
-your Go application, check out these resources:
-
-*   Refer to the [pgx documentation](https://pkg.go.dev/github.com/jackc/pgx) for more information about pgx.
-*   Want fast inserts on CSV data? Check out
-    [{C.TIMESCALE_DB} parallel copy](https://github.com/timescale/timescaledb-parallel-copy), a tool for fast inserts,
-    written in Go.
+## Learn more
+
+- [Hypertables](/learn/hypertables/creating-and-configuring-hypertables): the `CREATE TABLE ... WITH` options.
+- [Basic compression with hypercore](/build/how-to/basic-compression): `segmentby`, `orderby` and the policy.
+- [Continuous aggregates](/learn/continuous-aggregates): how refresh policies and real-time aggregation work.
+- [pgx documentation](https://pkg.go.dev/github.com/jackc/pgx/v5): `pgxpool`, row helpers, and types.

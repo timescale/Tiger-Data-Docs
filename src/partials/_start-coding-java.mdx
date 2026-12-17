@@ -1,678 +1,323 @@
 import * as C from "@constants";
-import { Callout } from "@stainless-api/docs/components";
-import { NumberedList, NumberedItem } from "@components/NumberedList";
-import IntegrationPrereqsSelfOnly from "./_prereqs-self-instance.mdx";
-import ConnectionDetails from "./_prereqs-connection-details.mdx";
-import { Prerequisites } from "@components/Prerequisites";
+import Show from "@components/Show.astro";
 
-<Prerequisites context="tutorial" id="prerequisites-java">
-<IntegrationPrereqsSelfOnly />
-<ConnectionDetails />
+Java talks to {C.TIMESCALE_DB} through [pgJDBC](https://jdbc.postgresql.org/), the {C.PG} JDBC driver. Add it
+to your build:
 
-*   The [Java Development Kit (JDK)](https://openjdk.java.net) installed.
-*   The [{C.PG} JDBC driver](https://jdbc.postgresql.org) installed.
-</Prerequisites>
+```xml
+<dependency>
+  <groupId>org.postgresql</groupId>
+  <artifactId>postgresql</artifactId>
+  <version>42.7.15</version>
+</dependency>
+```
 
-All code in this quick start is for Java 16 and later. If you are working
-with older JDK versions, use legacy coding techniques.
+Gradle: `implementation("org.postgresql:postgresql:42.7.15")`. In a Spring Boot app, omit the version; Boot
+manages it.
 
-## Connect to {C.TIMESCALE_DB}
+The files below run as they are. With the driver jar from Maven Central on the classpath, JDK 22 or later runs
+each one straight from source: `java -cp postgresql-42.7.15.jar Connect.java`. `Db.java` turns `DATABASE_URL`
+into a JDBC connection; the other files call it.
 
-In this section, you create a connection to your {C.TIMESCALE_DB} database using an application in
-a single file. You can use any of your favorite build tools, including `gradle`
-or `maven`.
+<Show when={props.cloud}>
 
-<NumberedList>
+If your connection string has `sslmode=require`, pgJDBC encrypts the connection but does not check the server
+certificate. To check it against the JDK's trusted roots, write
+`sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory` in `DATABASE_URL`.
 
-<NumberedItem title="Create the Main.java file">
+</Show>
 
-Create a directory containing a text file called `Main.java`, with this content:
-
-    ```java
-    package com.timescale.java;
-
-    public class Main {
-
-        public static void main(String... args) {
-            System.out.println("Hello, World!");
-        }
-    }
-    ```
-
-</NumberedItem>
-
-<NumberedItem title="Run the application">
-
-From the command line in the current directory, run the application:
-
-    ```bash
-    java Main.java
-    ```
-
-    If the command is successful, `Hello, World!` line output is printed
-    to your console.
-
-</NumberedItem>
-
-<NumberedItem title={`Import the ${C.PG} JDBC driver`}>
-
-If you are using a dependency manager,
-   include the [{C.PG} JDBC Driver](https://mvnrepository.com/artifact/org.postgresql/postgresql) as a dependency.
-
-</NumberedItem>
-
-<NumberedItem title="Download the JDBC Driver JAR">
-
-Download the [JAR artifact of the JDBC Driver](https://jdbc.postgresql.org/download/) and
-   save it with the `Main.java` file.
-
-</NumberedItem>
-
-<NumberedItem title="Import the JDBC Driver into the application">
-
-Import the `JDBC Driver` into the Java application and display a list of
-   available drivers for the check:
-
-    ```java
-    package com.timescale.java;
-
-    import java.sql.DriverManager;
-
-    public class Main {
-
-        public static void main(String... args) {
-            DriverManager.drivers().forEach(System.out::println);
-        }
-    }
-    ```
-
-</NumberedItem>
-
-<NumberedItem title="Run the examples">
-
-Run all the examples:
-
-    ```bash
-    java -cp *.jar Main.java
-    ```
-
-   If the command is successful, a string similar to
-   `org.postgresql.Driver@7f77e91b` is printed to your console. This means that you
-   are ready to connect to {C.TIMESCALE_DB} from Java.
-
-</NumberedItem>
-
-<NumberedItem title={`Locate your ${C.TIMESCALE_DB} credentials`}>
-
-Locate your {C.TIMESCALE_DB} credentials and use them to compose a connection
-   string for JDBC.
-
-    You'll need:
-
-      *   password
-      *   username
-      *   host URL
-      *   port
-      *   database name
-
-</NumberedItem>
-
-<NumberedItem title="Compose the connection string">
-
-Compose your connection string variable, using this format:
-
-    ```java
-    var connUrl = "jdbc:postgresql://<HOSTNAME>:<PORT>/<DATABASE_NAME>?user=<USERNAME>&password=<PASSWORD>";
-    ```
-
-    For more information about creating connection strings, see the [JDBC documentation](https://jdbc.postgresql.org/documentation/datasource/).
-
-    <Callout variant="warning">
-
-
-    This method of composing a connection string is for test or development
-    purposes only. For production, use environment variables for sensitive
-    details like your password, hostname, and port number.
-
-    </Callout>
-
-    ```java
-    package com.timescale.java;
-
-    import java.sql.DriverManager;
-    import java.sql.SQLException;
-
-    public class Main {
-
-        public static void main(String... args) throws SQLException {
-            var connUrl = "jdbc:postgresql://<HOSTNAME>:<PORT>/<DATABASE_NAME>?user=<USERNAME>&password=<PASSWORD>";
-            var conn = DriverManager.getConnection(connUrl);
-            System.out.println(conn.getClientInfo());
-        }
-    }
-    ```
-
-</NumberedItem>
-
-<NumberedItem title="Run the code">
-
-Run the code:
-
-    ```bash
-    java -cp *.jar Main.java
-    ```
-
-    If the command is successful, a string similar to
-    `{ApplicationName=PostgreSQL JDBC Driver}` is printed to your console.
-
-</NumberedItem>
-
-</NumberedList>
-
-## Create a relational table
-
-In this section, you create a table called `sensors` which holds the ID, type,
-and location of your fictional sensors. Additionally, you create a hypertable
-called `sensor_data` which holds the measurements of those sensors. The
-measurements contain the time, sensor_id, temperature reading, and CPU
-percentage of the sensors.
-
-<NumberedList>
-
-<NumberedItem title="Compose the `CREATE TABLE` statement">
-
-Compose a string which contains the SQL statement to create a relational
-    table. This example creates a table called `sensors`, with columns `id`,
-    `type` and `location`:
-
-    ```sql
-    CREATE TABLE sensors (
-        id SERIAL PRIMARY KEY,
-        type TEXT NOT NULL,
-        location TEXT NOT NULL
-    );
-    ```
-
-</NumberedItem>
-
-<NumberedItem title="Execute the query and verify">
-
-Create a statement, execute the query you created in the previous step, and
-    check that the table was created successfully:
-
-    ```java
-    package com.timescale.java;
-
-    import java.sql.DriverManager;
-    import java.sql.SQLException;
-
-    public class Main {
-
-        public static void main(String... args) throws SQLException {
-            var connUrl = "jdbc:postgresql://<HOSTNAME>:<PORT>/<DATABASE_NAME>?user=<USERNAME>&password=<PASSWORD>";
-            var conn = DriverManager.getConnection(connUrl);
-
-            var createSensorTableQuery = """
-                    CREATE TABLE sensors (
-                        id SERIAL PRIMARY KEY,
-                        type TEXT NOT NULL,
-                        location TEXT NOT NULL
-                    )
-                    """;
-            try (var stmt = conn.createStatement()) {
-                stmt.execute(createSensorTableQuery);
-            }
-
-            var showAllTablesQuery = "SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = 'public'";
-            try (var stmt = conn.createStatement();
-                 var rs = stmt.executeQuery(showAllTablesQuery)) {
-                System.out.println("Tables in the current database: ");
-                while (rs.next()) {
-                    System.out.println(rs.getString("tablename"));
-                }
-            }
-        }
-    }
-    ```
-
-</NumberedItem>
-
-</NumberedList>
-
-## Create a hypertable
-
-When you have created the relational table, you can create a hypertable.
-Creating tables and indexes, altering tables, inserting data, selecting data,
-and most other tasks are executed on the hypertable.
-
-<NumberedList>
-
-<NumberedItem title="Write the `CREATE TABLE` statement for the hypertable">
-
-Create a `CREATE TABLE` SQL statement for
-    your hypertable. Notice how the hypertable has the compulsory time column:
-
-    ```sql
-    CREATE TABLE sensor_data (
-        time TIMESTAMPTZ NOT NULL,
-        sensor_id INTEGER REFERENCES sensors (id),
-        value DOUBLE PRECISION
-    );
-    ```
-
-</NumberedItem>
-
-<NumberedItem title="Convert the table to a hypertable">
-
-Create a statement, execute the query you created in the previous step:
-
-    ```sql
-    SELECT create_hypertable('sensor_data', by_range('time'));
-    ```
-
-	<Callout variant="note">
-
-
-	The `by_range` and `by_hash` dimension builder is an addition to {C.TIMESCALE_DB} 2.13.
-
-	</Callout>
-
-</NumberedItem>
-
-<NumberedItem title="Execute and commit the schema changes">
-
-Execute the two statements you created, and commit your changes to the
-    database:
-
-    ```java
-    package com.timescale.java;
-
-    import java.sql.Connection;
-    import java.sql.DriverManager;
-    import java.sql.SQLException;
-    import java.util.List;
-
-    public class Main {
-
-        public static void main(String... args) {
-            final var connUrl = "jdbc:postgresql://<HOSTNAME>:<PORT>/<DATABASE_NAME>?user=<USERNAME>&password=<PASSWORD>";
-            try (var conn = DriverManager.getConnection(connUrl)) {
-                createSchema(conn);
-                insertData(conn);
-            } catch (SQLException ex) {
-                System.err.println(ex.getMessage());
-            }
-        }
-
-        private static void createSchema(final Connection conn) throws SQLException {
-            try (var stmt = conn.createStatement()) {
-                stmt.execute("""
-                        CREATE TABLE sensors (
-                            id SERIAL PRIMARY KEY,
-                            type TEXT NOT NULL,
-                            location TEXT NOT NULL
-                        )
-                        """);
-            }
-
-            try (var stmt = conn.createStatement()) {
-                stmt.execute("""
-                        CREATE TABLE sensor_data (
-                            time TIMESTAMPTZ NOT NULL,
-                            sensor_id INTEGER REFERENCES sensors (id),
-                            value DOUBLE PRECISION
-                        )
-                        """);
-            }
-
-            try (var stmt = conn.createStatement()) {
-                stmt.execute("SELECT create_hypertable('sensor_data', by_range('time'))");
-            }
-        }
-    }
-    ```
-
-</NumberedItem>
-
-</NumberedList>
-
-## Insert data
-
-You can insert data into your hypertables in several different ways. In this
-section, you can insert single rows, or insert by batches of rows.
-
-<NumberedList>
-
-<NumberedItem title="Insert rows with prepared statements">
-
-Open a connection to the database, use prepared statements to formulate the
-    `INSERT` SQL statement, then execute the statement:
-
-    ```java
-    final List<Sensor> sensors = List.of(
-            new Sensor("temperature", "bedroom"),
-            new Sensor("temperature", "living room"),
-            new Sensor("temperature", "outside"),
-            new Sensor("humidity", "kitchen"),
-            new Sensor("humidity", "outside"));
-    for (final var sensor : sensors) {
-        try (var stmt = conn.prepareStatement("INSERT INTO sensors (type, location) VALUES (?, ?)")) {
-            stmt.setString(1, sensor.type());
-            stmt.setString(2, sensor.location());
-            stmt.executeUpdate();
-        }
-    }
-    ```
-
-</NumberedItem>
-
-</NumberedList>
-
-If you want to insert a batch of rows by using a batching mechanism. In this
-example, you generate some sample time-series data to insert into the
-`sensor_data` hypertable:
-
-<NumberedList>
-
-<NumberedItem title="Insert batches of rows">
-
-Insert batches of rows:
-
-    ```java
-    final var sensorDataCount = 100;
-    final var insertBatchSize = 10;
-    try (var stmt = conn.prepareStatement("""
-            INSERT INTO sensor_data (time, sensor_id, value)
-            VALUES (
-                generate_series(now() - INTERVAL '24 hours', now(), INTERVAL '5 minutes'),
-                floor(random() * 4 + 1)::INTEGER,
-                random()
-            )
-            """)) {
-        for (int i = 0; i < sensorDataCount; i++) {
-            stmt.addBatch();
-
-            if ((i > 0 && i % insertBatchSize == 0) || i == sensorDataCount - 1) {
-                stmt.executeBatch();
-            }
-        }
-    }
-    ```
-
-</NumberedItem>
-
-</NumberedList>
-
-## Execute a query
-
-This section covers how to execute queries against your database.
-
-<NumberedList>
-
-<NumberedItem title="Define the SQL query">
-
-Define the SQL query you'd like to run on the database. This example
-    combines time-series and relational data. It returns the average values for
-    every 15 minute interval for sensors with specific type and location.
-
-    ```sql
-    SELECT time_bucket('15 minutes', time) AS bucket, avg(value)
-    FROM sensor_data
-    JOIN sensors ON sensors.id = sensor_data.sensor_id
-    WHERE sensors.type = ? AND sensors.location = ?
-    GROUP BY bucket
-    ORDER BY bucket DESC;
-    ```
-
-</NumberedItem>
-
-<NumberedItem title="Execute the query and read results">
-
-Execute the query with the prepared statement and read out the result set for
-   all `a`-type sensors located on the `floor`:
-
-    ```java
-    try (var stmt = conn.prepareStatement("""
-            SELECT time_bucket('15 minutes', time) AS bucket, avg(value)
-            FROM sensor_data
-            JOIN sensors ON sensors.id = sensor_data.sensor_id
-            WHERE sensors.type = ? AND sensors.location = ?
-            GROUP BY bucket
-            ORDER BY bucket DESC
-            """)) {
-        stmt.setString(1, "temperature");
-        stmt.setString(2, "living room");
-
-        try (var rs = stmt.executeQuery()) {
-            while (rs.next()) {
-                System.out.printf("%s: %f%n", rs.getTimestamp(1), rs.getDouble(2));
-            }
-        }
-    }
-    ```
-
-    If the command is successful, you'll see output like this:
-
-    ```bash
-    2021-05-12 23:30:00.0: 0,508649
-    2021-05-12 23:15:00.0: 0,477852
-    2021-05-12 23:00:00.0: 0,462298
-    2021-05-12 22:45:00.0: 0,457006
-    2021-05-12 22:30:00.0: 0,568744
-    ...
-    ```
-
-</NumberedItem>
-
-</NumberedList>
-
-## Complete code samples
-
-This section contains complete code samples.
-
-### Complete code sample
-
-```java
-package com.timescale.java;
-
+```java title="Db.java"
+import java.net.URI;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
-import java.util.List;
+import java.util.Properties;
 
-public class Main {
-
-    public static void main(String... args) {
-        final var connUrl = "jdbc:postgresql://<HOSTNAME>:<PORT>/<DATABASE_NAME>?user=<USERNAME>&password=<PASSWORD>";
-        try (var conn = DriverManager.getConnection(connUrl)) {
-            createSchema(conn);
-            insertData(conn);
-        } catch (SQLException ex) {
-            System.err.println(ex.getMessage());
+// Turns the DATABASE_URL in the environment (postgresql://user:password@host:port/db?...)
+// into a JDBC connection.
+public class Db {
+    public static Connection connect() throws SQLException {
+        String databaseUrl = System.getenv("DATABASE_URL");
+        if (databaseUrl == null) {
+            throw new IllegalStateException("DATABASE_URL is not set");
         }
-    }
-
-    private static void createSchema(final Connection conn) throws SQLException {
-        try (var stmt = conn.createStatement()) {
-            stmt.execute("""
-                    CREATE TABLE sensors (
-                        id SERIAL PRIMARY KEY,
-                        type TEXT NOT NULL,
-                        location TEXT NOT NULL
-                    )
-                    """);
+        URI uri = URI.create(databaseUrl);
+        String[] userInfo = uri.getUserInfo().split(":", 2);
+        Properties props = new Properties();
+        props.setProperty("user", userInfo[0]);
+        if (userInfo.length > 1) {
+            props.setProperty("password", userInfo[1]);
         }
-
-        try (var stmt = conn.createStatement()) {
-            stmt.execute("""
-                    CREATE TABLE sensor_data (
-                        time TIMESTAMPTZ NOT NULL,
-                        sensor_id INTEGER REFERENCES sensors (id),
-                        value DOUBLE PRECISION
-                    )
-                    """);
-        }
-
-        try (var stmt = conn.createStatement()) {
-            stmt.execute("SELECT create_hypertable('sensor_data', by_range('time'))");
-        }
-    }
-
-    private static void insertData(final Connection conn) throws SQLException {
-        final List<Sensor> sensors = List.of(
-                new Sensor("temperature", "bedroom"),
-                new Sensor("temperature", "living room"),
-                new Sensor("temperature", "outside"),
-                new Sensor("humidity", "kitchen"),
-                new Sensor("humidity", "outside"));
-        for (final var sensor : sensors) {
-            try (var stmt = conn.prepareStatement("INSERT INTO sensors (type, location) VALUES (?, ?)")) {
-                stmt.setString(1, sensor.type());
-                stmt.setString(2, sensor.location());
-                stmt.executeUpdate();
-            }
-        }
-
-        final var sensorDataCount = 100;
-        final var insertBatchSize = 10;
-        try (var stmt = conn.prepareStatement("""
-                INSERT INTO sensor_data (time, sensor_id, value)
-                VALUES (
-                    generate_series(now() - INTERVAL '24 hours', now(), INTERVAL '5 minutes'),
-                    floor(random() * 4 + 1)::INTEGER,
-                    random()
-                )
-                """)) {
-            for (int i = 0; i < sensorDataCount; i++) {
-                stmt.addBatch();
-
-                if ((i > 0 && i % insertBatchSize == 0) || i == sensorDataCount - 1) {
-                    stmt.executeBatch();
-                }
-            }
-        }
-    }
-
-    private record Sensor(String type, String location) {
+        String url = "jdbc:postgresql://" + uri.getHost()
+                + (uri.getPort() == -1 ? "" : ":" + uri.getPort())
+                + (uri.getPath().isEmpty() ? "/" : uri.getPath())
+                + (uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery());
+        return DriverManager.getConnection(url, props);
     }
 }
 ```
 
-### Execute more complex queries
+## Connect
 
-```java
-package com.timescale.java;
+`Connect.java` opens a connection and reads the {C.TIMESCALE_DB} version, which proves the extension is there:
 
+```java title="Connect.java"
 import java.sql.Connection;
-import java.sql.DriverManager;
-import java.sql.SQLException;
-import java.util.List;
+import java.sql.ResultSet;
+import java.sql.Statement;
 
-public class Main {
-
-    public static void main(String... args) {
-        final var connUrl = "jdbc:postgresql://<HOSTNAME>:<PORT>/<DATABASE_NAME>?user=<USERNAME>&password=<PASSWORD>";
-        try (var conn = DriverManager.getConnection(connUrl)) {
-            createSchema(conn);
-            insertData(conn);
-            executeQueries(conn);
-        } catch (SQLException ex) {
-            System.err.println(ex.getMessage());
-        }
-    }
-
-    private static void createSchema(final Connection conn) throws SQLException {
-        try (var stmt = conn.createStatement()) {
-            stmt.execute("""
-                    CREATE TABLE sensors (
-                        id SERIAL PRIMARY KEY,
-                        type TEXT NOT NULL,
-                        location TEXT NOT NULL
-                    )
-                    """);
-        }
-
-        try (var stmt = conn.createStatement()) {
-            stmt.execute("""
-                    CREATE TABLE sensor_data (
-                        time TIMESTAMPTZ NOT NULL,
-                        sensor_id INTEGER REFERENCES sensors (id),
-                        value DOUBLE PRECISION
-                    )
-                    """);
-        }
-
-        try (var stmt = conn.createStatement()) {
-            stmt.execute("SELECT create_hypertable('sensor_data', by_range('time'))");
-        }
-    }
-
-    private static void insertData(final Connection conn) throws SQLException {
-        final List<Sensor> sensors = List.of(
-                new Sensor("temperature", "bedroom"),
-                new Sensor("temperature", "living room"),
-                new Sensor("temperature", "outside"),
-                new Sensor("humidity", "kitchen"),
-                new Sensor("humidity", "outside"));
-        for (final var sensor : sensors) {
-            try (var stmt = conn.prepareStatement("INSERT INTO sensors (type, location) VALUES (?, ?)")) {
-                stmt.setString(1, sensor.type());
-                stmt.setString(2, sensor.location());
-                stmt.executeUpdate();
+public class Connect {
+    public static void main(String[] args) throws Exception {
+        try (Connection conn = Db.connect();
+             Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(
+                 "SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'")) {
+            if (!rs.next()) {
+                throw new IllegalStateException("TimescaleDB is not installed in this database");
             }
+            System.out.println("Connected. TimescaleDB " + rs.getString(1));
         }
-
-        final var sensorDataCount = 100;
-        final var insertBatchSize = 10;
-        try (var stmt = conn.prepareStatement("""
-                INSERT INTO sensor_data (time, sensor_id, value)
-                VALUES (
-                    generate_series(now() - INTERVAL '24 hours', now(), INTERVAL '5 minutes'),
-                    floor(random() * 4 + 1)::INTEGER,
-                    random()
-                )
-                """)) {
-            for (int i = 0; i < sensorDataCount; i++) {
-                stmt.addBatch();
-
-                if ((i > 0 && i % insertBatchSize == 0) || i == sensorDataCount - 1) {
-                    stmt.executeBatch();
-                }
-            }
-        }
-    }
-
-    private static void executeQueries(final Connection conn) throws SQLException {
-        try (var stmt = conn.prepareStatement("""
-                SELECT time_bucket('15 minutes', time) AS bucket, avg(value)
-                FROM sensor_data
-                JOIN sensors ON sensors.id = sensor_data.sensor_id
-                WHERE sensors.type = ? AND sensors.location = ?
-                GROUP BY bucket
-                ORDER BY bucket DESC
-                """)) {
-            stmt.setString(1, "temperature");
-            stmt.setString(2, "living room");
-
-            try (var rs = stmt.executeQuery()) {
-                while (rs.next()) {
-                    System.out.printf("%s: %f%n", rs.getTimestamp(1), rs.getDouble(2));
-                }
-            }
-        }
-    }
-
-    private record Sensor(String type, String location) {
     }
 }
 ```
 
-## Next steps
+```text
+Connected. TimescaleDB 2.32.1
+```
 
-Now that you're able to connect, read, and write to a {C.TIMESCALE_DB} instance from
-your Java application, and generate the scaffolding necessary to build a new
-application from an existing {C.TIMESCALE_DB} instance, be sure to check out these
-advanced {C.TIMESCALE_DB} tutorials:
+## Create the schema
 
-*   [{C.CAGG_CAP}s](/build/continuous-aggregates/create-a-continuous-aggregate)
-*   [Migrate your data](/migrate)
+`Migrate.java` is the {C.TIMESCALE_DB} part of a schema migration. It creates a {C.HYPERTABLE} with its
+{C.COLUMNSTORE} settings, replaces the default {C.COLUMNSTORE} policy with one that converts data after three
+days, and creates a {C.CAGG} that keeps hourly averages up to date.
+
+Everything runs inside one transaction, so it fits a migration tool as one step. `WITH NO DATA` is what makes
+that possible for the {C.CAGG}; the refresh policy fills it afterwards.
+
+```java title="Migrate.java"
+import java.sql.Connection;
+import java.sql.Statement;
+
+public class Migrate {
+    public static void main(String[] args) throws Exception {
+        // Everything here runs inside one transaction: WITH NO DATA lets the continuous
+        // aggregate be created without materializing, and the policy fills it.
+        try (Connection conn = Db.connect(); Statement st = conn.createStatement()) {
+            conn.setAutoCommit(false);
+            try {
+                st.execute("""
+                    CREATE TABLE readings (
+                        time        TIMESTAMPTZ NOT NULL,
+                        sensor_id   INTEGER     NOT NULL,
+                        temperature DOUBLE PRECISION,
+                        humidity    DOUBLE PRECISION
+                    ) WITH (
+                        tsdb.hypertable,
+                        tsdb.partition_column = 'time',
+                        tsdb.chunk_interval = '1 day',
+                        tsdb.segmentby = 'sensor_id'
+                    )
+                    """);
+
+                // The table comes with a columnstore policy that converts chunks older than
+                // the chunk interval. To convert later, replace the policy.
+                st.execute("CALL remove_columnstore_policy('readings')");
+                st.execute("CALL add_columnstore_policy('readings', after => INTERVAL '3 days')");
+
+                st.execute("""
+                    CREATE MATERIALIZED VIEW readings_hourly
+                    WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS
+                    SELECT
+                        time_bucket('1 hour', time) AS bucket,
+                        sensor_id,
+                        avg(temperature) AS avg_temperature,
+                        max(humidity)    AS max_humidity
+                    FROM readings
+                    GROUP BY bucket, sensor_id
+                    WITH NO DATA
+                    """);
+                st.execute("""
+                    SELECT add_continuous_aggregate_policy('readings_hourly',
+                        start_offset      => INTERVAL '3 days',
+                        end_offset        => INTERVAL '1 hour',
+                        schedule_interval => INTERVAL '1 hour')
+                    """);
+
+                conn.commit();
+            } catch (Exception e) {
+                conn.rollback();
+                throw e;
+            }
+        }
+        System.out.println("Schema created: readings, readings_hourly");
+    }
+}
+```
+
+```text
+Schema created: readings, readings_hourly
+```
+
+`timescaledb.materialized_only = false` makes the {C.CAGG} include rows newer than its last refresh, so a query
+sees the latest data without waiting for the policy.
+
+## Insert rows
+
+`Insert.java` shows the two ways an app writes time-series data: a prepared statement batch for a few rows, and
+`COPY` streamed through the driver's `CopyIn` for many.
+
+```java title="Insert.java"
+import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.util.Random;
+import org.postgresql.PGConnection;
+import org.postgresql.copy.CopyIn;
+
+public class Insert {
+    public static void main(String[] args) throws Exception {
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        Random random = new Random();
+
+        try (Connection conn = Db.connect()) {
+            // A few rows: a prepared statement with a batch.
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "INSERT INTO readings (time, sensor_id, temperature, humidity) VALUES (?, ?, ?, ?)")) {
+                double[][] rows = {{1, 21.5, 40.0}, {2, 22.1, 38.5}, {3, 20.8, 45.2}};
+                for (double[] row : rows) {
+                    ps.setObject(1, now);
+                    ps.setInt(2, (int) row[0]);
+                    ps.setDouble(3, row[1]);
+                    ps.setDouble(4, row[2]);
+                    ps.addBatch();
+                }
+                ps.executeBatch();
+            }
+
+            // Many rows: COPY is the fastest way to load data. Each line is one row,
+            // columns separated by tabs, streamed as it is built.
+            CopyIn copy = conn.unwrap(PGConnection.class).getCopyAPI()
+                    .copyIn("COPY readings (time, sensor_id, temperature, humidity) FROM STDIN");
+            try {
+                for (int minutesAgo = 1; minutesAgo < 3 * 24 * 60; minutesAgo++) {
+                    String t = DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(now.minusMinutes(minutesAgo));
+                    for (int sensorId = 1; sensorId <= 3; sensorId++) {
+                        byte[] line = (t + "\t" + sensorId + "\t" + (20 + random.nextDouble() * 5)
+                                + "\t" + (35 + random.nextDouble() * 15) + "\n").getBytes(StandardCharsets.UTF_8);
+                        copy.writeToCopy(line, 0, line.length);
+                    }
+                }
+                copy.endCopy();
+            } catch (Exception e) {
+                if (copy.isActive()) {
+                    copy.cancelCopy();
+                }
+                throw e;
+            }
+
+            try (Statement st = conn.createStatement();
+                 ResultSet rs = st.executeQuery("SELECT count(*) FROM readings")) {
+                rs.next();
+                System.out.println("Inserted. readings now holds " + rs.getLong(1) + " rows");
+            }
+        }
+    }
+}
+```
+
+```text
+Inserted. readings now holds 12960 rows
+```
+
+In the `COPY` text format, `NULL` is `\N`, and a backslash, tab or newline inside a value is escaped as `\\`,
+`\t` or `\n`.
+
+## Query
+
+`Query.java` buckets raw readings with `time_bucket`, then reads the {C.CAGG} like any other table:
+
+```java title="Query.java"
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+
+public class Query {
+    static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
+
+    static String stamp(ResultSet rs, int column) throws Exception {
+        return rs.getObject(column, OffsetDateTime.class).withOffsetSameInstant(ZoneOffset.UTC).format(STAMP);
+    }
+
+    public static void main(String[] args) throws Exception {
+        try (Connection conn = Db.connect()) {
+            // Aggregate raw readings into 15-minute buckets for the last hour.
+            System.out.println("Last hour, 15-minute averages for sensor 1:");
+            try (PreparedStatement ps = conn.prepareStatement("""
+                    SELECT time_bucket('15 minutes', time) AS bucket, avg(temperature)
+                    FROM readings
+                    WHERE sensor_id = ? AND time > now() - INTERVAL '1 hour'
+                    GROUP BY bucket
+                    ORDER BY bucket
+                    """)) {
+                ps.setInt(1, 1);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        System.out.printf("  %s  %.2f%n", stamp(rs, 1), rs.getDouble(2));
+                    }
+                }
+            }
+
+            // Read the continuous aggregate like any other table.
+            System.out.println("Last 3 hours from readings_hourly:");
+            try (Statement st = conn.createStatement();
+                 ResultSet rs = st.executeQuery("""
+                    SELECT bucket, sensor_id, avg_temperature, max_humidity
+                    FROM readings_hourly
+                    WHERE bucket > now() - INTERVAL '3 hours'
+                    ORDER BY bucket, sensor_id
+                    """)) {
+                while (rs.next()) {
+                    System.out.printf("  %s  sensor %d  %.2f  %.1f%n",
+                        stamp(rs, 1), rs.getInt(2), rs.getDouble(3), rs.getDouble(4));
+                }
+            }
+        }
+    }
+}
+```
+
+```text
+Last hour, 15-minute averages for sensor 1:
+  2026-12-01 06:15  22.44
+  2026-12-01 06:30  21.59
+  2026-12-01 06:45  22.79
+  2026-12-01 07:00  22.69
+  2026-12-01 07:15  21.00
+Last 3 hours from readings_hourly:
+  2026-12-01 05:00  sensor 1  22.35  50.0
+  2026-12-01 05:00  sensor 2  22.55  49.6
+  2026-12-01 05:00  sensor 3  22.33  49.7
+  2026-12-01 06:00  sensor 1  22.15  50.0
+  2026-12-01 06:00  sensor 2  22.36  50.0
+  2026-12-01 06:00  sensor 3  22.40  49.3
+  2026-12-01 07:00  sensor 1  22.34  48.1
+  2026-12-01 07:00  sensor 2  22.78  48.6
+  2026-12-01 07:00  sensor 3  21.86  48.9
+```
+
+## Learn more
+
+- [Hypertables](/learn/hypertables/creating-and-configuring-hypertables): the `CREATE TABLE ... WITH` options.
+- [Basic compression with hypercore](/build/how-to/basic-compression): `segmentby`, `orderby` and the policy.
+- [Continuous aggregates](/learn/continuous-aggregates): how refresh policies and real-time aggregation work.
+- [pgJDBC documentation](https://jdbc.postgresql.org/documentation/): connection parameters, pooling, and types.

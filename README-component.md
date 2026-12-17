@@ -305,6 +305,38 @@ import IntegrationPrereqs from "../../../../partials/_prereqs-cloud-and-self.mdx
 
 Other project-specific components live under `src/components/` and are used in specific pages or layouts.
 
+### Show (render a block for one product only)
+
+**Show** renders its children only when `when` is true. Use it inside a partial that several pages share, for a paragraph that applies to one of them. The page decides by passing a prop to the partial.
+
+**Import (in the partial):**
+
+```mdx
+import Show from "@components/Show.astro";
+```
+
+**Usage (in the partial):**
+
+```mdx
+<Show when={props.cloud}>
+
+If your connection string has `sslmode=require`, the connection is encrypted but the server certificate is not checked.
+
+</Show>
+```
+
+**On the page that wants the block:**
+
+```mdx
+<StartCodingPython cloud />
+```
+
+A page that does not pass the prop renders nothing for the block, not even an empty wrapper. Keep a blank line before and after the markdown inside `Show`, as with `Callout`, so links and inline code are processed.
+
+| Prop   | Description                                   |
+|--------|-----------------------------------------------|
+| `when` | Render the children when true. Default: false. |
+
 ### SecondaryButton (icon + label, default / subtle)
 
 The **SecondaryButton** component has two variants: **default** (white background) and **subtle** (light gray background). Both use a dark border, 12px Geist Medium label, and an optional icon (default: Copy). Use for secondary actions (for example, copy, download) where the primary CTA is something else.
