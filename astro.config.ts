@@ -117,6 +117,7 @@ try {
 
 // Base path from env var (e.g. BASE_PATH="/docs"). Falls back to "/" (no subpath).
 const BASE = process.env.BASE_PATH || "/";
+const SITE = "https://www.tigerdata.com";
 
 // Osano consent management platform (cookie/privacy banner). Loads only when both env
 // vars are set (Osano admin console → domain for this site → Install → copy the user ID
@@ -144,7 +145,7 @@ function withBase(redirects: Record<string, string>): Record<string, string> {
 
 // https://astro.build/config
 export default defineConfig({
-  site: 'https://www.tigerdata.com',
+  site: SITE,
   base: BASE,
   trailingSlash: "never",
   // Starlight forced `where` until 0.43 and now follows this setting; keep the selector
@@ -1944,7 +1945,7 @@ export default defineConfig({
         },
       ],
       }), sitemap({
-      serialize: createSitemapSerializer(),
+      serialize: createSitemapSerializer({ site: SITE, base: BASE }),
       changefreq: "weekly",
       priority: 0.7,
       // The REST reference lists only the pages the site links: the overview and the topic
