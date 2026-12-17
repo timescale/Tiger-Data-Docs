@@ -27,7 +27,7 @@ No external API credentials are required for local development or production bui
 
 ## Linting and hooks
 
-[mise](https://mise.jdx.dev) pins the tools in `mise.toml` (node, pnpm, hk and the linters). [hk](https://hk.jdx.dev) runs the lint steps in `hk.pkl` as git hooks and in CI.
+[mise](https://mise.jdx.dev) installs the tools: pnpm, hk and the linters at the versions in `mise.toml`, and Node.js at the version in `.nvmrc`. [hk](https://hk.jdx.dev) runs the lint steps in `hk.pkl` as git hooks and in CI.
 
 - `mise install` installs the tools and the `pre-commit` and `pre-push` hooks. The first time, mise asks you to trust `mise.toml`.
 - `mise run lint` runs every step on every file, as CI does. `mise run fix` runs the fixers on the files that you changed.
