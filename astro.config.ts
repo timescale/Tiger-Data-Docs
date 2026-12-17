@@ -1946,7 +1946,7 @@ export default defineConfig({
         },
       ],
       }), sitemap({
-      serialize: createSitemapSerializer({ site: SITE, base: BASE }),
+      serialize: createSitemapSerializer(),
       changefreq: "weekly",
       priority: 0.7,
       // The REST reference lists only the pages the site links: the overview and the topic
