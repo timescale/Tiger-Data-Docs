@@ -1,0 +1,53 @@
+import * as C from "@constants";
+
+## {C.CHUNK_CAP} skipping is disabled or does not skip any {C.CHUNK}s
+
+**Message:**
+
+```
+ERROR: chunk skipping functionality disabled, enable it by first setting timescaledb.enable_chunk_skipping to on
+```
+
+You see this error when you call `enable_chunk_skipping` or `disable_chunk_skipping`. In other cases the call
+succeeds, but `EXPLAIN` shows that queries that filter on the column still scan every {C.CHUNK}.
+
+{C.CHUNK_CAP} skipping only excludes a {C.CHUNK} when all of the following are true:
+
+- `timescaledb.enable_chunk_skipping` is `on`. The setting is `off` by default. It must be `on` when you call
+  `enable_chunk_skipping`, and also in the session that runs the query. Otherwise, the query planner does not use
+  the ranges, even if they exist.
+- The {C.CHUNK} is in the {C.COLUMNSTORE}. {C.TIMESCALE_DB} calculates the minimum and maximum value of the column
+  when it converts a {C.CHUNK} to the {C.COLUMNSTORE}. {C.CHUNK_CAP}s in the {C.ROWSTORE} are always scanned.
+- The {C.CHUNK} was converted to the {C.COLUMNSTORE} after you called `enable_chunk_skipping`. {C.CHUNK_CAP}s that
+  were already in the {C.COLUMNSTORE} have no range for the column.
+
+To fix the problem:
+
+1. Turn on {C.CHUNK} skipping for all sessions. Set `timescaledb.enable_chunk_skipping = on` in `postgresql.conf`
+   and reload the configuration, or set it for the database:
+
+   ```sql
+   ALTER DATABASE <database_name> SET timescaledb.enable_chunk_skipping = on;
+   ```
+
+   Reconnect so that the setting applies to your session.
+1. Enable {C.CHUNK} skipping on the column:
+
+   ```sql
+   SELECT enable_chunk_skipping('<hypertable_name>', '<column_name>');
+   ```
+
+1. For {C.CHUNK}s that were already in the {C.COLUMNSTORE}, convert them to the {C.ROWSTORE} and back so that
+   {C.TIMESCALE_DB} calculates the range:
+
+   ```sql
+   CALL convert_to_rowstore('<chunk_name>');
+   CALL convert_to_columnstore('<chunk_name>');
+   ```
+
+1. Check with `EXPLAIN` that the query only scans the {C.CHUNK}s that contain matching values.
+
+Before {C.TIMESCALE_DB} 2.18.0, {C.CHUNK} skipping did not need `timescaledb.enable_chunk_skipping`. Older
+articles also refer to the function by its previous name, `enable_column_stats`, which no longer exists.
+
+For more information, see [`enable_chunk_skipping`](/reference/timescaledb/hypertables/enable_chunk_skipping).
