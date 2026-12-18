@@ -1,0 +1,47 @@
+import * as C from "@constants";
+
+## The latest bucket is missing from a {C.CAGG}
+
+**Message:**
+
+```
+ERROR: refresh window too small
+DETAIL: The refresh window must cover at least one bucket of data.
+HINT: Align the refresh window with the bucket time zone or use at least two buckets.
+```
+
+A {C.CAGG} that only returns materialized data never shows the current bucket, for example today's row in a
+daily {C.CAGG}, although the refresh policy runs and its `end_offset` is small, such as `1 minute`. When you
+try to refresh the current bucket with `refresh_continuous_aggregate`, you see the error above.
+
+A refresh only materializes buckets that are completely inside the refresh window. {C.TIMESCALE_DB} aligns the
+end of the window down to the start of a bucket. For a daily {C.CAGG}, a refresh window that ends at
+`now() - INTERVAL '1 minute'` ends at midnight today, so today's bucket is never materialized until the day is
+over. A manual refresh of a window that is shorter than one bucket does not contain a complete bucket, so it
+fails.
+
+To fix the problem, do one of the following:
+
+- Turn on real-time aggregation. Queries then combine the materialized data with the newest data from the
+  {C.HYPERTABLE}, including the current bucket:
+
+  ```sql
+  ALTER MATERIALIZED VIEW <cagg_name> SET (timescaledb.materialized_only = false);
+  ```
+
+- Set `end_offset` to `NULL` in the refresh policy, so that the refresh window includes the current bucket.
+  Each run then materializes the current bucket with the data that exists at that time:
+
+  ```sql
+  SELECT remove_continuous_aggregate_policy('<cagg_name>');
+  SELECT add_continuous_aggregate_policy('<cagg_name>',
+    start_offset => INTERVAL '30 days',
+    end_offset => NULL,
+    schedule_interval => INTERVAL '1 hour');
+  ```
+
+- For a manual refresh, use a window that covers at least one complete bucket, or pass `NULL` as the end of the
+  window.
+
+For more information, see [Refresh policies](/build/continuous-aggregates/refresh-policies) and
+[{C.RTAGG_CAP}s](/learn/continuous-aggregates/real-time-aggregates).
