@@ -917,6 +917,7 @@ export default defineConfig({
                     { label: "Grafana", link: "/integrate/observability-alerting/grafana" },
                     { label: "Prometheus", link: "/integrate/observability-alerting/prometheus" },
                     { label: "Telegraf", link: "/integrate/observability-alerting/telegraf" },
+                    { label: "Monitor jobs and storage", link: "/integrate/observability-alerting/monitor-timescaledb-jobs-and-storage" },
                     { label: "Exported metrics", link: "/integrate/observability-alerting/exported-metrics" },
                   ],
                 },
