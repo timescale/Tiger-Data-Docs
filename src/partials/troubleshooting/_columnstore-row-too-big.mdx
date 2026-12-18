@@ -1,0 +1,37 @@
+import * as C from "@constants";
+
+## Converting {C.CHUNK}s to the {C.COLUMNSTORE} fails with "row is too big"
+
+**Message:**
+
+```
+WARNING: compressed row size might exceed maximum row size
+DETAIL: Estimated row size of columnstore-enabled hypertable is 12670. This exceeds the maximum size of 8160 and can cause conversion of chunks to columnstore to fail.
+```
+
+when you enable the {C.COLUMNSTORE}, and later, when you or a {C.COLUMNSTORE} policy converts a {C.CHUNK}:
+
+```
+ERROR: row is too big: size 12688, maximum size 8160
+```
+
+You might see this on a {C.HYPERTABLE} with several hundred columns. The conversion can fail for some
+{C.CHUNK}s and succeed for others, depending on the data in each {C.CHUNK}.
+
+In the {C.COLUMNSTORE}, {C.TIMESCALE_DB} stores up to 1000 rows of a {C.CHUNK} in a single row, with one
+compressed value for each column. {C.PG} moves large compressed values out of the row, but still keeps a
+reference of about 18 bytes for each column in the row. A {C.PG} row must fit in a page, which leaves room for
+8160 bytes. With about 450 columns or more, the references alone are larger than the limit, so the conversion
+fails. Columns with small values that {C.PG} keeps in the row make the limit lower. The warning when you enable
+the {C.COLUMNSTORE} is an estimate of this size.
+
+There is no setting that changes this limit. To fix the problem, reduce the number of columns in the
+{C.HYPERTABLE}:
+
+- Split the {C.HYPERTABLE} into several {C.HYPERTABLE}s with fewer columns each, for example one per group of
+  sensors, and join them on the time column and the ID columns when you query them.
+- Store sparse columns, where most values are `NULL`, in a single `jsonb` column.
+- Change the table to a narrow layout, with one row per measurement and columns for the time, the ID, the
+  measurement name, and the value.
+
+Do not ignore the warning when you enable the {C.COLUMNSTORE}.
