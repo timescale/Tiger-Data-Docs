@@ -1,0 +1,41 @@
+import * as C from "@constants";
+
+## Custom {C.JOB} fails with "function or procedure does not exist"
+
+**Message:**
+
+```
+ERROR: function or procedure "public.my_job(integer, jsonb)" does not exist
+HINT: Custom job actions must accept (integer, jsonb) arguments.
+```
+
+You see this error when you call `run_job`, and in the `err_message` column of
+`timescaledb_information.job_errors` when the scheduler runs the {C.JOB}. The procedure itself works when you call
+it directly, for example with `CALL my_job('{"a": 1}')`.
+
+The scheduler always calls a custom {C.JOB} with two arguments: the {C.JOB} ID as an `integer`, and the {C.JOB}
+configuration as `jsonb`. `add_job` does not check the signature of the function or procedure when you create the
+{C.JOB}, so a procedure that only takes `config jsonb` is accepted, but every run fails.
+
+To fix the problem, recreate the function or procedure so that it takes `(job_id integer, config jsonb)`. If you
+do not need the {C.JOB} ID, ignore the argument. You do not need to recreate the {C.JOB}, because the scheduler
+looks up the function or procedure by name each time the {C.JOB} runs:
+
+```sql
+DROP PROCEDURE my_job(jsonb);
+
+CREATE PROCEDURE my_job(job_id integer, config jsonb)
+LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE NOTICE 'job % ran with config %', job_id, config;
+END
+$$;
+```
+
+Then run the {C.JOB} once in the foreground to check that it works:
+
+```sql
+CALL run_job(<job_id>);
+```
+
+For more information, see [`add_job`](/reference/timescaledb/jobs-automation/add_job).
