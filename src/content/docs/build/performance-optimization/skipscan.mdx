@@ -9,11 +9,12 @@ learnMore:
       href: https://www.tigerdata.com/blog/hidden-performance-cost-wildcard-queries
     - label: "Why giant IN clauses slow down your app"
       href: https://www.tigerdata.com/blog/why-giant-in-clauses-slow-down-your-app
+test: {}
 ---
 
 import * as C from "@constants";
 import SinceRelease from "@components/SinceRelease.astro";
-import TestPlan from "@components/TestPlan.astro";
+import TestOnly from "@components/TestOnly.astro";
 
 <SinceRelease version="2.2.0" product="tsdb" />
 
@@ -44,7 +45,7 @@ ordered index.
 
 Multi-column {C.SKIPSCAN_SHORT} is supported for queries that do not produce NULL distinct values. For example:
 
-```sql
+```sql notest="a sketch of two cases: the second CREATE TABLE leaves out columns with ..., and creates metrics again"
 CREATE INDEX ON metrics(region, device, metric_type, time DESC);
 -- All distinct columns have filters which don't allow NULLs: can use SkipScan
 SELECT DISTINCT ON (region, device, metric_type) *
@@ -58,6 +59,37 @@ FROM   metrics
 ORDER  BY region, device, time DESC;
 ```
 
+<TestOnly>
+{/* The fence above cannot run as one script, so the steps below run its two cases one at a time,
+    each on a metrics table with all its columns, and check that the plan uses SkipScan. */}
+
+```sql
+CREATE TABLE metrics (time TIMESTAMPTZ NOT NULL, region TEXT, device INT, metric_type TEXT, value DOUBLE PRECISION) WITH (tsdb.hypertable);
+INSERT INTO metrics SELECT '2026-01-01'::timestamptz + i * INTERVAL '10 seconds', (ARRAY['UK', 'EU', 'JP', 'US'])[1 + i % 4], 1 + i % 20, (ARRAY['cpu', 'mem', 'disk'])[1 + i % 3], random() FROM generate_series(1, 200000) AS i;
+CREATE INDEX ON metrics(region, device, metric_type, time DESC);
+ANALYZE metrics;
+SELECT DISTINCT ON (region, device, metric_type) * FROM metrics WHERE region IN ('UK','EU','JP') AND device > 1 AND metric_type IS NOT NULL ORDER BY region, device, metric_type, time DESC;
+CREATE FUNCTION plan_lines(query TEXT) RETURNS SETOF TEXT LANGUAGE plpgsql AS $f$ BEGIN RETURN QUERY EXECUTE 'EXPLAIN (COSTS OFF) ' || query; END $f$;
+```
+
+```sql expect=rows
+SELECT 1 FROM plan_lines($q$SELECT DISTINCT ON (region, device, metric_type) * FROM metrics WHERE region IN ('UK','EU','JP') AND device > 1 AND metric_type IS NOT NULL ORDER BY region, device, metric_type, time DESC$q$) AS line WHERE line LIKE '%Custom Scan (SkipScan)%'
+```
+
+```sql
+DROP TABLE metrics;
+CREATE TABLE metrics(region TEXT NOT NULL, device INT NOT NULL, metric_type TEXT, time TIMESTAMPTZ NOT NULL, value DOUBLE PRECISION) WITH (tsdb.hypertable);
+INSERT INTO metrics SELECT (ARRAY['UK', 'EU', 'JP', 'US'])[1 + i % 4], 1 + i % 20, (ARRAY['cpu', 'mem', 'disk'])[1 + i % 3], '2026-01-01'::timestamptz + i * INTERVAL '10 seconds', random() FROM generate_series(1, 200000) AS i;
+CREATE INDEX metrics_region_device_time_idx ON metrics USING btree (region, device, time DESC) INCLUDE (value);
+ANALYZE metrics;
+SELECT DISTINCT ON (region, device) * FROM metrics ORDER BY region, device, time DESC;
+```
+
+```sql expect=rows
+SELECT 1 FROM plan_lines($q$SELECT DISTINCT ON (region, device) * FROM metrics ORDER BY region, device, time DESC$q$) AS line WHERE line LIKE '%Custom Scan (SkipScan)%'
+```
+</TestOnly>
+
 For benchmarking information on how {C.SKIPSCAN_SHORT} compares to regular `DISTINCT`
 queries, see the [SkipScan blog post](https://www.tigerdata.com/blog/skipscan-in-timescaledb-why-distinct-was-slow-how-we-built-it-and-how-you-can-use-it).
 
@@ -67,18 +99,57 @@ Design your layout:
 
 - Rowstore: create an index starting with the `DISTINCT` columns, followed by your time sort. If the `DISTINCT` columns are not the first in your index, ensure any leading columns are used as constraints in your query. This means that if you are asking a question such as "retrieve a list of unique IDs in order" and "retrieve the last reading of each ID," you need at least one index like this:
 
+    <TestOnly>
+    ```sql
+    CREATE TABLE readings (time TIMESTAMPTZ NOT NULL, customer_id INT NOT NULL, tags_id INT NOT NULL, cpu DOUBLE PRECISION) WITH (tsdb.hypertable, tsdb.segmentby = 'customer_id, tags_id', tsdb.orderby = 'time DESC');
+    INSERT INTO readings SELECT '2026-01-01'::timestamptz + i * INTERVAL '10 seconds', 1 + i % 5, 1 + i % 50, random() FROM generate_series(1, 200000) AS i;
+    ```
+    </TestOnly>
+
     ```sql
     CREATE INDEX "cpu_customer_tags_id_time_idx"
     ON readings (customer_id, tags_id, time DESC)
     ```
 
+    <TestOnly>
+    ```sql
+    ANALYZE readings;
+    ```
+
+    ```sql expect=rows
+    SELECT 1 FROM plan_lines($q$SELECT DISTINCT customer_id, tags_id FROM readings ORDER BY customer_id, tags_id$q$) AS line WHERE line LIKE '%Custom Scan (SkipScan)%'
+    ```
+
+    ```sql expect=rows
+    SELECT 1 FROM plan_lines($q$SELECT DISTINCT customer_id, tags_id FROM readings ORDER BY customer_id, tags_id$q$) AS line WHERE line LIKE '%Index Only Scan using %cpu_customer_tags_id_time_idx%'
+    ```
+    </TestOnly>
+
 - Columnstore: set `tsdb.segmentby` to the distinct columns and `tsdb.orderby` to match your query's sort. Convert your historical chunks to the columnstore.
+
+<TestOnly>
+```sql
+DO $$ DECLARE chunk regclass; BEGIN FOR chunk IN SELECT show_chunks('readings') LOOP CALL convert_to_columnstore(chunk); END LOOP; END $$;
+```
+
+```sql expect=no-rows
+SELECT 1 FROM timescaledb_information.chunks WHERE hypertable_name = 'readings' AND NOT is_compressed
+```
+
+```sql expect=rows
+SELECT 1 FROM plan_lines($q$SELECT DISTINCT customer_id, tags_id FROM readings ORDER BY customer_id, tags_id$q$) AS line WHERE line LIKE '%Custom Scan (SkipScan)%'
+```
+
+```sql expect=rows
+SELECT 1 FROM plan_lines($q$SELECT DISTINCT customer_id, tags_id FROM readings ORDER BY customer_id, tags_id$q$) AS line WHERE line LIKE '%Custom Scan (ColumnarScan)%'
+```
+</TestOnly>
 
 With your index set up correctly, you should start to see immediate benefit for
 `DISTINCT` queries. When SkipScan is chosen for your query, the `EXPLAIN
 ANALYZE` output shows one or more `Custom Scan (SkipScan)` nodes, like this:
 
-```sql
+```sql notest="EXPLAIN output"
 ->  Unique
   ->  Merge Append
         Sort Key: readings.customer_id, readings.tags_id
@@ -89,35 +160,3 @@ ANALYZE` output shows one or more `Custom Scan (SkipScan)` nodes, like this:
               ->  Index Only Scan using _hyper_8_80_chunk_cpu_customer_tags_id_time_idx on _hyper_8_80_chunk
                     Index Cond: ((customer_id > NULL::integer) AND (tags_id > NULL::integer))
 ```
-
-<TestPlan>
-target: cloud, self-hosted
-
-1. fork the service
-2. [cloud] select the service
-3. [self-hosted] run SQL: `CREATE EXTENSION IF NOT EXISTS timescaledb;`
-4. run SQL: `CREATE TABLE metrics (time TIMESTAMPTZ NOT NULL, region TEXT, device INT, metric_type TEXT, value DOUBLE PRECISION) WITH (tsdb.hypertable);`
-5. run SQL: `INSERT INTO metrics SELECT '2026-01-01'::timestamptz + i * INTERVAL '10 seconds', (ARRAY['UK', 'EU', 'JP', 'US'])[1 + i % 4], 1 + i % 20, (ARRAY['cpu', 'mem', 'disk'])[1 + i % 3], random() FROM generate_series(1, 200000) AS i;`
-6. run SQL: `CREATE INDEX ON metrics(region, device, metric_type, time DESC);`
-7. run SQL: `ANALYZE metrics;`
-8. run SQL: `SELECT DISTINCT ON (region, device, metric_type) * FROM metrics WHERE region IN ('UK','EU','JP') AND device > 1 AND metric_type IS NOT NULL ORDER BY region, device, metric_type, time DESC;`
-9. run SQL: `CREATE FUNCTION plan_lines(query TEXT) RETURNS SETOF TEXT LANGUAGE plpgsql AS $f$ BEGIN RETURN QUERY EXECUTE 'EXPLAIN (COSTS OFF) ' || query; END $f$;`
-10. expect rows: `SELECT 1 FROM plan_lines($q$SELECT DISTINCT ON (region, device, metric_type) * FROM metrics WHERE region IN ('UK','EU','JP') AND device > 1 AND metric_type IS NOT NULL ORDER BY region, device, metric_type, time DESC$q$) AS line WHERE line LIKE '%Custom Scan (SkipScan)%'`
-11. run SQL: `DROP TABLE metrics;`
-12. run SQL: `CREATE TABLE metrics(region TEXT NOT NULL, device INT NOT NULL, metric_type TEXT, time TIMESTAMPTZ NOT NULL, value DOUBLE PRECISION) WITH (tsdb.hypertable);`
-13. run SQL: `INSERT INTO metrics SELECT (ARRAY['UK', 'EU', 'JP', 'US'])[1 + i % 4], 1 + i % 20, (ARRAY['cpu', 'mem', 'disk'])[1 + i % 3], '2026-01-01'::timestamptz + i * INTERVAL '10 seconds', random() FROM generate_series(1, 200000) AS i;`
-14. run SQL: `CREATE INDEX metrics_region_device_time_idx ON metrics USING btree (region, device, time DESC) INCLUDE (value);`
-15. run SQL: `ANALYZE metrics;`
-16. run SQL: `SELECT DISTINCT ON (region, device) * FROM metrics ORDER BY region, device, time DESC;`
-17. expect rows: `SELECT 1 FROM plan_lines($q$SELECT DISTINCT ON (region, device) * FROM metrics ORDER BY region, device, time DESC$q$) AS line WHERE line LIKE '%Custom Scan (SkipScan)%'`
-18. run SQL: `CREATE TABLE readings (time TIMESTAMPTZ NOT NULL, customer_id INT NOT NULL, tags_id INT NOT NULL, cpu DOUBLE PRECISION) WITH (tsdb.hypertable, tsdb.segmentby = 'customer_id, tags_id', tsdb.orderby = 'time DESC');`
-19. run SQL: `INSERT INTO readings SELECT '2026-01-01'::timestamptz + i * INTERVAL '10 seconds', 1 + i % 5, 1 + i % 50, random() FROM generate_series(1, 200000) AS i;`
-20. run SQL: `CREATE INDEX "cpu_customer_tags_id_time_idx" ON readings (customer_id, tags_id, time DESC);`
-21. run SQL: `ANALYZE readings;`
-22. expect rows: `SELECT 1 FROM plan_lines($q$SELECT DISTINCT customer_id, tags_id FROM readings ORDER BY customer_id, tags_id$q$) AS line WHERE line LIKE '%Custom Scan (SkipScan)%'`
-23. expect rows: `SELECT 1 FROM plan_lines($q$SELECT DISTINCT customer_id, tags_id FROM readings ORDER BY customer_id, tags_id$q$) AS line WHERE line LIKE '%Index Only Scan using %cpu_customer_tags_id_time_idx%'`
-24. run SQL: `DO $$ DECLARE chunk regclass; BEGIN FOR chunk IN SELECT show_chunks('readings') LOOP CALL convert_to_columnstore(chunk); END LOOP; END $$;`
-25. expect no rows: `SELECT 1 FROM timescaledb_information.chunks WHERE hypertable_name = 'readings' AND NOT is_compressed`
-26. expect rows: `SELECT 1 FROM plan_lines($q$SELECT DISTINCT customer_id, tags_id FROM readings ORDER BY customer_id, tags_id$q$) AS line WHERE line LIKE '%Custom Scan (SkipScan)%'`
-27. expect rows: `SELECT 1 FROM plan_lines($q$SELECT DISTINCT customer_id, tags_id FROM readings ORDER BY customer_id, tags_id$q$) AS line WHERE line LIKE '%Custom Scan (ColumnarScan)%'`
-</TestPlan>
