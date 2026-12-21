@@ -1,0 +1,60 @@
+import * as C from "@constants";
+
+## Changing a column type fails with "operation not supported on hypertables with compressed chunks"
+
+**Message:**
+
+```
+ERROR: operation not supported on hypertables with compressed chunks
+```
+
+You see this error when you run `ALTER TABLE ... ALTER COLUMN ... TYPE` on a {C.HYPERTABLE} that has at least one
+{C.CHUNK} in the {C.COLUMNSTORE}.
+
+Changing the type of a column rewrites every row of the column. {C.TIMESCALE_DB} cannot rewrite data in the
+{C.COLUMNSTORE}, so the change is only possible while all {C.CHUNK}s are in the {C.ROWSTORE}. Other changes to
+a column, such as `RENAME COLUMN`, `ADD COLUMN`, `SET DEFAULT`, and `SET NOT NULL`, work on {C.HYPERTABLE}s
+with {C.CHUNK}s in the {C.COLUMNSTORE}.
+
+To change the type of the column:
+
+1. Pause the {C.COLUMNSTORE} policy, so that it does not convert {C.CHUNK}s while you work:
+
+   ```sql
+   SELECT alter_job(job_id, scheduled => false)
+   FROM timescaledb_information.jobs
+   WHERE proc_name = 'policy_compression' AND hypertable_name = '<hypertable_name>';
+   ```
+
+1. Convert all {C.CHUNK}s to the {C.ROWSTORE}. This needs enough free disk space for the uncompressed data:
+
+   ```sql
+   DO $$
+   DECLARE c regclass;
+   BEGIN
+     FOR c IN SELECT show_chunks('<hypertable_name>') LOOP
+       CALL convert_to_rowstore(c, if_columnstore => true);
+       COMMIT;
+     END LOOP;
+   END $$;
+   ```
+
+1. Change the column type:
+
+   ```sql
+   ALTER TABLE <hypertable_name> ALTER COLUMN <column_name> TYPE <new_type>;
+   ```
+
+1. Resume the {C.COLUMNSTORE} policy. The policy converts the {C.CHUNK}s back to the {C.COLUMNSTORE} on its next
+   runs:
+
+   ```sql
+   SELECT alter_job(job_id, scheduled => true)
+   FROM timescaledb_information.jobs
+   WHERE proc_name = 'policy_compression' AND hypertable_name = '<hypertable_name>';
+   ```
+
+If the {C.HYPERTABLE} has a lot of data in the {C.COLUMNSTORE}, it can be faster to add a column with the new
+type, fill it, and drop the old column, or to create a new {C.HYPERTABLE} and copy the data.
+
+For more information, see [`convert_to_rowstore`](/reference/timescaledb/hypercore/convert_to_rowstore).

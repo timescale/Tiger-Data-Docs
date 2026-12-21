@@ -3,13 +3,26 @@ title: Migrate the entire database at once
 description: Migrate a small database to self-hosted TimescaleDB in one go with pg_dump and pg_restore
 products: [self_hosted]
 keywords: [data migration]
+test:
+  machine: timescaledb
+  vars:
+    SOURCE_DB_USERNAME: postgres
+    SOURCE_DB_PASSWORD: password
+    SOURCE_DB_HOST: localhost
+    SOURCE_DB_PORT: "5432"
+    SOURCE_DB_NAME: postgres
+    USERNAME: postgres
+    PASSWORD: password
+    HOST: localhost
+    PORT: "5432"
+    DATABASE: target_db
 ---
 
 import * as C from "@constants";
 import { Callout } from "@stainless-api/docs/components";
 import { NumberedList, NumberedItem } from "@components/NumberedList";
 import { Prerequisites } from "@components/Prerequisites";
-import TestPlan from "@components/TestPlan.astro";
+import TestOnly from "@components/TestOnly.astro";
 
 Migrate smaller databases by dumping and restoring the entire database at once.
 This method works best on databases smaller than 100 GB. For larger
@@ -50,12 +63,36 @@ are smaller, so they dump and restore faster. You don't need to decompress a {C.
 afterward: {C.TIMESCALE_DB} supports `INSERT`, `UPDATE`, `DELETE`, and `UPSERT` directly on the {C.COLUMNSTORE}.
 </Callout>
 
+<TestOnly>
+The source and the target are databases on one server. The source is the `postgres` database, with
+a hypertable. The target is a new empty database.
+
+```sql
+ALTER ROLE postgres PASSWORD '<PASSWORD>';
+CREATE TABLE metrics (time timestamptz NOT NULL, device text, value double precision)
+  WITH (tsdb.hypertable, tsdb.partition_column = 'time');
+INSERT INTO metrics
+  SELECT t, 'dev-' || (i % 4), random()
+  FROM generate_series(now() - INTERVAL '14 days', now(), INTERVAL '30 minutes') WITH ORDINALITY AS g(t, i);
+CREATE DATABASE <DATABASE>;
+```
+
+The connection string asks for SSL, so the server gets a certificate of its own.
+
+```bash
+openssl req -new -x509 -days 1 -nodes -subj "/CN=localhost" \
+  -keyout "$PGDATA/server.key" -out "$PGDATA/server.crt" 2> /dev/null
+chmod 600 "$PGDATA/server.key"
+psql -X -q -c "ALTER SYSTEM SET ssl = on" -c "SELECT pg_reload_conf()"
+```
+</TestOnly>
+
 <NumberedList>
 <NumberedItem title="Dump all the data from your source database">
 Dump into a `dump.bak` file, using your source database connection details. If you are prompted for a password, use
 your source database credentials:
 
-```bash
+```bash answer="Password: => <SOURCE_DB_PASSWORD>"
 pg_dump -U <SOURCE_DB_USERNAME> -W \
 -h <SOURCE_DB_HOST> -p <SOURCE_DB_PORT> -Fc -v \
 -f dump.bak <SOURCE_DB_NAME>
@@ -82,7 +119,7 @@ SELECT timescaledb_pre_restore();
 At the command prompt, restore the dumped data from the `dump.bak` file into
 your {C.SELF_LONG} instance, using your connection details. To avoid permissions errors, include the `--no-owner` flag:
 
-```bash
+```bash answer="Password: => <PASSWORD>"
 pg_restore -U <USERNAME> -W \
 -h <HOST> -p <PORT> --no-owner \
 -Fc -v -d <DATABASE> dump.bak
@@ -90,6 +127,15 @@ pg_restore -U <USERNAME> -W \
 </NumberedItem>
 <NumberedItem title={`Return your ${C.SELF_LONG} instance to normal operations`}>
 Use [`timescaledb_post_restore`](/reference/timescaledb/administration/timescaledb_post_restore):
+
+<TestOnly>
+The reader is still connected to the target database. The test left psql for the restore, so it
+connects again.
+
+```bash
+psql "postgres://<USERNAME>:<PASSWORD>@<HOST>:<PORT>/<DATABASE>?sslmode=require"
+```
+</TestOnly>
 
 ```sql
 SELECT timescaledb_post_restore();
@@ -101,24 +147,14 @@ Run `ANALYZE` on your entire dataset:
 ```sql
 ANALYZE;
 ```
+
+<TestOnly>
+The target has the hypertable and all its rows.
+
+```bash user=postgres
+test "$(psql -X -d <DATABASE> -tAc "SELECT count(*) FROM timescaledb_information.hypertables WHERE hypertable_name = 'metrics'")" = 1
+test "$(psql -X -d <DATABASE> -tAc "SELECT count(*) FROM metrics")" = "$(psql -X -d postgres -tAc "SELECT count(*) FROM metrics")"
+```
+</TestOnly>
 </NumberedItem>
 </NumberedList>
-
-<TestPlan>
-target: self-hosted
-
-1. fork the service
-2. run SQL: `CREATE EXTENSION IF NOT EXISTS timescaledb;`
-3. run SQL: `CREATE TABLE metrics (time timestamptz NOT NULL, device text, value double precision) WITH (tsdb.hypertable, tsdb.partition_column = 'time');`
-4. run SQL: `INSERT INTO metrics SELECT t, 'dev-' || (i % 4), random() FROM generate_series(now() - INTERVAL '14 days', now(), INTERVAL '30 minutes') WITH ORDINALITY AS g(t, i);`
-5. run SQL: `CREATE DATABASE target_db;`
-6. run command: `sudo -u postgres psql -d target_db -c "CREATE EXTENSION IF NOT EXISTS timescaledb;"`
-7. run command: `sudo -u postgres pg_dump -U postgres -W -h /var/run/postgresql -p 5432 -Fc -v -f dump.bak postgres`
-8. run command: `sudo -u postgres psql -d target_db -c "SELECT timescaledb_pre_restore();"`
-9. run command: `sudo -u postgres pg_restore -U postgres -W -h /var/run/postgresql -p 5432 --no-owner -Fc -v -d target_db dump.bak`
-10. run command: `sudo -u postgres psql -d target_db -c "SELECT timescaledb_post_restore();"`
-11. run command: `sudo -u postgres psql -d target_db -c "ANALYZE;"`
-12. run command: `test "$(sudo -u postgres psql -d target_db -tAc "SELECT count(*) FROM timescaledb_information.hypertables WHERE hypertable_name = 'metrics'")" = 1`
-13. run command: `test "$(sudo -u postgres psql -d target_db -tAc "SELECT count(*) FROM metrics")" = "$(sudo -u postgres psql -d postgres -tAc "SELECT count(*) FROM metrics")"`
-
-</TestPlan>

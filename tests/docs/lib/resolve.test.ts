@@ -117,3 +117,95 @@ test("resolves relative imports and the @partials alias, and ignores other files
   expect(resolveImport("@components/TestOnly.astro", page, root)).toBeNull();
   expect(resolveImport("@constants", page, root)).toBeNull();
 });
+
+test("reads a machine, or variants that map tab paths to machines or skips", () => {
+  expect(readTestBlock({ machine: "timescaledb" }, "p.mdx")).toEqual({
+    vars: {},
+    machine: "timescaledb",
+    problems: [],
+  });
+  const { variants, problems } = readTestBlock(
+    {
+      variants: {
+        "Linux > Ubuntu": "ubuntu",
+        Docker: "docker",
+        "macOS > Homebrew": { skip: "needs a Mac" },
+      },
+    },
+    "p.mdx",
+  );
+  expect(problems).toEqual([]);
+  expect(variants).toEqual([
+    { name: "Linux > Ubuntu", tabs: ["Linux", "Ubuntu"], machine: "ubuntu" },
+    { name: "Docker", tabs: ["Docker"], machine: "docker" },
+    { name: "macOS > Homebrew", tabs: ["macOS", "Homebrew"], skip: "needs a Mac" },
+  ]);
+});
+
+test("reports a bad machine and bad variants", () => {
+  const messages = (block: unknown) =>
+    readTestBlock(block, "p.mdx").problems.map((p) => p.message);
+  expect(messages({ machine: "Ubuntu 24" })).toEqual([
+    "frontmatter `test.machine` must be the name of a machine",
+  ]);
+  expect(messages({ machine: "ubuntu", variants: { Linux: "ubuntu" } })).toEqual([
+    "frontmatter `test` takes `machine` or `variants`, not both",
+  ]);
+  expect(
+    messages({
+      variants: { "Linux >": "ubuntu", Docker: { skip: "" }, Arch: { skip: "x", why: "y" } },
+    }),
+  ).toEqual([
+    'test.variants key "Linux >" has an empty tab label',
+    'test.variants."Docker" must be the name of a machine, { machine: name, vars: { NAME: value } }, or { skip: "the reason" }',
+    'test.variants."Arch" must be the name of a machine, { machine: name, vars: { NAME: value } }, or { skip: "the reason" }',
+    "frontmatter `test.variants` is empty",
+  ]);
+});
+
+test("a variant can give other values for some placeholders", () => {
+  const { vars, variants, problems } = readTestBlock(
+    {
+      vars: { USERNAME: "postgres", PORT: "5432" },
+      variants: {
+        "Linux > Ubuntu": "ubuntu",
+        "macOS > Homebrew": { machine: "macos-homebrew", vars: { USERNAME: "$USER" } },
+        Docker: { machine: "docker" },
+      },
+    },
+    "p.mdx",
+  );
+  expect(problems).toEqual([]);
+  expect(vars).toEqual({ USERNAME: "postgres", PORT: "5432" });
+  expect(variants).toEqual([
+    { name: "Linux > Ubuntu", tabs: ["Linux", "Ubuntu"], machine: "ubuntu" },
+    {
+      name: "macOS > Homebrew",
+      tabs: ["macOS", "Homebrew"],
+      machine: "macos-homebrew",
+      vars: { USERNAME: "$USER" },
+    },
+    { name: "Docker", tabs: ["Docker"], machine: "docker" },
+  ]);
+});
+
+test("reports bad values in the vars of a variant", () => {
+  const messages = (block: unknown) =>
+    readTestBlock(block, "p.mdx").problems.map((p) => p.message);
+  expect(
+    messages({
+      variants: {
+        A: { machine: "ubuntu", vars: { lower: "x", COUNT: 5 } },
+        B: { machine: "ubuntu", vars: "USERNAME" },
+        C: { machine: "Ubuntu 24" },
+        D: { machine: "ubuntu", skip: "x" },
+      },
+    }),
+  ).toEqual([
+    'test.variants."A".vars name "lower" is not upper snake case',
+    'test.variants."A".vars.COUNT must be a string; put quotes around it',
+    'frontmatter `test.variants."B".vars` must be a map of names to strings',
+    'test.variants."C" must be the name of a machine, { machine: name, vars: { NAME: value } }, or { skip: "the reason" }',
+    'test.variants."D" must be the name of a machine, { machine: name, vars: { NAME: value } }, or { skip: "the reason" }',
+  ]);
+});
