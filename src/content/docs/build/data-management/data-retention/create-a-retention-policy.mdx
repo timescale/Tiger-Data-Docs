@@ -3,13 +3,14 @@ title: Add a data retention policy
 description: Create a data retention policy to automatically drop historical data from your hypertables when it reaches a certain age
 products: [cloud, self_hosted]
 keywords: [data retention, policies, delete old data, TTL, expire]
+test: {}
 ---
 
 import * as C from "@constants";
 import { Callout } from "@stainless-api/docs/components";
 import { NumberedList, NumberedItem } from "@components/NumberedList";
 import DoWithAi from "@components/DoWithAi.astro";
-import TestPlan from "@components/TestPlan.astro";
+import TestOnly from "@components/TestOnly.astro";
 
 Retention policies drop entire {C.CHUNK}s once their time range falls outside your window, which is cheaper than deleting millions of rows one by one. {C.TIMESCALE_DB} schedules a background {C.JOB} to apply the policy for you.
 
@@ -24,12 +25,24 @@ Add a data retention policy by using the
 <NumberedItem title={`Choose your ${C.HYPERTABLE} and retention interval`}>
 Decide how long you want to keep data before dropping it. In this example, the {C.HYPERTABLE}
 named `conditions` retains the data for 24 hours.
+
+<TestOnly>
+```sql
+CREATE TABLE conditions (time timestamptz NOT NULL, location text, temperature double precision) WITH (tsdb.hypertable, tsdb.partition_column = 'time');
+```
+</TestOnly>
 </NumberedItem>
 
 <NumberedItem title="Call `add_retention_policy`">
 ```sql
 SELECT add_retention_policy('conditions', INTERVAL '24 hours');
 ```
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM timescaledb_information.jobs WHERE proc_name = 'policy_retention' AND hypertable_name = 'conditions' AND (config->>'drop_after')::interval = INTERVAL '24 hours' AND schedule_interval = INTERVAL '1 day'
+```
+</TestOnly>
 </NumberedItem>
 </NumberedList>
 
@@ -64,9 +77,15 @@ SELECT j.hypertable_name,
   WHERE j.proc_name = 'policy_retention';
 ```
 
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM timescaledb_information.jobs j JOIN timescaledb_information.job_stats js ON j.job_id = js.job_id WHERE j.proc_name = 'policy_retention' AND j.hypertable_name = 'conditions' AND js.job_status = 'Scheduled'
+```
+</TestOnly>
+
 The results look like this:
 
-```sql
+```sql notest="psql output"
 -[ RECORD 1 ]-------+------------------------------------------------
 hypertable_name     | conditions
 job_id              | 1015
@@ -91,17 +110,8 @@ of the {C.HYPERTABLE} to remove the policy from.
 SELECT remove_retention_policy('conditions');
 ```
 
-<TestPlan>
-target: cloud, self-hosted
-
-1. fork the service
-2. [cloud] select the service
-3. [self-hosted] run SQL: `CREATE EXTENSION IF NOT EXISTS timescaledb;`
-4. run SQL: `CREATE TABLE conditions (time timestamptz NOT NULL, location text, temperature double precision) WITH (tsdb.hypertable, tsdb.partition_column = 'time');`
-5. run SQL: `SELECT add_retention_policy('conditions', INTERVAL '24 hours');`
-6. expect rows: `SELECT 1 FROM timescaledb_information.jobs WHERE proc_name = 'policy_retention' AND hypertable_name = 'conditions' AND (config->>'drop_after')::interval = INTERVAL '24 hours' AND schedule_interval = INTERVAL '1 day'`
-7. run SQL: `SELECT j.hypertable_name, j.job_id, config, schedule_interval, job_status, last_run_status, last_run_started_at, js.next_start, total_runs, total_successes, total_failures FROM timescaledb_information.jobs j JOIN timescaledb_information.job_stats js ON j.job_id = js.job_id WHERE j.proc_name = 'policy_retention';`
-8. expect rows: `SELECT 1 FROM timescaledb_information.jobs j JOIN timescaledb_information.job_stats js ON j.job_id = js.job_id WHERE j.proc_name = 'policy_retention' AND j.hypertable_name = 'conditions' AND js.job_status = 'Scheduled'`
-9. run SQL: `SELECT remove_retention_policy('conditions');`
-10. expect no rows: `SELECT 1 FROM timescaledb_information.jobs WHERE proc_name = 'policy_retention' AND hypertable_name = 'conditions'`
-</TestPlan>
+<TestOnly>
+```sql expect=no-rows
+SELECT 1 FROM timescaledb_information.jobs WHERE proc_name = 'policy_retention' AND hypertable_name = 'conditions'
+```
+</TestOnly>
