@@ -10,19 +10,23 @@ export function canonicalUrl(file: string, site: string, base: string): string {
   return `${site.replace(/\/+$/, "")}${path ? `/${path}` : ""}`;
 }
 
+// A line that is only `---`, so `----` or `--- text` inside a block scalar do not end the frontmatter.
+const CLOSING_FENCE = /(?:^|\r?\n)---[ \t]*(?:\r?\n|$)/;
+
 /** Add `url:` as the first field of the frontmatter, unless the frontmatter has one. */
 export function addCanonicalUrl(markdown: string, url: string): string {
   const fence = markdown.match(/^---\r?\n/);
   if (!fence) return markdown;
-  const end = markdown.indexOf("\n---", fence[0].length);
-  if (end === -1 || /^url:/m.test(markdown.slice(fence[0].length, end))) return markdown;
-  return `${fence[0]}url: ${url}\n${markdown.slice(fence[0].length)}`;
+  const body = markdown.slice(fence[0].length);
+  const close = CLOSING_FENCE.exec(body);
+  if (!close || /^url:/m.test(body.slice(0, close.index))) return markdown;
+  return `${fence[0]}url: ${url}${fence[0].slice(3)}${body}`;
 }
 
 /**
  * Stainless writes an `index.md` next to the HTML of each page, and its frontmatter has no URL.
  * Add the URL of the HTML page, so a reader of the Markdown knows where the page lives.
- * Must run after the Stainless integration: keep it last in `integrations`.
+ * Must run after the Stainless integration: keep it after `stainlessDocs` in `integrations`.
  */
 export function markdownCanonicalUrl({ site, base }: { site: string; base: string }): AstroIntegration {
   return {

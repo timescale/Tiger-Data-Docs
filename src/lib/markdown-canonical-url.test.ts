@@ -22,3 +22,29 @@ test("leaves a file alone that has a url already, or no frontmatter", () => {
   assert.equal(addCanonicalUrl("Text\n", `${SITE}/docs/a`), "Text\n");
   assert.equal(addCanonicalUrl("---\ntitle: A\n", `${SITE}/docs/a`), "---\ntitle: A\n");
 });
+
+test("ignores a line that only starts with --- when it looks for the end of the frontmatter", () => {
+  const unclosed = "---\ntitle: A\n----\n--- text\n";
+  assert.equal(addCanonicalUrl(unclosed, `${SITE}/docs/a`), unclosed);
+  const withRule = "---\ntitle: A\nnote: |\n  ----\n---\n\nText\n";
+  assert.equal(
+    addCanonicalUrl(withRule, `${SITE}/docs/a`),
+    `---\nurl: ${SITE}/docs/a\ntitle: A\nnote: |\n  ----\n---\n\nText\n`,
+  );
+});
+
+test("a url after a ---- line is still found, and the frontmatter is left alone", () => {
+  const md = "---\ntitle: A\n----\nurl: x\n---\nText\n";
+  assert.equal(addCanonicalUrl(md, `${SITE}/docs/a`), md);
+});
+
+test("handles an empty frontmatter, no newline after the closing fence and trailing spaces on it", () => {
+  assert.equal(addCanonicalUrl("---\n---\nText\n", `${SITE}/docs/a`), `---\nurl: ${SITE}/docs/a\n---\nText\n`);
+  assert.equal(addCanonicalUrl("---\ntitle: A\n---", `${SITE}/docs/a`), `---\nurl: ${SITE}/docs/a\ntitle: A\n---`);
+  assert.equal(addCanonicalUrl("---\ntitle: A\n---  \nText\n", `${SITE}/docs/a`), `---\nurl: ${SITE}/docs/a\ntitle: A\n---  \nText\n`);
+});
+
+test("finds a closing fence with CRLF line endings", () => {
+  const md = "---\r\ntitle: A\r\n---\r\n\r\nText\r\n";
+  assert.equal(addCanonicalUrl(md, `${SITE}/docs/a`), `---\r\nurl: ${SITE}/docs/a\r\ntitle: A\r\n---\r\n\r\nText\r\n`);
+});
