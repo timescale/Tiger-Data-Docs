@@ -1,0 +1,28 @@
+import * as C from "@constants";
+
+## Connections are closed with "already loaded with a different version" after an upgrade
+
+**Message:**
+
+```
+FATAL: "timescaledb" already loaded with a different version
+DETAIL: The new version is "2.32.2", this session is using version "2.31.0". The session will be restarted.
+```
+
+You see this error in the {C.PG} log, and your application sees closed connections, shortly after you run
+`ALTER EXTENSION timescaledb UPDATE`.
+
+Each session loads the {C.TIMESCALE_DB} library for the extension version that is installed when the session
+starts. {C.PG} cannot unload a library from a running session, so after the update, sessions that still use the
+old library cannot continue. {C.TIMESCALE_DB} closes each of these sessions the next time it runs a query, and
+logs this message. New sessions load the new library. This is expected after an update, and your data is not
+affected.
+
+To avoid errors in your application:
+
+- Make sure that your application and connection pooler reconnect and retry when a connection is closed.
+- Restart the connection pooler, or recycle its connections, after you update the extension, so that every
+  connection loads the new library.
+- Update the extension when there is little activity on the database.
+
+For more information, see [Minor {C.TIMESCALE_DB} upgrades](/deploy/self-hosted/upgrades/minor-upgrade).
