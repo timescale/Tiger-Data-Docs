@@ -2,12 +2,13 @@
 title: Delete data
 description: Delete data with DELETE or by dropping chunks from a hypertable in your database using SQL
 products: [cloud, self_hosted]
+test: {}
 ---
 
 import * as C from "@constants";
 import { Callout } from "@stainless-api/docs/components";
 import DoWithAi from "@components/DoWithAi.astro";
-import TestPlan from "@components/TestPlan.astro";
+import TestOnly from "@components/TestOnly.astro";
 
 Row deletes use the standard [`DELETE`](https://www.postgresql.org/docs/current/sql-delete.html) statement against a {C.HYPERTABLE}. This works the same whether the {C.CHUNK} is in the {C.ROWSTORE} or the {C.COLUMNSTORE}. You don't
 need to decompress a {C.CHUNK} before deleting from it: {C.TIMESCALE_DB} decompresses only the rows your
@@ -21,15 +22,43 @@ To delete data from a table, use the syntax `DELETE FROM ...`. In this example,
 data is deleted from the table `conditions`, if the row's `temperature` or
 `humidity` is below a certain level:
 
+<TestOnly>
+```sql
+CREATE TABLE conditions (time timestamptz NOT NULL, location text, temperature double precision, humidity double precision) WITH (tsdb.hypertable, tsdb.partition_column = 'time');
+INSERT INTO conditions (time, location, temperature, humidity) VALUES (now() - INTERVAL '4 hours', 'office', 70.0, 65.0), (now() - INTERVAL '3 hours', 'garage', 30.0, 70.0), (now() - INTERVAL '2 hours', 'basement', 66.0, 40.0), (now() - INTERVAL '1 hour', 'lab', 34.9, 59.9);
+```
+</TestOnly>
+
 ```sql
 DELETE FROM conditions WHERE temperature < 35 OR humidity < 60;
 ```
+
+<TestOnly>
+```sql expect=no-rows
+SELECT 1 FROM conditions WHERE temperature < 35 OR humidity < 60
+```
+
+```sql expect=rows
+SELECT 1 FROM conditions WHERE location = 'office' HAVING count(*) = 1
+```
+
+```sql expect=rows
+SELECT 1 FROM conditions HAVING count(*) = 1
+```
+</TestOnly>
 
 <Callout variant="tip">
 If you delete a lot of data, run
 [`VACUUM`](https://www.postgresql.org/docs/current/sql-vacuum.html) or
 `VACUUM FULL` to reclaim storage from the deleted or obsolete rows.
 </Callout>
+
+<TestOnly>
+```sql
+VACUUM conditions;
+VACUUM FULL conditions;
+```
+</TestOnly>
 
 ## Delete data by dropping chunks
 
@@ -38,20 +67,5 @@ If you delete a lot of data, run
 
 To learn more, see the [data retention section](/learn/data-lifecycle/data-retention/about-data-retention).
 
-<TestPlan>
-target: cloud, self-hosted
-
-1. fork the service
-2. [cloud] select the service
-3. [self-hosted] run SQL: `CREATE EXTENSION IF NOT EXISTS timescaledb;`
-4. run SQL: `CREATE TABLE conditions (time timestamptz NOT NULL, location text, temperature double precision, humidity double precision) WITH (tsdb.hypertable, tsdb.partition_column = 'time');`
-5. run SQL: `INSERT INTO conditions (time, location, temperature, humidity) VALUES (now() - INTERVAL '4 hours', 'office', 70.0, 65.0), (now() - INTERVAL '3 hours', 'garage', 30.0, 70.0), (now() - INTERVAL '2 hours', 'basement', 66.0, 40.0), (now() - INTERVAL '1 hour', 'lab', 34.9, 59.9);`
-6. run SQL: `DELETE FROM conditions WHERE temperature < 35 OR humidity < 60;`
-7. expect no rows: `SELECT 1 FROM conditions WHERE temperature < 35 OR humidity < 60`
-8. expect rows: `SELECT 1 FROM conditions WHERE location = 'office' HAVING count(*) = 1`
-9. expect rows: `SELECT 1 FROM conditions HAVING count(*) = 1`
-10. run SQL: `VACUUM conditions;`
-11. run SQL: `VACUUM FULL conditions;`
-
-Not scripted: Delete data by dropping chunks: the section links to the data retention pages, whose plans cover it.
-</TestPlan>
+{/* Not tested: delete data by dropping chunks. The section only links to the data retention
+    pages, and their tests cover it. */}

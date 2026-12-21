@@ -23,9 +23,11 @@ jobs:
       github.event.deployment_status.state == 'success' &&
       startsWith(github.event.deployment.environment, 'Preview') &&
       contains(github.event.deployment_status.target_url, 'vercel.app')
-    runs-on: ubuntu-latest
+    runs-on: runs-on/fleet=linux-2cpu/env=ue1
     timeout-minutes: 30
     steps:
+      - uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2.7.1
+
       - name: Find PR for this deployment
         id: pr
         uses: actions/github-script@v8
@@ -38,9 +40,12 @@ jobs:
               repo: context.repo.repo,
               commit_sha: process.env.DEPLOY_SHA,
             });
-            const pr = prs.find((p) => p.state === "open");
+            // The later steps run scripts from the deployed commit. Run them
+            // only for a branch of this repository, not for a fork.
+            const here = `${context.repo.owner}/${context.repo.repo}`;
+            const pr = prs.find((p) => p.state === "open" && p.head.repo?.full_name === here);
             if (!pr) {
-              core.info("No open PR for this deployment; skipping.");
+              core.info("No open PR from a branch of this repository for this deployment; skipping.");
               return;
             }
             core.setOutput("number", pr.number);
@@ -52,14 +57,25 @@ jobs:
           ref: ${{ github.event.deployment.sha }}
           persist-credentials: false
 
-      - name: Install lychee
-        if: steps.pr.outputs.number
+      # A commit from before mise.toml existed has no tool versions.
+      # Take them from the default branch in that case.
+      - name: Use the default branch's tool versions
+        if: steps.pr.outputs.number && hashFiles('mise.toml') == ''
         env:
-          LYCHEE_VERSION: lychee-v0.22.0
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          curl -sSL "https://github.com/lycheeverse/lychee/releases/download/${LYCHEE_VERSION}/lychee-x86_64-unknown-linux-gnu.tar.gz" | tar xz -C /usr/local/bin lychee
-          lychee --version
+          git fetch --depth=1 origin "$DEFAULT_BRANCH"
+          git show FETCH_HEAD:mise.toml > mise.toml
+          git show FETCH_HEAD:mise.lock > mise.lock
+
+      - name: Install lychee
+        if: steps.pr.outputs.number
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          # Without a version, the action installs the newest mise release.
+          version: 2026.12.5
+          install_args: lychee
 
       - name: Set up Node
         if: steps.pr.outputs.number

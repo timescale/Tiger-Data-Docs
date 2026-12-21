@@ -1,0 +1,48 @@
+import * as C from "@constants";
+
+## Adding a {C.COLUMNSTORE} policy fails because a policy already exists
+
+**Message:**
+
+```
+ERROR: columnstore policy already exists for hypertable or continuous aggregate "metrics"
+HINT: Set option "if_not_exists" to true to avoid error.
+```
+
+or, with `if_not_exists => true`:
+
+```
+WARNING: columnstore policy already exists for hypertable "metrics"
+DETAIL: A policy already exists with different arguments.
+HINT: Remove the existing policy before adding a new one.
+```
+
+You might see this when you call `add_columnstore_policy` right after you create a {C.HYPERTABLE} with
+`CREATE TABLE ... WITH (tsdb.hypertable)`, for example in a schema migration that was written for an older
+version of {C.TIMESCALE_DB}.
+
+Since {C.TIMESCALE_DB} 2.23.0, when you create a {C.HYPERTABLE} with `CREATE TABLE ... WITH (tsdb.hypertable)`
+and the {C.COLUMNSTORE} is enabled, which is the default, {C.TIMESCALE_DB} also adds a {C.COLUMNSTORE} policy.
+The policy converts {C.CHUNK}s to the {C.COLUMNSTORE} once they are older than the {C.CHUNK} interval. A
+{C.HYPERTABLE} can only have one {C.COLUMNSTORE} policy, so a second `add_columnstore_policy` call fails. With
+`if_not_exists => true`, the call succeeds, but only shows a warning and keeps the existing policy if the
+arguments are different. Your settings are not applied.
+
+To check the existing policy:
+
+```sql
+SELECT job_id, config
+FROM timescaledb_information.jobs
+WHERE proc_name = 'policy_compression' AND hypertable_name = 'metrics';
+```
+
+To use your own settings, remove the default policy, then add yours:
+
+```sql
+CALL remove_columnstore_policy('metrics', if_exists => true);
+CALL add_columnstore_policy('metrics', after => INTERVAL '1 day');
+```
+
+Alternatively, keep the policy and change its schedule or configuration with
+[`alter_job`](/reference/timescaledb/jobs-automation/alter_job). For more information, see
+[`add_columnstore_policy`](/reference/timescaledb/hypercore/add_columnstore_policy).

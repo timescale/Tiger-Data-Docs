@@ -3,12 +3,13 @@ title: Retrofit chunk intervals on a production hypertable
 description: Increase the chunk_interval of an existing hypertable without blocking ingestion, using a table-swap migration and batched backfill.
 products: [cloud, self_hosted]
 keywords: [hypertables, chunks, chunk_interval, performance, migration, partitioning, time-series table]
+test: {}
 ---
 
 import * as C from "@constants";
 import { Callout } from "@stainless-api/docs/components";
 import { NumberedList, NumberedItem } from "@components/NumberedList";
-import TestPlan from "@components/TestPlan.astro";
+import TestOnly from "@components/TestOnly.astro";
 
 Selecting the optimal `chunk_interval` before your system reaches production scale is a hard
 architectural decision. As a rule of thumb, it is safer to provision larger {C.CHUNK}s than
@@ -62,6 +63,15 @@ CREATE TABLE temperature_readings (
 );
 ```
 
+<TestOnly>
+```sql
+INSERT INTO temperature_readings SELECT ts, id, 25 + 15 * sin(id) FROM generate_series(now() - INTERVAL '31 days', now() - INTERVAL '23 days', INTERVAL '5 minutes') ts, generate_series(1, 100) id;
+INSERT INTO temperature_readings SELECT ts, id, 25 + 15 * sin(id) FROM generate_series(now() - INTERVAL '23 days' + INTERVAL '5 minutes', now() - INTERVAL '15 days', INTERVAL '5 minutes') ts, generate_series(1, 100) id;
+INSERT INTO temperature_readings SELECT ts, id, 25 + 15 * sin(id) FROM generate_series(now() - INTERVAL '15 days' + INTERVAL '5 minutes', now() - INTERVAL '7 days', INTERVAL '5 minutes') ts, generate_series(1, 100) id;
+INSERT INTO temperature_readings SELECT ts, id, 25 + 15 * sin(id) FROM generate_series(now() - INTERVAL '7 days' + INTERVAL '5 minutes', now(), INTERVAL '5 minutes') ts, generate_series(1, 100) id;
+```
+</TestOnly>
+
 Each sensor emits a reading every 5 minutes, creating tiny {C.CHUNK}s holding merely 300 tuples
 each. A month in, the {C.HYPERTABLE} has accumulated nearly 3,000 {C.CHUNK}s, causing
 noticeable performance degradation:
@@ -70,6 +80,20 @@ noticeable performance degradation:
 SELECT show_chunks('temperature_readings');
 -- 2,977 chunks
 ```
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM show_chunks('temperature_readings') HAVING count(*) BETWEEN 2800 AND 3100
+```
+
+```sql
+DO $$ DECLARE j INTEGER; BEGIN SELECT job_id INTO j FROM timescaledb_information.jobs WHERE proc_name = 'policy_compression' AND hypertable_name = 'temperature_readings'; CALL run_job(j); END $$;
+```
+
+```sql expect=rows
+SELECT 1 FROM timescaledb_information.chunks WHERE hypertable_name = 'temperature_readings' AND is_compressed HAVING count(*) > 2700
+```
+</TestOnly>
 
 To resolve this, drastically reduce the {C.CHUNK} count by increasing the `chunk_interval`.
 The rest of this page walks through a "table swap" strategy: create a new {C.HYPERTABLE},
@@ -98,6 +122,14 @@ CREATE TABLE temperature_readings_new (
 
 To preserve referential integrity, transfer all constraints — foreign keys, primary keys,
 unique, check, and exclusion — from `temperature_readings` to the new {C.HYPERTABLE}:
+
+<TestOnly>
+{/* A constraint for the next fence to transfer. */}
+
+```sql
+ALTER TABLE temperature_readings ADD CONSTRAINT temperature_range CHECK (temperature BETWEEN -50 AND 100);
+```
+</TestOnly>
 
 ```sql
 DO $$
@@ -132,6 +164,16 @@ BEGIN
 END $$;
 ```
 
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM pg_constraint WHERE conrelid = 'temperature_readings_new'::regclass AND conname = 'temperature_range'
+```
+
+```sql expect=no-rows
+SELECT 1 FROM pg_constraint WHERE conrelid = 'temperature_readings'::regclass AND conname = 'temperature_range'
+```
+</TestOnly>
+
 </NumberedItem>
 
 <NumberedItem title="Swap the tables">
@@ -152,6 +194,16 @@ ingestion continues uninterrupted, but historical queries return no data until t
 completes. If downstream dependencies rely on strict historical read consistency, run this
 during a scheduled maintenance window.
 </Callout>
+
+<TestOnly>
+```sql expect=no-rows
+SELECT 1 FROM temperature_readings
+```
+
+```sql expect=rows
+SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_name = 'temperature_readings_temp'
+```
+</TestOnly>
 
 </NumberedItem>
 
@@ -193,6 +245,16 @@ BEGIN
 END $$;
 ```
 
+<TestOnly>
+{/* The backfill copies all rows of the fixture: 100 sensors, one row each 5 minutes for 31 days.
+    Do not count the legacy table. That count locks all its chunks in one transaction, and a server
+    with the default max_locks_per_transaction cannot hold that many locks. */}
+
+```sql expect=rows
+SELECT 1 FROM temperature_readings HAVING count(*) = 100 * (SELECT count(*) FROM generate_series(now() - INTERVAL '31 days', now(), INTERVAL '5 minutes'))
+```
+</TestOnly>
+
 </NumberedItem>
 
 <NumberedItem title={`Verify the new ${C.CHUNK} count`}>
@@ -204,6 +266,12 @@ to roughly 32:
 ```sql
 SELECT show_chunks('temperature_readings');
 ```
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM show_chunks('temperature_readings') HAVING count(*) BETWEEN 30 AND 33
+```
+</TestOnly>
 
 Optionally, force compression of newly generated {C.CHUNK}s into the {C.COLUMNSTORE} rather
 than waiting for the next scheduled run of your columnstore policy:
@@ -218,6 +286,12 @@ BEGIN
 END $$;
 ```
 
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM timescaledb_information.chunks WHERE hypertable_name = 'temperature_readings' AND is_compressed HAVING count(*) >= 29
+```
+</TestOnly>
+
 See [`show_chunks()`](/reference/timescaledb/hypertables/show_chunks) and
 [`convert_to_columnstore()`](/reference/timescaledb/hypercore/convert_to_columnstore) for details.
 
@@ -231,6 +305,19 @@ drop the legacy table to reclaim disk space. Dropping a {C.HYPERTABLE} locks eve
 default {C.PG} configuration (`max_locks_per_transaction = 64`) with `ERROR: out of shared memory`.
 Drop the {C.CHUNK}s first, one transaction each, then the empty {C.HYPERTABLE}:
 
+<TestOnly>
+{/* The next fence drops the chunks and then the hypertable, in one session. To check that the loop
+    drops each chunk in a transaction of its own, keep the names of the chunks and the number of
+    commits in the database. One DROP TABLE of the hypertable would add about two commits. An event
+    trigger could log each drop, but only a superuser can create one, and Tiger Cloud gives no
+    superuser. */}
+
+```sql
+CREATE TABLE legacy_chunks AS SELECT show_chunks('temperature_readings_temp')::text AS chunk;
+CREATE TABLE commits_before AS SELECT xact_commit FROM pg_stat_database WHERE datname = current_database();
+```
+</TestOnly>
+
 ```sql
 DO $$ DECLARE chunk regclass;
 BEGIN
@@ -242,6 +329,20 @@ END $$;
 
 DROP TABLE temperature_readings_temp;
 ```
+
+<TestOnly>
+```sql expect=no-rows
+SELECT 1 FROM legacy_chunks WHERE to_regclass(chunk) IS NOT NULL
+```
+
+```sql expect=no-rows
+SELECT 1 FROM pg_stat_database s, commits_before b WHERE s.datname = current_database() AND s.xact_commit - b.xact_commit < (SELECT count(*) FROM legacy_chunks)
+```
+
+```sql expect=no-rows
+SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_name = 'temperature_readings_temp'
+```
+</TestOnly>
 
 </NumberedItem>
 
@@ -282,12 +383,25 @@ BEGIN
 END $$;
 ```
 
+<TestOnly>
+{/* The fixture holds about 893,000 rows. One month of rows adds at least 805,000, also when the
+    month before is February. */}
+
+```sql expect=rows
+SELECT 1 FROM temperature_readings HAVING count(*) > 1690000
+```
+
+```sql expect=rows
+SELECT 1 FROM timescaledb_information.chunks WHERE hypertable_name = 'temperature_readings' AND is_compressed HAVING count(*) >= 29
+```
+</TestOnly>
+
 ### Simulate continuous ingestion
 
 Use this `bash` script to continuously trickle live data into the database while you rehearse
 the migration:
 
-```bash
+```bash notest="an endless loop against a connection string that the page leaves open"
 #!/bin/bash
 
 CONN_STR="<connection string>" # Change to your connection string
@@ -317,49 +431,3 @@ done
   change the {C.CHUNK} interval for newly created {C.CHUNK}s.
 - [`show_chunks()`](/reference/timescaledb/hypertables/show_chunks): inspect existing
   {C.CHUNK}s and their ranges.
-
-<TestPlan>
-target: cloud, self-hosted
-
-1. fork the service
-2. [cloud] select the service
-3. [self-hosted] run SQL: `CREATE EXTENSION IF NOT EXISTS timescaledb;`
-4. run SQL: `CREATE TABLE temperature_readings (time TIMESTAMPTZ NOT NULL, sensor_id INTEGER NOT NULL, temperature DOUBLE PRECISION NULL) WITH (tsdb.hypertable, tsdb.segmentby='sensor_id', tsdb.chunk_interval='15 minutes');`
-5. run SQL: `INSERT INTO temperature_readings SELECT ts, id, 25 + 15 * sin(id) FROM generate_series(now() - INTERVAL '31 days', now() - INTERVAL '23 days', INTERVAL '5 minutes') ts, generate_series(1, 100) id;`
-6. run SQL: `INSERT INTO temperature_readings SELECT ts, id, 25 + 15 * sin(id) FROM generate_series(now() - INTERVAL '23 days' + INTERVAL '5 minutes', now() - INTERVAL '15 days', INTERVAL '5 minutes') ts, generate_series(1, 100) id;`
-7. run SQL: `INSERT INTO temperature_readings SELECT ts, id, 25 + 15 * sin(id) FROM generate_series(now() - INTERVAL '15 days' + INTERVAL '5 minutes', now() - INTERVAL '7 days', INTERVAL '5 minutes') ts, generate_series(1, 100) id;`
-8. run SQL: `INSERT INTO temperature_readings SELECT ts, id, 25 + 15 * sin(id) FROM generate_series(now() - INTERVAL '7 days' + INTERVAL '5 minutes', now(), INTERVAL '5 minutes') ts, generate_series(1, 100) id;`
-9. expect rows: `SELECT 1 FROM show_chunks('temperature_readings') HAVING count(*) BETWEEN 2800 AND 3100`
-10. run SQL: `SELECT show_chunks('temperature_readings');`
-11. run SQL: `DO $$ DECLARE j INTEGER; BEGIN SELECT job_id INTO j FROM timescaledb_information.jobs WHERE proc_name = 'policy_compression' AND hypertable_name = 'temperature_readings'; CALL run_job(j); END $$;`
-12. expect rows: `SELECT 1 FROM timescaledb_information.chunks WHERE hypertable_name = 'temperature_readings' AND is_compressed HAVING count(*) > 2700`
-13. run SQL: `ALTER TABLE temperature_readings ADD CONSTRAINT temperature_range CHECK (temperature BETWEEN -50 AND 100);`
-14. run SQL: `CREATE TABLE temperature_readings_new (time TIMESTAMPTZ NOT NULL, sensor_id INTEGER NOT NULL, temperature DOUBLE PRECISION NULL) WITH (tsdb.hypertable, tsdb.segmentby='sensor_id', tsdb.chunk_interval='1 day');`
-15. run SQL: `DO $$ DECLARE constraint_record RECORD; drop_stmt TEXT; add_stmt TEXT; source_table TEXT := 'temperature_readings'; target_table TEXT := 'temperature_readings_new'; BEGIN FOR constraint_record IN SELECT conname AS constraint_name, pg_get_constraintdef(oid) AS constraint_definition FROM pg_constraint WHERE conrelid = source_table::regclass AND contype <> 'n' LOOP drop_stmt := format('ALTER TABLE %I DROP CONSTRAINT %I;', source_table, constraint_record.constraint_name); EXECUTE drop_stmt; RAISE NOTICE 'Dropped: %', drop_stmt; add_stmt := format('ALTER TABLE %I ADD CONSTRAINT %I %s;', target_table, constraint_record.constraint_name, constraint_record.constraint_definition); EXECUTE add_stmt; RAISE NOTICE 'Added: %', add_stmt; END LOOP; END $$;`
-16. expect rows: `SELECT 1 FROM pg_constraint WHERE conrelid = 'temperature_readings_new'::regclass AND conname = 'temperature_range'`
-17. expect no rows: `SELECT 1 FROM pg_constraint WHERE conrelid = 'temperature_readings'::regclass AND conname = 'temperature_range'`
-18. run SQL:
-    BEGIN;
-    ALTER TABLE temperature_readings RENAME TO temperature_readings_temp;
-    ALTER TABLE temperature_readings_new RENAME TO temperature_readings;
-    COMMIT;
-19. expect no rows: `SELECT 1 FROM temperature_readings`
-20. expect rows: `SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_name = 'temperature_readings_temp'`
-21. run SQL: `DO $$ DECLARE start_time timestamptz; end_time timestamptz; batch_interval interval := INTERVAL '1 day'; min_time timestamptz; max_time timestamptz; BEGIN SELECT min(time), max(time) INTO min_time, max_time FROM temperature_readings_temp; start_time := min_time; WHILE start_time <= max_time LOOP end_time := start_time + batch_interval; RAISE NOTICE 'Moving data from % to %', start_time, end_time; INSERT INTO temperature_readings SELECT * FROM temperature_readings_temp WHERE time >= start_time AND time < end_time ORDER BY time ASC; COMMIT; start_time := end_time; END LOOP; END $$;`
-22. expect rows: `SELECT 1 WHERE (SELECT count(*) FROM temperature_readings) = (SELECT count(*) FROM temperature_readings_temp)`
-23. run SQL: `SELECT show_chunks('temperature_readings');`
-24. expect rows: `SELECT 1 FROM show_chunks('temperature_readings') HAVING count(*) BETWEEN 30 AND 33`
-25. run SQL: `DO $$ DECLARE chunk regclass; BEGIN FOR chunk IN SELECT show_chunks('temperature_readings', older_than => INTERVAL '1 day') LOOP CALL convert_to_columnstore(chunk); END LOOP; END $$;`
-26. expect rows: `SELECT 1 FROM timescaledb_information.chunks WHERE hypertable_name = 'temperature_readings' AND is_compressed HAVING count(*) >= 29`
-27. run SQL: `DO $$ DECLARE chunk regclass; BEGIN FOR chunk IN SELECT show_chunks('temperature_readings_temp') LOOP EXECUTE format('DROP TABLE %s', chunk); COMMIT; END LOOP; END $$;`
-28. expect no rows: `SELECT 1 FROM show_chunks('temperature_readings_temp')`
-29. run SQL: `DROP TABLE temperature_readings_temp;`
-30. expect no rows: `SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_name = 'temperature_readings_temp'`
-31. run SQL: `INSERT INTO temperature_readings (time, sensor_id, temperature) SELECT t.time, s.sensor_id, random() * 30 + 10 AS temperature FROM generate_series(NOW() - INTERVAL '1 month', NOW(), INTERVAL '5 minutes') AS t(time) CROSS JOIN generate_series(1, 100) AS s(sensor_id);`
-32. run SQL: `DO $$ DECLARE chunk regclass; BEGIN FOR chunk IN SELECT show_chunks('temperature_readings', older_than => INTERVAL '1 day') LOOP CALL convert_to_columnstore(chunk); END LOOP; END $$;`
-33. expect rows: `SELECT 1 FROM temperature_readings HAVING count(*) > 1700000`
-34. expect rows: `SELECT 1 FROM timescaledb_information.chunks WHERE hypertable_name = 'temperature_readings' AND is_compressed HAVING count(*) >= 29`
-
-Not scripted:
-- Simulate continuous ingestion: an endless bash loop against a connection string the page leaves open.
-</TestPlan>

@@ -1,7 +1,7 @@
 import * as C from "@constants";
 import { Callout } from "@stainless-api/docs/components";
 import { NumberedList, NumberedItem } from "@components/NumberedList";
-import TestPlan from "@components/TestPlan.astro";
+import TestOnly from "@components/TestOnly.astro";
 
 When you create a {C.SERVICE_SHORT}, {C.CLOUD_LONG} assigns you the tsdbadmin role. This role has full permissions to modify data in your {C.SERVICE_SHORT}. However, {C.CLOUD_LONG} does not provide superuser access. tsdbadmin is not a superuser.
 
@@ -20,6 +20,13 @@ This page covers database-level roles only. {C.CLOUD_LONG} restricts access in t
 
 You can create a read-only user to provide limited access to your database.
 
+<TestOnly>
+```sql
+CREATE TABLE readonly_demo_a (ts timestamptz NOT NULL, value float);
+CREATE TABLE readonly_demo_b (ts timestamptz NOT NULL, value float);
+```
+</TestOnly>
+
 <NumberedList>
 
 <NumberedItem title={`Connect to your ${C.SERVICE_SHORT} as the tsdbadmin user`}>
@@ -32,6 +39,12 @@ You can create a read-only user to provide limited access to your database.
 CREATE ROLE <ROLE_NAME>;
 ```
 
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM pg_roles WHERE rolname = '<ROLE_NAME>'
+```
+</TestOnly>
+
 </NumberedItem>
 
 <NumberedItem title="Grant usage on the schema to allow access to objects within it">
@@ -39,6 +52,12 @@ CREATE ROLE <ROLE_NAME>;
 ```sql
 GRANT USAGE ON SCHEMA <SCHEMA_NAME> TO <ROLE_NAME>;
 ```
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM pg_namespace n JOIN LATERAL aclexplode(n.nspacl) a ON true JOIN pg_roles r ON r.oid = a.grantee WHERE n.nspname = '<SCHEMA_NAME>' AND r.rolname = '<ROLE_NAME>' AND a.privilege_type = 'USAGE'
+```
+</TestOnly>
 
 </NumberedItem>
 
@@ -50,11 +69,27 @@ For example, to grant `SELECT` permissions to a specific table, use:
 GRANT SELECT ON <TABLE_NAME> TO <ROLE_NAME>;
 ```
 
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM information_schema.role_table_grants WHERE grantee = '<ROLE_NAME>' AND privilege_type = 'SELECT' AND table_name = '<TABLE_NAME>'
+```
+
+```sql expect=no-rows
+SELECT 1 FROM information_schema.role_table_grants WHERE grantee = '<ROLE_NAME>' AND privilege_type = 'SELECT' AND table_name = 'readonly_demo_b'
+```
+</TestOnly>
+
 To grant `SELECT` permissions to all tables in a specific schema, use:
 
 ```sql
 GRANT SELECT ON ALL TABLES IN SCHEMA <SCHEMA_NAME> TO <ROLE_NAME>;
 ```
+
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM information_schema.role_table_grants WHERE grantee = '<ROLE_NAME>' AND privilege_type = 'SELECT' AND table_name = 'readonly_demo_b'
+```
+</TestOnly>
 
 </NumberedItem>
 
@@ -64,6 +99,19 @@ GRANT SELECT ON ALL TABLES IN SCHEMA <SCHEMA_NAME> TO <ROLE_NAME>;
 CREATE USER <USERNAME> WITH PASSWORD '<PASSWORD>';
 ```
 
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM pg_roles WHERE rolname = '<USERNAME>' AND rolcanlogin
+```
+
+{/* Remove the login at once. Then a run that stops before the test drops its roles leaves no role
+    that can log in with the password in test.vars. */}
+
+```sql
+ALTER ROLE <USERNAME> NOLOGIN PASSWORD NULL;
+```
+</TestOnly>
+
 </NumberedItem>
 
 <NumberedItem title="Assign the role to the new user">
@@ -72,29 +120,16 @@ CREATE USER <USERNAME> WITH PASSWORD '<PASSWORD>';
 GRANT <ROLE_NAME> TO <USERNAME>;
 ```
 
+<TestOnly>
+```sql expect=rows
+SELECT 1 FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid JOIN pg_roles g ON g.oid = m.member WHERE r.rolname = '<ROLE_NAME>' AND g.rolname = '<USERNAME>'
+```
+
+```sql expect=no-rows
+SELECT 1 FROM information_schema.role_table_grants WHERE grantee = '<ROLE_NAME>' AND privilege_type IN ('INSERT', 'UPDATE', 'DELETE', 'TRUNCATE')
+```
+</TestOnly>
+
 </NumberedItem>
 
 </NumberedList>
-
-<TestPlan>
-
-1. fork the service
-2. select the service
-3. run SQL: `CREATE TABLE readonly_demo_a (ts timestamptz NOT NULL, value float);`
-4. run SQL: `CREATE TABLE readonly_demo_b (ts timestamptz NOT NULL, value float);`
-5. run SQL: `CREATE ROLE readaccess;`
-6. expect rows: `SELECT 1 FROM pg_roles WHERE rolname = 'readaccess'`
-7. run SQL: `GRANT USAGE ON SCHEMA public TO readaccess;`
-8. expect rows: `SELECT 1 FROM pg_namespace n JOIN LATERAL aclexplode(n.nspacl) a ON true JOIN pg_roles r ON r.oid = a.grantee WHERE n.nspname = 'public' AND r.rolname = 'readaccess' AND a.privilege_type = 'USAGE'`
-9. run SQL: `GRANT SELECT ON readonly_demo_a TO readaccess;`
-10. expect rows: `SELECT 1 FROM information_schema.role_table_grants WHERE grantee = 'readaccess' AND privilege_type = 'SELECT' AND table_name = 'readonly_demo_a'`
-11. expect no rows: `SELECT 1 FROM information_schema.role_table_grants WHERE grantee = 'readaccess' AND privilege_type = 'SELECT' AND table_name = 'readonly_demo_b'`
-12. run SQL: `GRANT SELECT ON ALL TABLES IN SCHEMA public TO readaccess;`
-13. expect rows: `SELECT 1 FROM information_schema.role_table_grants WHERE grantee = 'readaccess' AND privilege_type = 'SELECT' AND table_name = 'readonly_demo_b'`
-14. run SQL: `CREATE USER read_user WITH PASSWORD '$READ_USER_PASSWORD';`
-15. expect rows: `SELECT 1 FROM pg_roles WHERE rolname = 'read_user' AND rolcanlogin`
-16. run SQL: `GRANT readaccess TO read_user;`
-17. expect rows: `SELECT 1 FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid JOIN pg_roles g ON g.oid = m.member WHERE r.rolname = 'readaccess' AND g.rolname = 'read_user'`
-18. expect no rows: `SELECT 1 FROM information_schema.role_table_grants WHERE grantee = 'readaccess' AND privilege_type IN ('INSERT', 'UPDATE', 'DELETE', 'TRUNCATE')`
-
-</TestPlan>

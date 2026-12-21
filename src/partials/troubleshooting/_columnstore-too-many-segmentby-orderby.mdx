@@ -1,0 +1,39 @@
+import * as C from "@constants";
+
+## Enabling the {C.COLUMNSTORE} fails with "too many segmentby and orderby columns"
+
+**Message:**
+
+```
+ERROR: too many segmentby and orderby columns
+DETAIL: Combined segmentby keys (3) and orderby keys (30) cannot exceed 32
+```
+
+You see this error when you enable the {C.COLUMNSTORE} or change its settings with
+`ALTER TABLE ... SET (timescaledb.enable_columnstore, timescaledb.segmentby = '...', timescaledb.orderby = '...')`.
+
+{C.TIMESCALE_DB} creates an index on each {C.CHUNK} in the {C.COLUMNSTORE}. The index contains one key for each
+`segmentby` column and two keys, the minimum and the maximum value, for each `orderby` column. {C.PG} limits an
+index to 32 keys, so the number of `segmentby` columns plus twice the number of `orderby` columns cannot be
+more than 32. In the example above, 3 `segmentby` columns and 15 `orderby` columns need 33 keys.
+
+To fix the problem, reduce the number of columns:
+
+- Only use `orderby` columns that your queries sort or filter by ranges. Each one adds two keys.
+- Only use `segmentby` columns that your queries filter or group by with equality, and that have enough rows
+  per value. For more information, see [Low compression rate](#low-compression-rate).
+- For other columns that you filter by, use a
+  [sparse index](/build/performance-optimization/indexing#sparse-indexes-on-the-columnstore) instead. A sparse
+  index does not add keys to the {C.CHUNK} index.
+
+For example, with 2 `segmentby` columns and 15 `orderby` columns, the index has 32 keys:
+
+```sql
+ALTER TABLE wide SET (
+  timescaledb.enable_columnstore,
+  timescaledb.segmentby = 's1, s2',
+  timescaledb.orderby = 'c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, time DESC'
+);
+```
+
+For more information, see [`ALTER TABLE` (hypercore)](/reference/timescaledb/hypercore/alter_table).
