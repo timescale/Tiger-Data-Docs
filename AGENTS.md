@@ -213,7 +213,7 @@ House prose style follows the Google developer documentation style guide, plus t
 
 **All production redirects live in `vercel.json`.** Add every new redirect there, regardless of whether it's an internal page move or a legacy external URL.
 
-`vercel.json`'s `redirects` array is the platform/edge redirect layer, applied by Vercel **before** the app reaches Astro. In production the site is served under `/docs`, so keys **include the `/docs` prefix**. Each entry sets `permanent` (`true` = 308, `false` = 307), and keys can use params (`:slug`, `:path*`). `vercel.json` also owns trailing-slash normalization (`trailingSlash: false`), the `rewrites` that serve `index.md` to AI and markdown clients (and at `/docs/<page>.md` and `/docs/<page>/index.md`), and the `headers`: cache lifetime, `Vary: Accept` on every page, and `Link: rel="canonical"` on the Markdown URLs.
+`vercel.json`'s `redirects` array is the platform/edge redirect layer, applied by Vercel **before** the app reaches Astro. In production the site is served under `/docs`, so keys **include the `/docs` prefix**. Each entry sets `permanent` (`true` = 308, `false` = 307), and keys can use params (`:slug`, `:path*`). `vercel.json` also owns trailing-slash normalization (`trailingSlash: false`), the `rewrites` that serve `index.md` to AI and markdown clients (and at `/docs/<page>.md` and `/docs/<page>/index.md`), and the `headers`: cache lifetime, `Vary: Accept` on the page URLs only (paths without a dot, so no assets or `.md` files), and `Link: rel="canonical"` on the Markdown URLs.
 
 The array is ordered in two contiguous blocks (JSON has no comments, so the boundary is a blank line):
 
