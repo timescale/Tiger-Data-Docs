@@ -801,6 +801,7 @@ export default defineConfig({
                     { label: "AWS Lambda", link: "/integrate/data-engineering-etl/aws-lambda" },
                     { label: "Debezium", link: "/integrate/data-engineering-etl/debezium" },
                     { label: "Decodable", link: "/integrate/data-engineering-etl/decodable" },
+                    { label: "OLake", link: "/integrate/data-engineering-etl/olake" },
                     { label: "Supabase", link: "/integrate/data-engineering-etl/supabase" },
                   ],
                 },
