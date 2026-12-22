@@ -1,0 +1,45 @@
+import * as C from "@constants";
+
+## {C.CAGG_CAP} refresh policy does not catch up
+
+**Message:**
+
+```
+LOG: reached maximum number of batches per execution (10), batches not processed (54)
+```
+
+The refresh policy of a {C.CAGG} runs successfully, but older data is missing from the {C.CAGG}, or it takes many
+runs before new data appears. You see this message in the {C.PG} log when the policy runs.
+
+A refresh policy splits its refresh window into batches of `buckets_per_batch` buckets, and refreshes the newest
+batch first. If you set `max_batches_per_execution`, each run of the policy refreshes at most that many batches,
+and leaves the remaining batches for the next runs. When the refresh window is large, for example because
+`start_offset` is `NULL`, or after you add a lot of historical data, the policy needs many runs to refresh the
+whole window. With a long `schedule_interval`, this can take days.
+
+To see how a run of the policy splits the window, run the policy in the foreground with `LOG` messages:
+
+```sql
+SET client_min_messages TO LOG;
+CALL run_job(<job_id>);
+```
+
+Each batch is shown as `(batch 1 of 64)`, followed by the `reached maximum number of batches` message if the run
+stops early.
+
+To fix the problem, do one or more of the following:
+
+- Remove the limit, so that each run refreshes the whole window. `0` means no limit, which is the default:
+
+  ```sql
+  SELECT alter_job(job_id, config => jsonb_set(config, '{max_batches_per_execution}', '0'))
+  FROM timescaledb_information.jobs
+  WHERE job_id = <job_id>;
+  ```
+
+- Increase `buckets_per_batch`, so that each batch covers more buckets.
+- Use a finite `start_offset`, so that the policy only refreshes the recent data that changes. Refresh older
+  data once with [`refresh_continuous_aggregate`](/reference/timescaledb/continuous-aggregates/refresh_continuous_aggregate).
+
+For more information, see
+[`add_continuous_aggregate_policy`](/reference/timescaledb/continuous-aggregates/add_continuous_aggregate_policy).
