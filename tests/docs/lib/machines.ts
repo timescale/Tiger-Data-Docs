@@ -5,8 +5,8 @@
 // configuration of the server, restart it, or write to any path. The test never starts a virtual
 // machine or a cloud instance. Some machines are not containers: `docker` is this computer with its
 // Docker, for the pages that run `docker` commands, and `kind` is this computer with a new local
-// Kubernetes cluster. The host machines (`macos-homebrew`, `macos-macports`) are this computer
-// itself: the commands of the page install packages on it and start services on it.
+// Kubernetes cluster. The host machines (`macos-homebrew`, `macos-macports`, `windows`) are this
+// computer itself: the commands of the page install packages on it and start services on it.
 //
 // A page names its machine in `test.machine`, or one machine for each variant in `test.variants`.
 // Only the `timescaledb` machine runs by default. The others are slower, or use the Docker of this
@@ -35,6 +35,9 @@ interface Spec {
   platform?: string; // for an image that has no build for the CPU of this computer
   bootsOn?: string; // the only CPU of Docker on which the machine boots, when it has one
   os?: NodeJS.Platform; // for a host machine: the operating system that this computer must run
+  // The spec that runs the variants on this machine, when shell.spec.ts cannot: for example, a
+  // guide whose steps are prose.
+  spec?: string;
 }
 
 const MINUTE = 60_000;
@@ -127,6 +130,17 @@ export const MACHINES: Record<string, Spec> = {
     timeoutMs: 40 * MINUTE,
     os: "darwin",
   },
+  // This Windows computer itself, with no container. The page installs TimescaleDB into the
+  // PostgreSQL of the computer and restarts its service. The Windows guide is prose (run an
+  // installer and answer its wizard), so windows.spec.ts runs it, not shell.spec.ts. The nightly
+  // workflow runs this machine on a new Windows runner for each job.
+  windows: {
+    kind: "host",
+    description: "this Windows computer, with PostgreSQL from its installer",
+    timeoutMs: 20 * MINUTE,
+    os: "win32",
+    spec: "windows.spec.ts",
+  },
 };
 
 // The machines that this run starts. The others are skipped, with the reason. `all` names each
@@ -181,17 +195,19 @@ export interface Machine {
   stop(): Promise<void>;
 }
 
-// Run a command, and collect its output.
-function run(
+// Run a command, and collect its output. With `shell`, the command is one line for the shell of
+// the system (cmd.exe on Windows), and `args` must be empty.
+export function run(
   command: string,
   args: string[],
-  options: { input?: string; cwd?: string; env?: NodeJS.ProcessEnv } = {},
+  options: { input?: string; cwd?: string; env?: NodeJS.ProcessEnv; shell?: boolean } = {},
 ): Promise<Result> {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       stdio: ["pipe", "pipe", "pipe"],
       cwd: options.cwd,
       env: options.env ?? process.env,
+      shell: options.shell,
     });
     let stdout = "";
     let stderr = "";

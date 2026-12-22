@@ -201,3 +201,35 @@ ${fence("bash", "echo source on windows")}
   expect(steps.map((s) => s.text)).toEqual(["echo source on linux"]);
   expect(extract(files, { tabs: ["Linux"] }).steps.map((s) => s.text)).toEqual(["echo linux"]);
 });
+
+test("the links of a variant are the links of its tabs and partials, without hidden blocks", () => {
+  const files = {
+    [PAGE]: page(`
+import Shared from "@partials/_shared.mdx";
+
+See [the guide](https://example.com/guide).
+
+<Tabs>
+<TabItem label="Linux">
+[Linux releases](https://example.com/linux)
+${fence("bash", "echo linux")}
+</TabItem>
+<TabItem label="Windows">
+<Shared />
+${fence("bash", "echo windows")}
+</TabItem>
+</Tabs>
+
+<TestOnly>
+[Hidden](https://example.com/hidden)
+</TestOnly>
+`),
+    "src/partials/_shared.mdx": "Get the [installer](https://example.com/windows).\n",
+  };
+  const { links, problems } = extract(files, { tabs: ["Windows"] });
+  expect(problems).toEqual([]);
+  expect(links).toEqual([
+    "https://example.com/guide",
+    "https://example.com/windows",
+  ]);
+});
