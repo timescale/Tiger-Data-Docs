@@ -1,0 +1,1005 @@
+---
+title: Design a schema for Tiger Data
+description: Design a hypertable schema in stages and measure each stage with the same five queries, using three months of New York City 311 service requests
+---
+
+import { NumberedList, NumberedItem } from "@components/NumberedList";
+
+This tutorial shows you how to design a schema for Tiger Data in stages, and how to measure each stage with the same five queries. You will create three versions of one table, where version 1 is a plain PostgreSQL table, version 2 has column types that fit the data, and version 3 is a hypertable that will then get keys and the columnstore. The data is three months of [311 service requests](https://data.cityofnewyork.us/Social-Services/311-Service-Requests-from-2020-to-Present/erm2-nwe9/about_data) from NYC Open Data, which is about 1 million requests that New York City residents sent to city agencies.
+
+If you want an overview of the decisions in a data model first, see [Design your data model](https://www.tigerdata.com/docs/learn/data-model/design-your-data-model).
+
+## What you learn
+
+- How to choose column types, a partition column, and a chunk interval.
+- Why a primary key on a hypertable includes the partition column.
+- How to choose `segmentby` and `orderby` for the columnstore.
+- Which query patterns a schema serves well and poorly, shown in `EXPLAIN` output.
+
+## Set up the data
+
+<NumberedList>
+<NumberedItem title="Create a Tiger Cloud service">
+
+Create a Tiger Cloud service by following [our previous guide](https://www.tigerdata.com/docs/get-started/quickstart/create-service). Download the configuration file when you create it, and keep it for the next step. The file holds your connection string.
+
+> **Note:** You can also follow this tutorial with a self-hosted TimescaleDB database instead.
+
+</NumberedItem>
+<NumberedItem title="Connect to your service">
+
+Save your connection string in the `DATABASE_URL` environment variable and connect to your database with these commands:
+
+```bash
+export DATABASE_URL="<connection string>"
+psql "$DATABASE_URL"
+```
+
+Initializing `DATABASE_URL` is required for the loading script in Step 4.
+
+</NumberedItem>
+<NumberedItem title="Create the version 1 table">
+
+Create version 1 of the table by running this SQL in your `psql` session:
+
+```sql
+CREATE TABLE requests_v1 (
+    unique_key       numeric,
+    created_date     timestamp,
+    closed_date      timestamp,
+    agency           text,
+    agency_name      text,
+    complaint_type   text,
+    descriptor       text,
+    status           text,
+    borough          text,
+    incident_zip     text,
+    council_district numeric,
+    latitude         numeric,
+    longitude        numeric
+);
+```
+
+Version 1 takes the column types a quick import would pick, with no keys and no indexes. It is a wide table, with one row for each request and one column for each attribute. [Wide, narrow, and medium tables](https://www.tigerdata.com/docs/learn/data-model/wide-narrow-medium-tables) compares this layout with the other two.
+
+</NumberedItem>
+<NumberedItem title="Load the 311 dataset">
+
+Type `\q` to quit `psql`. Stay in the same terminal, so `DATABASE_URL` keeps its value, and download the 311 requests created from August through October 2026 from NYC Open Data with this command, which may take a few minutes:
+
+```bash
+curl -G "https://data.cityofnewyork.us/resource/erm2-nwe9.csv" \
+    --data-urlencode "\$select=unique_key,created_date,closed_date,agency,agency_name,complaint_type,descriptor,status,borough,incident_zip,council_district,latitude,longitude" \
+    --data-urlencode "\$where=created_date >= '2026-08-01' AND created_date < '2026-11-01'" \
+    --data-urlencode "\$order=created_date" \
+    --data-urlencode "\$limit=2000000" \
+    -o service_requests.csv
+```
+
+Install `psycopg`, the PostgreSQL driver for Python, by running this command:
+
+```bash
+pip install "psycopg[binary]"
+```
+
+Save this script as `load_requests.py` and run it in the same directory.
+
+```python
+"""
+Load service_requests.csv into the requests_v1 table.
+
+The script shifts every timestamp forward so the newest request
+falls in the current hour, and stores empty fields as NULL.
+"""
+import csv
+import os
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+import psycopg
+
+CSV_PATH = Path(__file__).resolve().parent / "service_requests.csv"
+COLUMNS = [
+    "unique_key", "created_date", "closed_date", "agency", "agency_name",
+    "complaint_type", "descriptor", "status", "borough", "incident_zip",
+    "council_district", "latitude", "longitude",
+]
+COPY_SQL = f"COPY requests_v1 ({', '.join(COLUMNS)}) FROM STDIN"
+
+
+def read_rows():
+    with CSV_PATH.open(newline="", encoding="utf-8") as f:
+        yield from csv.DictReader(f)
+
+
+def main():
+    url = os.environ.get("DATABASE_URL")
+    if not url:
+        sys.exit("Set DATABASE_URL to your service connection string.")
+    if not CSV_PATH.exists():
+        sys.exit(f"Can't find {CSV_PATH}. Download the dataset first.")
+
+    print("Finding the newest request in the file...")
+    newest = max(
+        datetime.fromisoformat(r["created_date"]) for r in read_rows()
+    )
+    this_hour = datetime.now(timezone.utc).replace(
+        minute=0, second=0, microsecond=0, tzinfo=None
+    )
+    shift = this_hour - newest
+    print(f"Shifting timestamps forward by {shift.days} days.")
+
+    with psycopg.connect(url) as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT count(*) FROM requests_v1")
+            if cur.fetchone()[0] > 0:
+                sys.exit("requests_v1 already has rows. Nothing loaded.")
+
+            with cur.copy(COPY_SQL) as copy:
+                for count, r in enumerate(read_rows(), start=1):
+                    row = [r[column] or None for column in COLUMNS]
+                    for i in (1, 2):
+                        if row[i]:
+                            row[i] = datetime.fromisoformat(row[i]) + shift
+                    copy.write_row(row)
+                    if count % 100_000 == 0:
+                        print(f"Sent {count:,} rows...")
+
+    print(f"Loaded {count:,} rows into requests_v1.")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+The script shifts every timestamp forward by the same amount so the newest request falls in the current hour in UTC. The shift makes queries about today and the past 30 days return data. Those queries count back from the current time, so complete the tutorial on the day you load the data.
+
+Verify the script loaded about 1 million rows into the table.
+
+```
+Finding the newest request in the file...
+Shifting timestamps forward by 26 days.
+Sent 100,000 rows...
+...
+Loaded 1,000,226 rows into requests_v1.
+```
+
+</NumberedItem>
+<NumberedItem title="Verify the data loaded correctly">
+
+Reconnect to your database with `psql`. Update the planner statistics with `ANALYZE` and count the rows by running this SQL:
+
+```sql
+ANALYZE requests_v1;
+
+SELECT count(*) AS requests,
+       min(created_date) AS first_request,
+       max(created_date) AS last_request
+FROM requests_v1;
+```
+
+Verify the output shows about 1 million requests and a time range of 92 days that ends in the current hour.
+
+```
+ requests |    first_request    |    last_request
+----------+---------------------+---------------------
+  1000226 | 2026-08-27 03:00:22 | 2026-11-27 03:00:00
+(1 row)
+```
+
+</NumberedItem>
+</NumberedList>
+
+## Measure the naive schema
+
+<NumberedList>
+<NumberedItem title="Create the benchmark function">
+
+Create a function that runs five queries against a table with [`EXPLAIN (ANALYZE, BUFFERS)`](https://www.postgresql.org/docs/current/sql-explain.html), and returns the execution time and the buffer count of each one, by running this SQL:
+
+```sql
+CREATE OR REPLACE FUNCTION benchmark(tbl regclass)
+RETURNS TABLE (query text, execution_ms numeric, buffers bigint)
+LANGUAGE plpgsql AS $$
+DECLARE
+    today   timestamptz := date_trunc('day', now());
+    key     bigint;
+    plan    json;
+    names   text[] := ARRAY['1. Newest requests', '2. One day',
+                            '3. 30-day aggregate', '4. One request',
+                            '5. One agency'];
+    queries text[] := ARRAY[
+        'SELECT unique_key, created_date, agency, complaint_type
+         FROM %1$s
+         ORDER BY created_date DESC
+         LIMIT 10',
+
+        'SELECT complaint_type, count(*) AS requests
+         FROM %1$s
+         WHERE created_date >= %2$L AND created_date < %3$L
+         GROUP BY complaint_type
+         ORDER BY requests DESC
+         LIMIT 5',
+
+        'SELECT agency, count(*) AS requests, count(closed_date) AS closed
+         FROM %1$s
+         WHERE created_date >= %4$L
+         GROUP BY agency
+         ORDER BY requests DESC',
+
+        'SELECT unique_key, created_date, agency, complaint_type, status
+         FROM %1$s
+         WHERE unique_key = %5$s',
+
+        'SELECT complaint_type, count(*) AS requests
+         FROM %1$s
+         WHERE agency = ''DOT'' AND created_date >= %4$L
+         GROUP BY complaint_type
+         ORDER BY requests DESC
+         LIMIT 5'
+    ];
+BEGIN
+    EXECUTE format('SELECT unique_key FROM %s ORDER BY created_date LIMIT 1', tbl)
+    INTO key;
+
+    FOR i IN 1 .. 5 LOOP
+        EXECUTE 'EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) '
+             || format(queries[i], tbl, today - INTERVAL '1 day', today,
+                       today - INTERVAL '30 days', key)
+        INTO plan;
+        query := names[i];
+        execution_ms := round((plan->0->>'Execution Time')::numeric, 2);
+        buffers := (plan->0->'Plan'->>'Shared Hit Blocks')::bigint
+                 + (plan->0->'Plan'->>'Shared Read Blocks')::bigint;
+        RETURN NEXT;
+    END LOOP;
+END
+$$;
+```
+
+A buffer is an 8 kB block of table or index data, so the buffer count shows how much data a query read.
+
+</NumberedItem>
+<NumberedItem title="Run the benchmark against version 1">
+
+Run the benchmark against `requests_v1` and show the size of the table with these statements:
+
+```sql
+SELECT * FROM benchmark('requests_v1');
+
+SELECT pg_size_pretty(pg_total_relation_size('requests_v1')) AS table_size;
+```
+
+Verify every query reads about the same number of buffers. With no index, PostgreSQL reads the whole table for each one.
+
+```
+        query        | execution_ms | buffers
+---------------------+--------------+---------
+ 1. Newest requests  |        94.29 |   22583
+ 2. One day          |        33.36 |   22589
+ 3. 30-day aggregate |        51.99 |   22496
+ 4. One request      |        39.06 |   22472
+ 5. One agency       |        35.29 |   22496
+(5 rows)
+
+ table_size
+------------
+ 176 MB
+(1 row)
+```
+
+</NumberedItem>
+</NumberedList>
+
+## Choose column types
+
+<NumberedList>
+<NumberedItem title="Create the version 2 tables">
+
+Create a lookup table for the agencies and the second version of the requests table by running this SQL:
+
+```sql
+CREATE TABLE agencies (
+    agency      text PRIMARY KEY,
+    agency_name text NOT NULL
+);
+
+CREATE TABLE requests_v2 (
+    unique_key       integer NOT NULL,
+    created_date     timestamptz NOT NULL,
+    closed_date      timestamptz,
+    agency           text NOT NULL,
+    complaint_type   text NOT NULL,
+    descriptor       text,
+    status           text NOT NULL,
+    borough          text NOT NULL,
+    incident_zip     text,
+    council_district smallint,
+    latitude         double precision,
+    longitude        double precision
+);
+```
+
+Version 2 makes four changes to the columns.
+
+- `timestamptz` stores each time as a point in time, so a value means the same moment in every session time zone.
+- `integer`, `smallint`, and `double precision` are the smallest numeric types that fit these values, and each one takes less space than `numeric`.
+- `NOT NULL` makes PostgreSQL reject a request that arrives without a required value.
+- The `agencies` lookup table stores each agency's name once, so the names no longer repeat in every request.
+
+</NumberedItem>
+<NumberedItem title="Copy the rows into version 2">
+
+Copy the agencies and the requests into the new tables by running this SQL:
+
+```sql
+INSERT INTO agencies
+SELECT DISTINCT agency, agency_name
+FROM requests_v1;
+
+INSERT INTO requests_v2
+SELECT unique_key,
+       created_date AT TIME ZONE 'UTC',
+       closed_date AT TIME ZONE 'UTC',
+       agency, complaint_type, descriptor, status, borough,
+       incident_zip, council_district, latitude, longitude
+FROM requests_v1;
+
+ANALYZE requests_v2;
+```
+
+`AT TIME ZONE 'UTC'` tells PostgreSQL that the `timestamp` values in version 1 are in UTC.
+
+</NumberedItem>
+<NumberedItem title="Run the benchmark against version 2">
+
+Run the benchmark against `requests_v2` with these statements:
+
+```sql
+SELECT * FROM benchmark('requests_v2');
+
+SELECT pg_size_pretty(pg_total_relation_size('requests_v2')) AS table_size;
+```
+
+Verify the table is smaller than version 1, and every query still reads the whole table.
+
+```
+        query        | execution_ms | buffers
+---------------------+--------------+---------
+ 1. Newest requests  |        93.66 |   16581
+ 2. One day          |        35.84 |   16491
+ 3. 30-day aggregate |        53.84 |   16491
+ 4. One request      |        34.77 |   16467
+ 5. One agency       |        38.86 |   16491
+(5 rows)
+
+ table_size
+------------
+ 129 MB
+(1 row)
+```
+
+</NumberedItem>
+</NumberedList>
+
+## Choose a partition column and chunk interval
+
+The partition column for version 3 is `created_date`. Four of the five benchmark queries filter or sort on it, every request has a value for it, and the value never changes.
+
+<NumberedList>
+<NumberedItem title="Create the version 3 hypertable">
+
+Create the third version as a [hypertable](https://www.tigerdata.com/docs/learn/hypertables/understand-hypertables) with [`CREATE TABLE ... WITH`](https://www.tigerdata.com/docs/reference/timescaledb/hypertables/create_table) by running this SQL:
+
+```sql
+CREATE TABLE requests_v3 (
+    LIKE requests_v2
+) WITH (
+    tsdb.hypertable,
+    tsdb.partition_column = 'created_date',
+    tsdb.chunk_interval = '7 days',
+    tsdb.columnstore = false
+);
+```
+
+</NumberedItem>
+<NumberedItem title="Copy the rows and run the benchmark">
+
+Copy the rows into `requests_v3` and run the benchmark with these statements:
+
+```sql
+INSERT INTO requests_v3
+SELECT * FROM requests_v2;
+
+ANALYZE requests_v3;
+
+SELECT * FROM benchmark('requests_v3');
+
+SELECT pg_size_pretty(hypertable_size('requests_v3')) AS table_size;
+```
+
+Verify Queries 1 and 2 read far fewer buffers than on version 2.
+
+```
+        query        | execution_ms | buffers
+---------------------+--------------+---------
+ 1. Newest requests  |         0.16 |      42
+ 2. One day          |         3.60 |     218
+ 3. 30-day aggregate |        34.10 |    5704
+ 4. One request      |        25.07 |   16473
+ 5. One agency       |        18.17 |    5704
+(5 rows)
+
+ table_size
+------------
+ 165 MB
+(1 row)
+```
+
+TimescaleDB stores the requests in 7-day chunks, and reads only the chunks that a query's time filter covers. Query 2 asks for one day, so it reads one chunk. The table is larger than version 2 because a hypertable has an index on its partition column by default.
+
+</NumberedItem>
+<NumberedItem title="Check the chunk interval">
+
+Compare the largest index of a single chunk with `shared_buffers` by running this SQL:
+
+```sql
+SELECT pg_size_pretty(max(index_bytes)) AS largest_chunk_index,
+       current_setting('shared_buffers') AS shared_buffers
+FROM chunks_detailed_size('requests_v3');
+```
+
+Verify the index is a small fraction of `shared_buffers`.
+
+```
+ largest_chunk_index | shared_buffers
+---------------------+----------------
+ 3040 kB             | 8GB
+(1 row)
+```
+
+The [chunk sizing guide](https://www.tigerdata.com/docs/learn/hypertables/sizing-hypertable-chunks) says the indexes of the chunks that receive new data should fit in about 25% of main memory, which is the `shared_buffers` setting. This data leaves room for a much longer interval. The default of 7 days keeps a one-day or one-week query on one or two chunks, and a longer interval would make those queries read more rows than they need.
+
+</NumberedItem>
+</NumberedList>
+
+## Add keys and constraints
+
+<NumberedList>
+<NumberedItem title="Add a primary key on the request key">
+
+Try to add a primary key on `unique_key` alone by running this SQL:
+
+```sql
+ALTER TABLE requests_v3
+    ADD PRIMARY KEY (unique_key);
+```
+
+Verify that the statement fails with this error.
+
+```
+ERROR:  cannot create a unique index without the column "created_date" (used in partitioning)
+HINT:  If you're creating a hypertable on a table with a primary key, ensure the partitioning column is part of the primary or composite key.
+```
+
+TimescaleDB enforces uniqueness separately in each chunk, so every primary key and unique index on a hypertable has to include the partition column. For more detail, see [Primary keys, time columns, and uniqueness](https://www.tigerdata.com/docs/learn/data-model/primary-keys-time-and-uniqueness).
+
+</NumberedItem>
+<NumberedItem title="Add the keys with the partition column">
+
+Add a primary key on `unique_key` and `created_date`, and a foreign key from `agency` to the `agencies` table, by running this SQL:
+
+```sql
+ALTER TABLE requests_v3
+    ADD PRIMARY KEY (unique_key, created_date);
+
+ALTER TABLE requests_v3
+    ADD FOREIGN KEY (agency) REFERENCES agencies (agency);
+```
+
+</NumberedItem>
+<NumberedItem title="Run the benchmark with the keys">
+
+Run the benchmark against `requests_v3` again with these statements:
+
+```sql
+SELECT * FROM benchmark('requests_v3');
+
+SELECT pg_size_pretty(hypertable_size('requests_v3')) AS table_size;
+```
+
+Verify Query 4 is faster and reads far fewer buffers than in the previous run.
+
+```
+        query        | execution_ms | buffers
+---------------------+--------------+---------
+ 1. Newest requests  |         0.17 |      42
+ 2. One day          |         3.53 |     218
+ 3. 30-day aggregate |        34.17 |    5704
+ 4. One request      |         0.37 |      38
+ 5. One agency       |        18.29 |    5704
+(5 rows)
+
+ table_size
+------------
+ 196 MB
+(1 row)
+```
+
+</NumberedItem>
+</NumberedList>
+
+## Choose segmentby and orderby
+
+The [columnstore](https://www.tigerdata.com/docs/learn/columnar-storage/understand-hypercore) groups the rows of each chunk by the `segmentby` column, sorts each group by `orderby`, and compresses each group in batches of up to 1,000 rows.
+
+<NumberedList>
+<NumberedItem title="Count the rows for each candidate column">
+
+Count the rows in a 7-day range, which is what one chunk holds, and the average number of rows for each value of four candidate `segmentby` columns, by running this SQL:
+
+```sql
+SELECT count(*) AS rows,
+       count(*) / count(DISTINCT agency) AS per_agency,
+       count(*) / count(DISTINCT borough) AS per_borough,
+       count(*) / count(DISTINCT complaint_type) AS per_complaint_type,
+       count(*) / count(DISTINCT unique_key) AS per_unique_key
+FROM requests_v3
+WHERE created_date >= now() - INTERVAL '14 days'
+  AND created_date < now() - INTERVAL '7 days';
+```
+
+Example output:
+
+```
+ rows  | per_agency | per_borough | per_complaint_type | per_unique_key
+-------+------------+-------------+--------------------+----------------
+ 83210 |       5943 |       13868 |                526 |              1
+(1 row)
+```
+
+A `segmentby` column is one that queries filter or group on, with enough rows for each value in a chunk to fill batches. Queries 3 and 5 use `agency`, which averages thousands of rows for each value, so it is the `segmentby` column. `unique_key` has one row for each value, which would put every row in a batch of its own.
+
+</NumberedItem>
+<NumberedItem title="Turn on the columnstore">
+
+Turn on the columnstore for `requests_v3` by running this SQL:
+
+```sql
+ALTER TABLE requests_v3 SET (
+    tsdb.enable_columnstore = true,
+    tsdb.segmentby = 'agency',
+    tsdb.orderby = 'created_date DESC, unique_key'
+);
+```
+
+Sorting by `created_date DESC` matches the order that queries read requests in. `unique_key` follows it because the columnstore checks the primary key faster when every key column is in `segmentby` or `orderby`.
+
+</NumberedItem>
+<NumberedItem title="Convert the chunks">
+
+Convert every chunk to the columnstore with [`convert_to_columnstore()`](https://www.tigerdata.com/docs/reference/timescaledb/hypercore/convert_to_columnstore) by running this SQL:
+
+```sql
+DO $$
+DECLARE
+    chunk regclass;
+BEGIN
+    FOR chunk IN SELECT c FROM show_chunks('requests_v3') AS c LOOP
+        CALL convert_to_columnstore(chunk);
+    END LOOP;
+END
+$$;
+```
+
+In an application, a [columnstore policy](https://www.tigerdata.com/docs/reference/timescaledb/hypercore/add_columnstore_policy) converts chunks as they age.
+
+</NumberedItem>
+<NumberedItem title="Compare storage and run the benchmark">
+
+Show the size of `requests_v3` before and after compression with [`hypertable_columnstore_stats()`](https://www.tigerdata.com/docs/reference/timescaledb/hypercore/hypertable_columnstore_stats), and run the benchmark, with these statements:
+
+```sql
+SELECT pg_size_pretty(before_compression_total_bytes) AS before,
+       pg_size_pretty(after_compression_total_bytes) AS after
+FROM hypertable_columnstore_stats('requests_v3');
+
+SELECT * FROM benchmark('requests_v3');
+```
+
+Verify the table is smaller after compression, and Query 3 is faster and reads fewer buffers than in the previous run.
+
+```
+ before | after
+--------+-------
+ 196 MB | 31 MB
+(1 row)
+
+        query        | execution_ms | buffers
+---------------------+--------------+---------
+ 1. Newest requests  |         3.38 |     472
+ 2. One day          |         0.56 |      85
+ 3. 30-day aggregate |        11.50 |    1587
+ 4. One request      |         0.70 |     270
+ 5. One agency       |         0.88 |      83
+(5 rows)
+```
+
+Queries 1 and 4 return a few rows, and they read more buffers in the columnstore than through the rowstore's indexes.
+
+</NumberedItem>
+</NumberedList>
+
+## Fix queries the schema serves poorly
+
+The columnstore serves a query well when the planner knows the query's time range before the query runs, or when the query reads rows in the columnstore's order. Each query in this section does neither, and each rewrite changes that.
+
+### A lookup with no time filter
+
+Save the key and creation time of the oldest request as `psql` variables, and run `EXPLAIN (ANALYZE, BUFFERS)` on a lookup by key alone, by running this SQL:
+
+```sql
+SELECT unique_key AS lookup_key, created_date AS lookup_time
+FROM requests_v3
+ORDER BY created_date
+LIMIT 1
+\gset
+
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT unique_key, created_date, agency, complaint_type, status
+FROM requests_v3
+WHERE unique_key = :lookup_key;
+```
+
+Compare your plan with this example, which is trimmed to the first chunk line. The full plan has a similar line for every chunk.
+
+```
+Append  (cost=29.84..480.32 rows=14000 width=40) (actual time=0.105..0.427 rows=1.00 loops=1)
+  Buffers: shared hit=245
+  ->  Custom Scan (ColumnarScan) on _hyper_1_1_chunk  (cost=29.84..29.84 rows=1000 width=40) (actual time=0.104..0.111 rows=1.00 loops=1)
+        Vectorized Filter: (unique_key = 69908186)
+        Rows Removed by Filter: 5842
+        Buffers: shared hit=49
+        ->  Seq Scan on _hyper_1_1_chunk_compressed  (cost=0.00..19.84 rows=1 width=188) (actual time=0.012..0.029 rows=9.00 loops=1)
+              Filter: ((_ts_meta_min_2 <= 69908186) AND (_ts_meta_max_2 >= 69908186))
+              Rows Removed by Filter: 71
+              Buffers: shared hit=16
+  ...
+Planning Time: 1.429 ms
+Execution Time: 0.617 ms
+```
+
+Add the request's creation time to the filter, so the lookup uses the whole primary key.
+
+```sql
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT unique_key, created_date, agency, complaint_type, status
+FROM requests_v3
+WHERE unique_key = :lookup_key
+  AND created_date = :'lookup_time';
+```
+
+Verify the plan names one chunk.
+
+```
+Custom Scan (ColumnarScan) on _hyper_1_1_chunk  (cost=31.76..31.76 rows=1000 width=40) (actual time=0.072..0.075 rows=1.00 loops=1)
+  Vectorized Filter: ((unique_key = 69908186) AND (created_date = '2026-08-27 03:00:22+00'::timestamp with time zone))
+  Rows Removed by Filter: 661
+  Buffers: shared hit=28
+  ->  Seq Scan on _hyper_1_1_chunk_compressed  (cost=0.00..21.76 rows=1 width=188) (actual time=0.037..0.040 rows=1.00 loops=1)
+        Filter: (_timescaledb_functions.bloom1_contains_any_hashes(_ts_meta_v2_bloomh_144d_unique_key_created_date, '{-6659748057482402944}'::bigint[]) AND (_ts_meta_min_2 <= 69908186) AND (_ts_meta_max_2 >= 69908186) AND (_ts_meta_v2_last_created_date <= '2026-08-27 03:00:22+00'::timestamp with time zone) AND (_ts_meta_v2_first_created_date >= '2026-08-27 03:00:22+00'::timestamp with time zone))
+        Rows Removed by Filter: 79
+        Buffers: shared hit=16
+Planning Time: 0.393 ms
+Execution Time: 0.111 ms
+```
+
+### A start time from a volatile function
+
+Run `EXPLAIN (ANALYZE, BUFFERS)` on a query that counts the requests of the past 24 hours and calculates the start time with [`clock_timestamp()`](https://www.postgresql.org/docs/current/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT).
+
+```sql
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT borough, count(*) AS requests
+FROM requests_v3
+WHERE created_date >= clock_timestamp() - INTERVAL '1 day'
+GROUP BY borough;
+```
+
+Compare your plan with this example, which is trimmed to one chunk line from the middle of the plan. The full plan reads every chunk and removes most of the rows with a filter.
+
+```
+Finalize HashAggregate  (cost=32129.64..32129.70 rows=6 width=16) (actual time=44.946..48.990 rows=6.00 loops=1)
+  Group Key: requests_v3.borough
+  Batches: 1  Memory Usage: 32kB
+  Buffers: shared hit=7209
+  ->  Gather  (cost=32093.52..32127.96 rows=336 width=16) (actual time=5.888..48.982 rows=6.00 loops=1)
+        Workers Planned: 4
+        Workers Launched: 4
+        Buffers: shared hit=7209
+        ->  Parallel Custom Scan (ChunkAppend) on requests_v3  (cost=31093.52..31094.36 rows=84 width=16) (actual time=28.307..36.074 rows=1.20 loops=5)
+              Chunks excluded during startup: 0
+              Buffers: shared hit=7209
+  ...
+              ->  Partial HashAggregate  (cost=2282.51..2282.57 rows=6 width=16) (actual time=12.545..12.546 rows=0.00 loops=1)
+                    Group Key: _hyper_1_1_chunk.borough
+                    Batches: 1  Memory Usage: 32kB
+                    Buffers: shared hit=494
+                    ->  Custom Scan (ColumnarScan) on _hyper_1_1_chunk  (cost=10.12..1527.51 rows=151000 width=8) (actual time=12.543..12.543 rows=0.00 loops=1)
+                          Filter: (created_date >= (clock_timestamp() - '1 day'::interval))
+                          Rows Removed by Filter: 72378
+                          Buffers: shared hit=494
+                          ->  Parallel Seq Scan on _hyper_1_1_chunk_compressed  (cost=0.00..17.51 rows=151 width=84) (actual time=0.009..0.030 rows=80.00 loops=1)
+                                Buffers: shared hit=16
+  ...
+Planning Time: 1.383 ms
+Execution Time: 49.623 ms
+```
+
+`clock_timestamp()` returns a new value each time PostgreSQL calls it, so PostgreSQL checks the filter against every row. `now()` returns one value for the whole transaction, and TimescaleDB uses that value to skip chunks before it reads them.
+
+Replace `clock_timestamp()` with `now()`.
+
+```sql
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT borough, count(*) AS requests
+FROM requests_v3
+WHERE created_date >= now() - INTERVAL '1 day'
+GROUP BY borough;
+```
+
+Verify the plan names only the chunks that hold the past 24 hours.
+
+```
+Finalize HashAggregate  (cost=2103.46..2103.52 rows=6 width=16) (actual time=0.381..0.382 rows=6.00 loops=1)
+  Group Key: requests_v3.borough
+  Batches: 1  Memory Usage: 32kB
+  Buffers: shared hit=78
+  ->  Custom Scan (ChunkAppend) on requests_v3  (cost=2103.28..2103.40 rows=12 width=16) (actual time=0.367..0.369 rows=6.00 loops=1)
+        Chunks excluded during startup: 1
+        Buffers: shared hit=78
+        ->  Custom Scan (VectorAgg)  (cost=807.80..807.86 rows=6 width=16) (actual time=0.366..0.368 rows=6.00 loops=1)
+              Buffers: shared hit=78
+              ->  Custom Scan (ColumnarScan) on _hyper_1_14_chunk  (cost=10.24..542.80 rows=53000 width=8) (actual time=0.000..0.000 rows=11034.00 loops=1)
+                    Vectorized Filter: (created_date >= (now() - '1 day'::interval))
+                    Rows Removed by Filter: 612
+                    ->  Seq Scan on _hyper_1_14_chunk_compressed  (cost=0.00..12.80 rows=53 width=84) (actual time=0.013..0.023 rows=20.00 loops=1)
+                          Filter: (_ts_meta_v2_first_created_date >= (now() - '1 day'::interval))
+                          Rows Removed by Filter: 3
+                          Buffers: shared hit=4
+Planning Time: 0.461 ms
+Execution Time: 0.449 ms
+```
+
+### `DISTINCT ON` with no matching index
+
+Run `EXPLAIN (ANALYZE, BUFFERS)` on a query that returns the newest request for each agency name.
+
+```sql
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT DISTINCT ON (a.agency_name)
+       a.agency_name, r.created_date, r.complaint_type
+FROM requests_v3 AS r
+JOIN agencies AS a USING (agency)
+ORDER BY a.agency_name, r.created_date DESC;
+```
+
+Compare your plan with this example, which is trimmed to the first chunk line. The full plan reads every row in every chunk, joins each row to `agencies`, and sorts the result.
+
+```
+Unique  (cost=138276.93..565746.13 rows=200 width=57) (actual time=223.541..512.370 rows=14.00 loops=1)
+  Buffers: shared hit=7280, temp read=8907 written=8926
+  I/O Timings: temp read=14.638 write=24.000
+  ->  Gather Merge  (cost=138276.93..557003.33 rows=3497120 width=57) (actual time=223.540..442.251 rows=1000226.00 loops=1)
+        Workers Planned: 4
+        Workers Launched: 4
+        Buffers: shared hit=7280, temp read=8907 written=8926
+        I/O Timings: temp read=14.638 write=24.000
+        ->  Sort  (cost=137276.87..139462.57 rows=874280 width=57) (actual time=207.732..241.327 rows=200045.20 loops=5)
+              Sort Key: a.agency_name, r.created_date DESC
+              Sort Method: external merge  Disk: 14168kB
+              Buffers: shared hit=7280, temp read=8907 written=8926
+              I/O Timings: temp read=14.638 write=24.000
+              Worker 0:  Sort Method: external merge  Disk: 14568kB
+              Worker 1:  Sort Method: external merge  Disk: 13584kB
+              Worker 2:  Sort Method: external merge  Disk: 14296kB
+              Worker 3:  Sort Method: external merge  Disk: 14640kB
+              ->  Hash Join  (cost=39.92..27515.33 rows=874280 width=57) (actual time=0.187..66.353 rows=200045.20 loops=5)
+                    Hash Cond: (r.agency = a.agency)
+                    Buffers: shared hit=7216
+                    ->  Parallel Append  (cost=10.12..25179.64 rows=874225 width=29) (actual time=0.120..31.476 rows=200045.20 loops=5)
+                          Buffers: shared hit=7211
+                          ->  Custom Scan (ColumnarScan) on _hyper_1_14_chunk r_14  (cost=10.12..950.94 rows=94000 width=29) (actual time=0.144..1.264 rows=13117.00 loops=1)
+                                Buffers: shared hit=125
+                                ->  Parallel Seq Scan on _hyper_1_14_chunk_compressed  (cost=0.00..10.94 rows=94 width=116) (actual time=0.014..0.032 rows=23.00 loops=1)
+                                      Buffers: shared hit=4
+  ...
+Planning Time: 1.288 ms
+Execution Time: 514.019 ms
+```
+
+The columnstore keeps each agency's rows together, sorted by `created_date` with the newest first. That order works as an index for a `DISTINCT ON (agency)` query that sorts the same way, and [SkipScan](https://www.tigerdata.com/docs/build/performance-optimization/skipscan) uses it to read one row for each agency in each chunk. `agency_name` comes from another table, so PostgreSQL has to join and sort every row to group by it.
+
+Move `DISTINCT ON` to the `agency` column, and join the result to `agencies` afterward.
+
+```sql
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT a.agency_name, r.created_date, r.complaint_type
+FROM (
+    SELECT DISTINCT ON (agency)
+           agency, created_date, complaint_type
+    FROM requests_v3
+    ORDER BY agency, created_date DESC
+) AS r
+JOIN agencies AS a USING (agency)
+ORDER BY a.agency_name;
+```
+
+Verify the plan has a `SkipScan` line for each chunk and a lower buffer count. This example is trimmed to the first chunk line.
+
+```
+Sort  (cost=50.64..50.67 rows=14 width=57) (actual time=3.073..3.080 rows=14.00 loops=1)
+  Sort Key: a.agency_name
+  Sort Method: quicksort  Memory: 26kB
+  Buffers: shared hit=1605
+  ->  Hash Join  (cost=29.25..50.37 rows=14 width=57) (actual time=3.053..3.065 rows=14.00 loops=1)
+        Hash Cond: (a.agency = r.agency)
+        Buffers: shared hit=1605
+        ->  Seq Scan on agencies a  (cost=0.00..18.80 rows=880 width=64) (actual time=0.011..0.013 rows=14.00 loops=1)
+              Buffers: shared hit=1
+        ->  Hash  (cost=29.08..29.08 rows=14 width=29) (actual time=3.029..3.035 rows=14.00 loops=1)
+              Buckets: 1024  Batches: 1  Memory Usage: 9kB
+              Buffers: shared hit=1604
+              ->  Subquery Scan on r  (cost=4.48..29.08 rows=14 width=29) (actual time=0.558..3.026 rows=14.00 loops=1)
+                    Buffers: shared hit=1604
+                    ->  Unique  (cost=4.48..28.94 rows=14 width=29) (actual time=0.556..3.019 rows=14.00 loops=1)
+                          Buffers: shared hit=1604
+                          ->  Merge Append  (cost=4.48..28.45 rows=193 width=29) (actual time=0.555..2.989 rows=195.00 loops=1)
+                                Sort Key: requests_v3.agency, requests_v3.created_date DESC
+                                Buffers: shared hit=1604
+                                ->  Custom Scan (SkipScan) on _hyper_1_1_chunk  (cost=0.30..1.60 rows=13 width=29) (actual time=0.039..0.194 rows=14.00 loops=1)
+                                      Buffers: shared hit=106
+                                      ->  Custom Scan (ColumnarScan) on _hyper_1_1_chunk  (cost=0.30..25639.99 rows=256000 width=29) (actual time=0.012..0.012 rows=0.93 loops=15)
+                                            Buffers: shared hit=106
+                                            ->  Index Scan using _hyper_1_1_chunk_compressed_agency__ts_meta_v2_first_create_idx on _hyper_1_1_chunk_compressed  (cost=0.14..39.99 rows=256 width=124) (actual time=0.004..0.004 rows=0.93 loops=15)
+                                                  Index Searches: 15
+                                                  Buffers: shared hit=29
+  ...
+Planning Time: 1.568 ms
+Execution Time: 3.317 ms
+```
+
+### Time bounds from a join
+
+Create a table that holds a reporting period, and run `EXPLAIN (ANALYZE, BUFFERS)` on a query that takes its time range from that table, by running this SQL:
+
+```sql
+CREATE TABLE report_periods (
+    period text PRIMARY KEY,
+    starts timestamptz NOT NULL,
+    ends   timestamptz NOT NULL
+);
+
+INSERT INTO report_periods
+VALUES ('yesterday',
+        date_trunc('day', now()) - INTERVAL '1 day',
+        date_trunc('day', now()));
+
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT count(*)
+FROM requests_v3 AS r
+JOIN report_periods AS p
+  ON r.created_date >= p.starts
+ AND r.created_date < p.ends
+WHERE p.period = 'yesterday';
+```
+
+Compare your plan with this example, which is trimmed to the first chunk line. The full plan reads every chunk, and the `Join Filter` line removes the rows outside the period.
+
+```
+Finalize Aggregate  (cost=41726.03..41726.04 rows=1 width=8) (actual time=84.678..88.295 rows=1.00 loops=1)
+  Buffers: shared hit=3962
+  ->  Gather  (cost=41725.61..41726.02 rows=4 width=8) (actual time=82.629..88.290 rows=5.00 loops=1)
+        Workers Planned: 4
+        Workers Launched: 4
+        Buffers: shared hit=3962
+        ->  Partial Aggregate  (cost=40725.61..40725.62 rows=1 width=8) (actual time=75.422..75.427 rows=1.00 loops=5)
+              Buffers: shared hit=3962
+              ->  Nested Loop  (cost=10.27..40482.75 rows=97142 width=0) (actual time=60.706..75.307 rows=2165.40 loops=5)
+                    Join Filter: ((r.created_date >= p.starts) AND (r.created_date < p.ends))
+                    Rows Removed by Join Filter: 197880
+                    Buffers: shared hit=3962
+                    ->  Parallel Append  (cost=10.12..25179.64 rows=874225 width=8) (actual time=0.092..27.313 rows=200045.20 loops=5)
+                          Buffers: shared hit=3948
+                          ->  Custom Scan (ColumnarScan) on _hyper_1_14_chunk r_14  (cost=10.12..950.94 rows=94000 width=8) (actual time=0.096..0.976 rows=13117.00 loops=1)
+                                Buffers: shared hit=83
+                                ->  Parallel Seq Scan on _hyper_1_14_chunk_compressed  (cost=0.00..10.94 rows=94 width=52) (actual time=0.014..0.030 rows=23.00 loops=1)
+                                      Buffers: shared hit=4
+  ...
+Planning Time: 0.978 ms
+Execution Time: 88.430 ms
+```
+
+PostgreSQL reads the bounds from `report_periods` while the query runs, so the planner has no time range to skip chunks with.
+
+Read the bounds first, then pass them to the query as fixed timestamps.
+
+```sql
+SELECT starts AS period_start, ends AS period_end
+FROM report_periods
+WHERE period = 'yesterday'
+\gset
+
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT count(*)
+FROM requests_v3
+WHERE created_date >= :'period_start'
+  AND created_date < :'period_end';
+```
+
+Verify the plan names one chunk.
+
+```
+Finalize Aggregate  (cost=24.90..24.91 rows=1 width=8) (actual time=0.168..0.169 rows=1.00 loops=1)
+  Buffers: shared hit=45
+  ->  Custom Scan (VectorAgg)  (cost=24.90..24.91 rows=1 width=8) (actual time=0.165..0.166 rows=1.00 loops=1)
+        Buffers: shared hit=45
+        ->  Custom Scan (ColumnarScan) on _hyper_1_14_chunk  (cost=22.40..22.40 rows=1000 width=0) (actual time=0.000..0.000 rows=10827.00 loops=1)
+              Vectorized Filter: ((created_date >= '2026-11-26 00:00:00+00'::timestamp with time zone) AND (created_date < '2026-11-27 00:00:00+00'::timestamp with time zone))
+              Rows Removed by Filter: 1290
+              ->  Seq Scan on _hyper_1_14_chunk_compressed  (cost=0.00..12.40 rows=1 width=52) (actual time=0.011..0.045 rows=22.00 loops=1)
+                    Filter: ((_ts_meta_v2_first_created_date >= '2026-11-26 00:00:00+00'::timestamp with time zone) AND (_ts_meta_v2_last_created_date < '2026-11-27 00:00:00+00'::timestamp with time zone))
+                    Rows Removed by Filter: 1
+                    Buffers: shared hit=4
+Planning Time: 0.311 ms
+Execution Time: 0.202 ms
+```
+
+In an application, run the two queries one after the other and pass the bounds as parameters.
+
+## Troubleshooting
+
+These problems can come up while you follow the tutorial:
+
+- **The loading script stops with a `KeyError`, a `ValueError`, or a `TypeError`, or it loads far fewer than 1 million rows.** The download stopped early or returned an error message, so `service_requests.csv` is incomplete. Run the `curl` command in [Set up the data](#set-up-the-data) again, run `TRUNCATE requests_v1;`, then run the script again.
+- **The loading script says `requests_v1` already has rows.** An earlier run of the script loaded the table. To load the data again, run `TRUNCATE requests_v1;`, then run the script again.
+- **A query fails with a syntax error at or near `:`.** A `psql` variable is missing, usually after a reconnect. Run the SQL block that contains `\gset` again, in [A lookup with no time filter](#a-lookup-with-no-time-filter) or [Time bounds from a join](#time-bounds-from-a-join).
+
+## Recap
+
+In this tutorial, you designed a schema in stages and measured each stage with the same five queries. Use this table to pair each decision with the result it changed.
+
+| Decision | In this tutorial | Result it changed |
+|---|---|---|
+| Column types | `timestamptz`, the smallest numeric types that fit, `NOT NULL`, and a lookup table | A smaller table |
+| Partition column and chunk interval | `created_date` and 7 days | A query with a time filter reads only the chunks in its range |
+| Keys | A primary key on `unique_key` and `created_date`, and a foreign key to `agencies` | The single-row lookup uses an index |
+| `segmentby` and `orderby` | `agency`, then `created_date DESC` and `unique_key` | A smaller table and a faster 30-day aggregate |
+| Query shape | A time filter the planner knows before the query runs, and `DISTINCT ON` the `segmentby` column | Fewer chunks and buffers read |
+
+These measurements were collected from a test Tiger Cloud service with 8 CPUs and 32 GiB of memory, running PostgreSQL 18.7 and TimescaleDB 2.32.1. Times are the `execution_ms` values that `benchmark()` returned at each stage.
+
+| Measurement | Version 1 | Version 2 | Version 3 | Version 3 with keys | Version 3 in the columnstore |
+|---|---|---|---|---|---|
+| Table size | 176 MB | 129 MB | 165 MB | 196 MB | 31 MB |
+| Query 1, newest requests | 94 ms | 94 ms | 0.16 ms | 0.17 ms | 3.4 ms |
+| Query 2, one day | 33 ms | 36 ms | 3.6 ms | 3.5 ms | 0.56 ms |
+| Query 3, 30-day aggregate | 52 ms | 54 ms | 34 ms | 34 ms | 12 ms |
+| Query 4, one request | 39 ms | 35 ms | 25 ms | 0.37 ms | 0.70 ms |
+| Query 5, one agency | 35 ms | 39 ms | 18 ms | 18 ms | 0.88 ms |
+
+Column types made the table about 27% smaller, but every query still read the whole table. Partitioning made the one-day query 10 times faster, because the query reads one chunk out of 14, and that difference grows as the table grows. The columnstore reduced the table to about one sixth of its size and made the 30-day aggregate about 3 times faster. Queries 1 and 4 return a few rows, so they ran faster through the rowstore's indexes.
+
+For your next step, take one of your own tables through the same stages, and replace the five queries in `benchmark()` with your five most frequent queries. The numbers from the first stage give you a baseline, so you can see what each decision changes on your own data before you change a production table.
+
+### Learn more
+
+- [Design your data model](https://www.tigerdata.com/docs/learn/data-model/design-your-data-model)
+- [Wide, narrow, and medium tables](https://www.tigerdata.com/docs/learn/data-model/wide-narrow-medium-tables)
+- [Primary keys, time columns, and uniqueness](https://www.tigerdata.com/docs/learn/data-model/primary-keys-time-and-uniqueness)
+- [Sizing hypertable chunks](https://www.tigerdata.com/docs/learn/hypertables/sizing-hypertable-chunks)
+- [`CREATE TABLE ... WITH`](https://www.tigerdata.com/docs/reference/timescaledb/hypertables/create_table)
+- [Understand hypercore](https://www.tigerdata.com/docs/learn/columnar-storage/understand-hypercore), the columnstore in TimescaleDB
+- [Get faster `DISTINCT` queries with SkipScan](https://www.tigerdata.com/docs/build/performance-optimization/skipscan)
+- [Using `EXPLAIN`](https://www.postgresql.org/docs/current/using-explain.html) in the PostgreSQL documentation
