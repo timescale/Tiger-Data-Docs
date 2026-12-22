@@ -8,6 +8,8 @@ const doc = bindPage(
     skips: {
       "Migrate from a configured IP address":
         "it needs an endpoint that is claimed, and an AWS account to make one",
+      "Migrate from VPC peering to PrivateLink without downtime":
+        "it needs a service attached to a peering VPC, and a claimed endpoint in AWS",
     },
   },
 );
