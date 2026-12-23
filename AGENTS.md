@@ -20,6 +20,7 @@ pnpm format           # Prettier formatting
 pnpm lint:prose       # Vale prose lint on changed *.md/*.mdx (pnpm lint:prose -- --all for everything)
 pnpm lint:links       # Check every internal link and anchor on the live site (needs lychee: brew install lychee)
 pnpm lint:links:external  # The same plus every external link; what the nightly workflow runs
+pnpm test:lib         # Unit tests of the helpers in src/lib (node:test)
 pnpm stainless:sync   # Sync stainless/stainless.yml with stainless/openapi.yml (CI fails a PR that skips this)
 ```
 
@@ -32,6 +33,7 @@ No external API credentials are required for local development or production bui
 - `mise install` installs the tools and the `pre-commit` and `pre-push` hooks. The first time, mise asks you to trust `mise.toml`.
 - `mise run lint` runs every step on every file, as CI does. `mise run fix` runs the fixers on the files that you changed.
 - To add a step, add it to `steps` in `hk.pkl`. If the step needs a new tool, pin the tool in `mise.toml` and add it to `tools` in `.github/workflows/hk.yml`.
+- The `lib-tests` step runs `pnpm test:lib`: it covers every `src/lib/**/*.test.ts` file, so a new helper in `src/lib` gets its test file next to it.
 - To skip the hooks for one command, set `HK=0` (for example `HK=0 git commit`).
 - The content rules live in `scripts/lint/rules/`, one file and one test file per rule. `pnpm lint:content` runs them on every file and `pnpm test:lint` runs their tests. To add a rule, add the two files, and make sure that the `glob` of the `content-lint` step in `hk.pkl` covers every path that the rule applies to: hk runs the rules only on the files that match that glob, also in CI. This file does not repeat a rule that a lint checks: the lint message says what is wrong and how to fix it.
 
@@ -213,7 +215,7 @@ House prose style follows the Google developer documentation style guide, plus t
 
 **All production redirects live in `vercel.json`.** Add every new redirect there, regardless of whether it's an internal page move or a legacy external URL.
 
-`vercel.json`'s `redirects` array is the platform/edge redirect layer, applied by Vercel **before** the app reaches Astro. In production the site is served under `/docs`, so keys **include the `/docs` prefix**. Each entry sets `permanent` (`true` = 308, `false` = 307), and keys can use params (`:slug`, `:path*`). `vercel.json` also owns trailing-slash normalization (`trailingSlash: false`), the `rewrites` that serve `index.md` to AI and markdown clients, and cache `headers`.
+`vercel.json`'s `redirects` array is the platform/edge redirect layer, applied by Vercel **before** the app reaches Astro. In production the site is served under `/docs`, so keys **include the `/docs` prefix**. Each entry sets `permanent` (`true` = 308, `false` = 307), and keys can use params (`:slug`, `:path*`). `vercel.json` also owns trailing-slash normalization (`trailingSlash: false`), the `rewrites` that serve `index.md` to AI and markdown clients (and at `/docs/<page>.md` and `/docs/<page>/index.md`), and the `headers`: cache lifetime, `Vary: Accept` on the page URLs only (paths without a dot, so no assets or `.md` files), and `Link: rel="canonical"` on the Markdown URLs.
 
 The array is ordered in two contiguous blocks (JSON has no comments, so the boundary is a blank line):
 
