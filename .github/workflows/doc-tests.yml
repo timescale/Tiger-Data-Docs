@@ -78,13 +78,23 @@ jobs:
         with:
           persist-credentials: false
 
-      # Node and pnpm, at the versions in mise.toml.
+      # Node and pnpm, at the versions in mise.toml. 7-Zip for the unit test of
+      # the packing of the Console screenshots (pack-screenshots.test.ts).
       - uses: ./.github/actions/setup-toolchain
         with:
-          tools: node,pnpm
+          tools: node,pnpm,7zip
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      # The Console specs (tests/docs/console/) run only in the nightly
+      # workflow, with a browser and secrets. Loading them needs neither, and
+      # it checks that each label a spec uses is still in code font on its
+      # page. So a pull request that renames a control fails here. One call
+      # is enough: the pull request call, which has no target and no image.
+      - name: Check the labels of the Console specs
+        if: ${{ inputs.target != 'cloud' && !inputs.image }}
+        run: pnpm test:console --list
 
       # The secrets are empty without the environment, that is, without the cloud target.
       - name: Run the tests

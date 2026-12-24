@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { makeRepo } from "./fixture.ts";
-import { checkLabel, codeSpans } from "./labels.ts";
+import { bindLabels, checkLabel, codeSpans } from "./labels.ts";
 
 const PAGE = [
   "---",
@@ -59,6 +59,32 @@ test("collects the code spans of the page and of the partials that it renders", 
   );
 });
 
+test("collects the backtick spans of a NumberedItem title, also the escaped ones of a template literal", () => {
+  const root = makeRepo({
+    "src/content/docs/page.mdx": [
+      'import { NumberedList, NumberedItem } from "@components/NumberedList";',
+      "",
+      "<NumberedList>",
+      '<NumberedItem title="Click `Operations` > `Security`, then `Apply`">',
+      "</NumberedItem>",
+      "<NumberedItem title={`In ${C.CONSOLE}, select it`}>",
+      "</NumberedItem>",
+      "<NumberedItem title={`In ${C.CONSOLE}, click \\`New service\\`.`}>",
+      "</NumberedItem>",
+      '<Other title="Not `rendered as code`" />',
+      "</NumberedList>",
+      "",
+    ].join("\n"),
+  });
+  const spans = codeSpans(join(root, "src/content/docs/page.mdx"), root);
+  expect([...spans].sort()).toEqual([
+    "Apply",
+    "New service",
+    "Operations",
+    "Security",
+  ]);
+});
+
 test("fails when a partial that the page renders does not exist", () => {
   const root = makeRepo({
     "src/content/docs/page.mdx":
@@ -72,22 +98,22 @@ test("fails when a partial that the page renders does not exist", () => {
 });
 
 test("a label that the page shows in code font passes unchanged", () => {
-  expect(checkLabel(new Set(["Settings"]), "p.mdx", "Settings", "the spec")).toBe(
+  expect(checkLabel(new Set(["Settings"]), "p.mdx", "Settings")).toBe(
     "Settings",
   );
 });
 
 test("a label that the page does not show fails with the page and the label", () => {
   expect(() =>
-    checkLabel(new Set(["Create keys"]), "p.mdx", "Create credentials", "the spec"),
+    checkLabel(new Set(["Create keys"]), "p.mdx", "Create credentials"),
   ).toThrow(
-    "p.mdx does not show `Create credentials` in code font, but the spec uses it as a label. Change the spec or the page, so that they name the control the same way.",
+    "p.mdx does not show `Create credentials` in code font, but the Console spec uses it as a label. Change the spec or the page, so that they name the control the same way.",
   );
 });
 
 test("the error names a span that differs only in case", () => {
   expect(() =>
-    checkLabel(new Set(["Create Credentials"]), "p.mdx", "Create credentials", "the spec"),
+    checkLabel(new Set(["Create Credentials"]), "p.mdx", "Create credentials"),
   ).toThrow("The page shows `Create Credentials`.");
 });
 
@@ -96,7 +122,89 @@ test("a text that is not in code font fails, also when the prose has it", () => 
     "src/content/docs/page.mdx": "Click Settings, then `Done`.\n",
   });
   const spans = codeSpans(join(root, "src/content/docs/page.mdx"), root);
-  expect(() => checkLabel(spans, "page.mdx", "Settings", "the spec")).toThrow(
+  expect(() => checkLabel(spans, "page.mdx", "Settings")).toThrow(
     "does not show `Settings` in code font",
+  );
+});
+
+// A spec asks for its labels at the top, as Playwright loads it. This file does the same.
+const bound = bindLabels("src/content/docs/page.mdx", repo());
+const loadedLabel = bound.label("Create credentials");
+
+test("bindLabels gives the labels that a spec asks for as it loads", () => {
+  expect(loadedLabel).toBe("Create credentials");
+  expect(bound.rel).toBe("src/content/docs/page.mdx");
+});
+
+test("bindLabels refuses a label that a test body asks for", () => {
+  expect(() => bound.label("Done")).toThrow(
+    'call label("Done") at the top of the spec, outside a test',
+  );
+});
+
+test("bindLabels fails for a page that does not exist", () => {
+  expect(() => bindLabels("src/content/docs/gone.mdx", repo())).toThrow(
+    "the Console spec covers src/content/docs/gone.mdx, which does not exist",
+  );
+});
+
+// A spec asks for the statements of the page at the top too.
+const fenced = bindLabels(
+  "src/content/docs/page.mdx",
+  makeRepo({
+    "src/content/docs/page.mdx": [
+      "Run:",
+      "",
+      "```sql",
+      "SELECT calls,",
+      "    query",
+      "FROM pg_stat_statements;",
+      "```",
+      "",
+      "```shell",
+      "openssl s_client \\",
+      "    -connect h:1 | \\",
+      "    awk '{ print }' > b.crt",
+      "```",
+      "",
+    ].join("\n"),
+  }),
+);
+// A shell command that continues on the next line, with a backslash.
+const loadedShellFence = fenced.fence(`openssl s_client \\
+    -connect h:1 | \\
+    awk '{ print }' > b.crt`);
+const loadedFence = fenced.fence(
+  "SELECT calls, query FROM pg_stat_statements;",
+);
+
+test("fence gives a statement of the page on one line, whatever its line breaks", () => {
+  expect(loadedFence).toBe("SELECT calls, query FROM pg_stat_statements;");
+  expect(loadedShellFence).toBe(
+    "openssl s_client -connect h:1 | awk '{ print }' > b.crt",
+  );
+});
+
+// A statement that the page does not show fails as the spec loads. Catch it here, as it loads.
+const missingFence = (() => {
+  try {
+    bindLabels(
+      "src/content/docs/page.mdx",
+      makeRepo({ "src/content/docs/page.mdx": "```sql\nSELECT 2;\n```\n" }),
+    ).fence("SELECT 1;");
+    return "";
+  } catch (error) {
+    return (error as Error).message;
+  }
+})();
+
+test("fence fails for a statement that no fence of the page has", () => {
+  expect(missingFence).toBe(
+    "src/content/docs/page.mdx has no code fence with `SELECT 1;`, but the Console spec runs it. Change the spec or the page, so that they show the same statement.",
+  );
+  expect(() =>
+    fenced.fence("SELECT calls, query FROM pg_stat_statements;"),
+  ).toThrow(
+    'call fence("SELECT calls, query FROM pg_stat_statements;") at the top of the spec',
   );
 });
