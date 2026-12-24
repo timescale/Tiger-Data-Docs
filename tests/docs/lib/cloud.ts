@@ -7,8 +7,15 @@
 export const API = "https://console.cloud.tigerdata.com/public/api/v1";
 export const PREFIX = "docs-ci-";
 
-// The smallest dedicated size, in the region of the CI runners.
-const SPEC = { region_code: "us-east-1", cpu_millis: "500", memory_gbs: "2" };
+// The smallest dedicated size.
+const SIZE = { cpu_millis: "500", memory_gbs: "2" };
+
+// The region of a test service: the region of the CI runners, AWS us-east-1, unless a run asks
+// for the Azure region. The region code alone chooses the cloud. The Azure region is the one where
+// the project already has an Azure service: a create in az-eastus, the Azure region next to the
+// runners, failed with HTTP 500 for this project.
+export const AWS_REGION = "us-east-1";
+export const AZURE_REGION = "az-germanywestcentral";
 
 export interface Service {
   service_id: string;
@@ -183,7 +190,7 @@ export function cloudClient(
     listReplicaSets,
 
     // The create is sent once: a second create after a lost answer can make a second service.
-    createService(name: string): Promise<Service> {
+    createService(name: string, region = AWS_REGION): Promise<Service> {
       if (!isTestService(name))
         throw new Error(
           `a test service needs a name that starts with "${PREFIX}"`,
@@ -191,7 +198,8 @@ export function cloudClient(
       return call<Service>("POST", "", {
         name,
         addons: ["time-series"],
-        ...SPEC,
+        region_code: region,
+        ...SIZE,
       });
     },
 

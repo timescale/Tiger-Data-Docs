@@ -9,7 +9,11 @@
 
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { defineConfig, type ReporterDescription } from "@playwright/test";
+import {
+  defineConfig,
+  type Project,
+  type ReporterDescription,
+} from "@playwright/test";
 import { CONSOLE_URL, ENV_FILE, STATE_FILE } from "./auth.ts";
 import type { ServiceKey } from "./service.ts";
 
@@ -49,6 +53,31 @@ const REPLICA_SPECS = [
   "tiger-cloud-essentials.spec.ts",
 ];
 
+// The Azure lane: the specs of the sources that a page under
+// src/content/docs/deploy/tiger-cloud/tiger-cloud-azure/ renders, and that act on a service. They
+// run again, one at a time, on one service in the Azure region (cloud.ts), when
+// DOCS_TEST_CONSOLE_CLOUD is "azure". The specs of project objects (settings, members, client
+// credentials) do the same on both clouds, so they run on AWS only. The Azure PrivateLink spec
+// runs on Azure only.
+const AZURE_SPECS = [
+  "azure-privatelink.spec.ts",
+  "change-resources.spec.ts",
+  "connection-pooling.spec.ts",
+  "customize-configuration.spec.ts",
+  "fail-on-purpose.spec.ts",
+  "fork-services.spec.ts",
+  "ha-high-availability.spec.ts",
+  "ha-read-scaling.spec.ts",
+  "monitoring.spec.ts",
+  "security-ip-allow-list.spec.ts",
+  "security-passwordless-access.spec.ts",
+  "security-strict-ssl.spec.ts",
+  "service-management.spec.ts",
+  "service-overview.spec.ts",
+];
+const AZURE_ONLY = ["azure-privatelink.spec.ts"];
+const azure = process.env.DOCS_TEST_CONSOLE_CLOUD === "azure";
+
 const reporter: ReporterDescription[] = [
   ["list"],
   ["junit", { outputFile: "../test-results/console-junit.xml" }],
@@ -82,7 +111,12 @@ export default defineConfig<{ serviceKey: ServiceKey }>({
   // Playwright runs the projects in phases: a project starts when the whole phase before it ends.
   // So the services of the run are made in the first phase, and the lanes run in the second
   // phase. A lane that waited for a project of another lane would wait for the whole other lane.
-  projects: [
+  projects: azure ? azureProjects() : awsProjects(),
+});
+
+// The AWS run: two services and two lanes, side by side.
+function awsProjects(): Project<{ serviceKey: ServiceKey }>[] {
+  return [
     { name: "login", testMatch: "login.setup.ts" },
     {
       name: "service",
@@ -111,7 +145,7 @@ export default defineConfig<{ serviceKey: ServiceKey }>({
     {
       name: "console",
       testMatch: "*.spec.ts",
-      testIgnore: REPLICA_SPECS,
+      testIgnore: [...REPLICA_SPECS, ...AZURE_ONLY],
       dependencies: ["login", "service"],
       workers: 1,
       use: { storageState: STATE_FILE, serviceKey: "main" },
@@ -125,5 +159,32 @@ export default defineConfig<{ serviceKey: ServiceKey }>({
       workers: 1,
       use: { storageState: STATE_FILE, serviceKey: "replicas" },
     },
-  ],
-});
+  ];
+}
+
+// The Azure run: one service in the Azure region and one lane. A spec that makes a fork or a read
+// replica set runs alone in the lane, so at most two docs-ci- services exist at once. The nightly
+// workflow runs it in a job of its own, after the AWS job.
+function azureProjects(): Project<{ serviceKey: ServiceKey }>[] {
+  return [
+    { name: "login", testMatch: "login.setup.ts" },
+    {
+      name: "azure service",
+      testMatch: "service.setup.ts",
+      teardown: "azure service teardown",
+      use: { serviceKey: "azure" },
+    },
+    {
+      name: "azure service teardown",
+      testMatch: "service.teardown.ts",
+      use: { serviceKey: "azure" },
+    },
+    {
+      name: "console azure",
+      testMatch: AZURE_SPECS,
+      dependencies: ["login", "azure service"],
+      workers: 1,
+      use: { storageState: STATE_FILE, serviceKey: "azure" },
+    },
+  ];
+}

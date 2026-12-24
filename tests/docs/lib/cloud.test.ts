@@ -247,6 +247,24 @@ test("createService sends the create once, also after a transient error", async 
   expect(calls).toEqual(["POST /"]);
 });
 
+test("createService asks for the region of the runners, or the region that the caller gives", async () => {
+  const bodies: Record<string, unknown>[] = [];
+  const fetchImpl = (async (_url: string | URL, init?: RequestInit) => {
+    bodies.push(JSON.parse(String(init?.body)));
+    return new Response(JSON.stringify({ service_id: "svc1" }), {
+      status: 202,
+    });
+  }) as typeof fetch;
+  const client = cloudClient(credentials, fetchImpl, retry);
+  await client.createService("docs-ci-abc");
+  await client.createService("docs-ci-def", "az-eastus");
+  expect(bodies.map((body) => body.region_code)).toEqual([
+    "us-east-1",
+    "az-eastus",
+  ]);
+  expect(bodies[1]).toMatchObject({ cpu_millis: "500", memory_gbs: "2" });
+});
+
 test("deleteStale deletes only the old test services", async () => {
   const now = Date.parse("2026-01-01T12:00:00Z");
   const { calls, fetchImpl } = stubFetch({

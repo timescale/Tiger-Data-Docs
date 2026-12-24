@@ -172,7 +172,11 @@ export async function psql(
 ): Promise<Result> {
   const { command, args: argv, env, hide } = psqlCommand(database, args);
   const result = await run(command, argv, input, env);
-  return { ...result, stdout: hide(result.stdout), stderr: hide(result.stderr) };
+  return {
+    ...result,
+    stdout: hide(result.stdout),
+    stderr: hide(result.stderr),
+  };
 }
 
 export async function startContainer(): Promise<void> {
@@ -296,10 +300,15 @@ function cloudPassword(): string {
 }
 
 // Create the service of this run and wait until it accepts connections. Returns its name.
+// DOCS_TEST_CLOUD_REGION asks for another region than that of the runners, such as the Azure
+// region of cloud.ts.
 export async function createService(): Promise<string> {
   const client = cloudClient(readCredentials());
   const name = `${PREFIX}${randomBytes(4).toString("hex")}`;
-  const created = await client.createService(name);
+  const created = await client.createService(
+    name,
+    process.env.DOCS_TEST_CLOUD_REGION || undefined,
+  );
   // Write the ID first, so the teardown can delete the service when a later step fails.
   const file: ServiceFile = { id: created.service_id, name };
   writeFileSync(serviceFile(), JSON.stringify(file));
@@ -396,10 +405,17 @@ $roles$;
 `;
 }
 
-export async function dropRoles(database: string, pattern: string): Promise<void> {
+export async function dropRoles(
+  database: string,
+  pattern: string,
+): Promise<void> {
   check(
     `drop the roles that match ${pattern}`,
-    await psql(database, ["-f", "-"], `SET client_min_messages = warning;\n${dropRolesSql(pattern)}`),
+    await psql(
+      database,
+      ["-f", "-"],
+      `SET client_min_messages = warning;\n${dropRolesSql(pattern)}`,
+    ),
   );
 }
 
@@ -638,7 +654,10 @@ export async function pageDatabase(
 // The local target drops the database of a page that passed, then the roles of the page. The
 // roles have no privileges left when their database is gone. On Tiger Cloud, the reset before the
 // next page removes what the page left.
-export async function releaseDatabase(name: string, rel: string): Promise<void> {
+export async function releaseDatabase(
+  name: string,
+  rel: string,
+): Promise<void> {
   if (target() === "cloud") return;
   await dropDatabase(name);
   await dropRoles("postgres", pageRoles(rel));
