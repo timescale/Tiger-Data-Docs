@@ -79,11 +79,11 @@ jobs:
     secrets: inherit # zizmor: ignore[secrets-inherit]
 
   # The Console tests (tests/docs/console/): a browser logs in to Tiger Cloud
-  # Console with a password and walks the procedures of the pages, on a new
-  # docs-ci- service that the run creates and deletes. The logs and the
-  # artifacts are public, so the tests print no text of the page, and the job
-  # uploads no trace and no video. It uploads the screenshots of failed tests
-  # only in an AES-256 zip (pack-screenshots.sh).
+  # Console with a password and walks the procedures of the pages, on two new
+  # docs-ci- services that the run creates and deletes, with their replicas.
+  # The logs and the artifacts are public, so the tests print no text of the
+  # page, and the job uploads no trace and no video. It uploads the screenshots
+  # of failed tests only in an AES-256 zip (pack-screenshots.sh).
   console:
     name: Console tests (Tiger Cloud)
     if: ${{ inputs.target != 'local' && inputs.target != 'cloud' && inputs.target != 'machines' }}
@@ -119,6 +119,12 @@ jobs:
       - name: Install Chromium
         run: pnpm exec playwright install --with-deps chromium
 
+      # The specs that give a command, such as psql or openssl, run it in a
+      # container of the pinned image (IMAGE in tests/docs/lib/db.ts). Pull it
+      # first, so that no test waits for the pull.
+      - name: Pull the TimescaleDB image
+        run: docker pull "$(node -e 'import("./tests/docs/lib/db.ts").then((m) => console.log(m.IMAGE))')"
+
       - name: Run the Console tests
         env:
           CONSOLE_EMAIL: ${{ secrets.CONSOLE_EMAIL }}
@@ -129,9 +135,13 @@ jobs:
           # A manual run can make one test fail on purpose (fail-on-purpose.spec.ts).
           DOCS_TEST_CONSOLE_FAIL_ON_PURPOSE: ${{ inputs.fail_on_purpose && 'true' || '' }}
         # The URLs of Console hold the ID of the project. The secrets are
-        # masked already.
+        # masked already. The setup sets this password on the services of the
+        # run, for the specs that connect with psql. The mask hides it.
         run: |
           echo "::add-mask::$DOCTEST_PROJECT_ID"
+          DOCS_TEST_CONSOLE_DB_PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$DOCS_TEST_CONSOLE_DB_PASSWORD"
+          export DOCS_TEST_CONSOLE_DB_PASSWORD
           pnpm test:console
 
       # A failed test leaves a screenshot (tests/docs/console/playwright.config.ts).
