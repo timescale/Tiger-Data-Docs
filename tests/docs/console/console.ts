@@ -42,6 +42,7 @@ export const test = base.extend<{
   service: TestService;
   allowedMutations: string[];
   replicaSetOnlyMutations: string[];
+  newServiceMutations: string[];
 }>({
   // Which service of the run a project uses (see service.ts). The config sets it per project.
   serviceKey: ["main", { option: true }],
@@ -57,21 +58,28 @@ export const test = base.extend<{
   // only, never on the service itself, such as DeleteService.
   replicaSetOnlyMutations: [[], { option: true }],
 
+  // Of the allowed mutations, the ones that create a new service, such as CreateService in the
+  // wizard. They name no service, and the new service must have a docs-ci- name.
+  newServiceMutations: [[], { option: true }],
+
   page: async (
     {
       page,
       allowedMutations,
       replicaSetOnlyMutations,
+      newServiceMutations,
       serviceKey,
     },
     use,
     testInfo,
   ) => {
-    const service = readService(serviceKey);
+    // A project with no service of the run, such as the wizard, may name no service.
+    const service = serviceKey === "none" ? undefined : readService(serviceKey);
     const allowance: Allowance = {
       mutations: allowedMutations,
       replicaSetOnly: replicaSetOnlyMutations,
-      serviceId: service.id,
+      newService: newServiceMutations,
+      serviceId: service?.id ?? "",
       replicaSetIds: [],
     };
     const refused: string[] = [];
@@ -83,7 +91,7 @@ export const test = base.extend<{
       let why = check();
       // A read replica set has its own ID. Read the replica sets of the service again, then check
       // once more: a spec can create a replica set and then change it.
-      if (why?.endsWith("is not the run's own")) {
+      if (service && why?.endsWith("is not the run's own")) {
         // When the API fails, the IDs stay as they were, and the call stays refused.
         allowance.replicaSetIds = await replicaSetIds(service).catch(
           () => allowance.replicaSetIds,
@@ -349,6 +357,18 @@ export function captioned(
     .filter({ has: page.getByText(caption, { exact: true }) })
     .filter({ has: page.getByRole(role) })
     .last();
+}
+
+// Type a secret value, such as an address, into a field. A fill that fails prints its value in
+// the call log, and the logs are public. A click and insertText print no value.
+export async function typeSecret(field: Locator, value: string): Promise<void> {
+  await field.click();
+  await field.press("ControlOrMeta+A");
+  await field.page().keyboard.insertText(value);
+  expect(
+    (await field.inputValue()) === value,
+    "the field holds the typed value",
+  ).toBe(true);
 }
 
 // Click a control that sends a Console mutation, and wait until its answer comes back. A page that

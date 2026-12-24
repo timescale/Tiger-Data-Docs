@@ -473,14 +473,16 @@ pnpm test:console --list                # load the specs and check their labels,
   `docs-ci-` and eight random characters. Each takes about one minute, and its teardown deletes it,
   with its HA replicas and read replica sets. The project `console` uses the first service: the
   specs that read and the specs that change the service itself. The project `console replicas`
-  uses the second: the specs that add a replica, which take the longest. A spec selects its
-  service by its exact name, and the run refuses a service whose name does not start with
-  `docs-ci-`: the project holds services that other people use.
+  uses the second: the specs that make a service or a replica, which take the longest. A spec
+  selects its service by its exact name, and the run refuses a service whose name does not start
+  with `docs-ci-`: the project holds services that other people use.
 - Playwright runs the projects in phases, and a project starts when the whole phase before it
   ends. So both services come first, and then the two projects run at the same time. The specs of
   one project run one at a time.
-- In `console replicas`, the read scaling spec makes a read replica set, and deletes it after the
-  test, also after a failure. One spec runs at a time in the project.
+- In `console replicas`, the wizard spec makes a service with a `docs-ci-` name that the test
+  types, and the read scaling spec makes a read replica set. Each deletes what it made after the
+  test, also after a failure. One spec runs at a time in the project, so no more than three
+  `docs-ci-` services exist at a time: the two services of the run and one more.
 - The setup sets a password on each service: `DOCS_TEST_CONSOLE_DB_PASSWORD`, or a random one. CI
   sets it and masks it.
 - `--project console` or `-g <name>` runs only some specs, and the run creates only the services
@@ -559,14 +561,26 @@ fences only.
   something the next specs use puts it back in the test, and in a `test.afterEach` for a test
   that fails half way. A spec that needs a plain state makes it, for example it drops a table
   before it creates it. Today:
-  - Put back in the test and after a failure: the HA replica (`ha-high-availability`), the read
-    replica set (`ha-read-scaling`), a paused service (`service-management`), and passwordless
-    access (`security-passwordless-access`).
-  - Put back in the test only: the compute size (`change-resources`) and the environment
-    (`service-management`).
+  - Put back in the test and after a failure: the HA replica (`ha-high-availability`,
+    `tiger-cloud-essentials`), the read replica set (`ha-read-scaling`), the pooler and its role
+    (`connection-pooling`), a paused service (`service-management`), and passwordless access
+    (`security-passwordless-access`).
+  - Put back in the test only: the compute size (`change-resources`), the environment
+    (`service-management`), and the `conditions` table, which `quickstart-5-minutes` drops before
+    and after.
   - Not put back: `timescaledb.max_background_workers`, one higher (`customize-configuration`);
     the table `sensor_readings`, its retention job and the extension `pg_stat_statements`
-    (`monitoring`); the roles `readaccess` and `read_user` (`ha-read-scaling`).
+    (`monitoring`); the roles `readaccess` and `read_user` (`ha-read-scaling`); the sample tables,
+    the continuous aggregate, tiered storage and the tiering policy (`tiger-cloud-essentials`).
+- A page that also gives a command, such as `psql` or `openssl`, runs it in the terminal of a reader:
+  `ConsoleTerminal` in `console/terminal.ts` starts a container of the pinned image (`IMAGE` in
+  `lib/db.ts`, which has psql, openssl, curl and unzip) and drives its shell with the shell tier's
+  `Session`. Bind each command with `doc.fence()` and fill its placeholders in the spec. Pass a
+  password or a connection string to `open()` in `env`, and refer to it as a variable in the
+  command, so no command line holds it. Each error has the values of `env` and of `secrets`
+  (such as the host name, which holds the ID of the project) replaced.
+- A file that Console downloads, such as the config file of a service, holds a password. Save it
+  with `testInfo.outputPath()`, in the git-ignored output folder, and delete it after the test.
 
 Each weekday, the nightly workflow runs the Console tests in the job `console`, with the secrets of
 the GitHub environment `doc-tests-cloud`. To run only the Console tests by hand:
