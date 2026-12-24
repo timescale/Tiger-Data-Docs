@@ -11,6 +11,7 @@ import {
   expectServing,
   openProject,
   openServiceOverview,
+  openServiceTab,
   selectService,
   test,
 } from "./console.ts";
@@ -65,7 +66,7 @@ test("change the environment to production and back to development", async ({
     ["#prod", "PROD"],
     ["#dev", "DEV"],
   ]) {
-    await page.getByRole("tab", { name: OPERATIONS, exact: true }).click();
+    await openServiceTab(page, OPERATIONS);
     await page.getByRole("link", { name: ENVIRONMENT, exact: true }).click();
     await expectPath(page, /\/operations\/environment$/);
     await expect(
@@ -90,7 +91,7 @@ test("pause the service, then resume it", async ({ page, service }) => {
 
   await openProject(page);
   await selectService(page, service);
-  await page.getByRole("tab", { name: OPERATIONS, exact: true }).click();
+  await openServiceTab(page, OPERATIONS);
   await page
     .getByRole("link", { name: SERVICE_MANAGEMENT, exact: true })
     .click();
@@ -140,7 +141,7 @@ test.afterEach(async ({ page, service }) => {
   const status = async () => (await api().getService(service.id)).status;
   if ((await status()) === "PAUSED") {
     await openServiceOverview(page, service);
-    await page.getByRole("tab", { name: OPERATIONS, exact: true }).click();
+    await openServiceTab(page, OPERATIONS);
     await page
       .getByRole("link", { name: SERVICE_MANAGEMENT, exact: true })
       .click();
@@ -169,7 +170,7 @@ test("the delete dialog asks for DELETE, and the test cancels it", async ({
 }) => {
   await openProject(page);
   await selectService(page, service);
-  await page.getByRole("tab", { name: OPERATIONS, exact: true }).click();
+  await openServiceTab(page, OPERATIONS);
   await page
     .getByRole("link", { name: SERVICE_MANAGEMENT, exact: true })
     .click();

@@ -22,7 +22,12 @@ import {
   type Procedures,
 } from "../lib/labels.ts";
 import { CONSOLE_URL, projectId } from "./auth.ts";
-import { callBody, type CallName } from "./calls.ts";
+import {
+  callBody,
+  callFailure,
+  type CallName,
+  type GraphQLError,
+} from "./calls.ts";
 import {
   LEARNED,
   type LearnedAnswer,
@@ -30,11 +35,13 @@ import {
   type MadeByTest,
 } from "./learn.ts";
 import { type Allowance, refusal } from "./guard.ts";
+import { clickedAgain, onTab, tabNotOpened } from "./tabs.ts";
 import {
   connection,
   readService,
   type ServiceKey,
   type TestService,
+  waitForService,
 } from "./service.ts";
 import { ConsoleTerminal } from "./terminal.ts";
 
@@ -122,7 +129,12 @@ export const test = base.extend<{
   serviceKey: ["main", { option: true }],
 
   // The service of the run. readService() refuses a name that does not start with docs-ci-.
-  service: async ({ serviceKey }, use) => use(readService(serviceKey)),
+  // Each test that uses the service waits until the API says that it is ready (waitForService).
+  service: async ({ serviceKey }, use) => {
+    const service = readService(serviceKey);
+    await waitForService(service);
+    await use(service);
+  },
 
   // The Console mutations that a spec may send, and only for the run's own service (guard.ts). A
   // spec sets them with test.use({ allowedMutations: [...] }). The default is none.
@@ -140,10 +152,12 @@ export const test = base.extend<{
     use({
       accessKeys: [],
       listIds: [],
+      leftoverListIds: [],
       inviteIds: [],
       credentials: [],
-      forkIds: [],
+      serviceIds: [],
       invited: false,
+      invitesBefore: [],
       member: { userId: "", roleBefore: "" },
     }),
 
@@ -245,6 +259,31 @@ export function pathOf(page: Page): string {
   );
 }
 
+// Click a top tab of a service page by its label, as a reader does, and wait until the page is on
+// the path of the tab (tabs.ts). A click that comes before the page is ready can do nothing. Then
+// click once more, and say so in the log. When the second click does not take either, the test
+// fails with the tab and the path of the page. The name of a tab can end with a count, such as
+// the open recommendations on `Monitoring`.
+export async function openServiceTab(page: Page, label: string): Promise<void> {
+  const tab = page.getByRole("tab", {
+    name: new RegExp(`^${escapeRegExp(label)}\\b`),
+  });
+  const opened = (timeout: number) =>
+    expect
+      .poll(() => onTab(pathOf(page), label), { timeout })
+      .toBe(true)
+      .then(
+        () => true,
+        () => false,
+      );
+  await tab.click();
+  if (await opened(10_000)) return;
+  console.log(clickedAgain(label));
+  await tab.click();
+  if (!(await opened(60_000)))
+    throw new Error(tabNotOpened(label, pathOf(page)));
+}
+
 // Wait until the path of the page matches. A failure prints the path, without the project ID.
 export async function expectPath(page: Page, expected: RegExp): Promise<void> {
   await expect
@@ -323,8 +362,22 @@ export async function openSqlEditor(
       await page.keyboard.insertText(sql);
       // A write that misses leaves the last statement in the editor. Then it must not run.
       await expect(editor).toContainText(sql);
-      await panel.getByRole("button", { name: runLabel, exact: true }).click();
-      // The click replaces the last result with "Querying...", so the result below is new.
+      // The result must be the result of this click. The status of the last statement can stay on
+      // the page for a moment after the click. But Console makes the new run, with the status
+      // "Compiling..." or "Querying...", before it sends the statement (the Console bundle). So
+      // when the statement of this click goes out, the status on the page is of this run.
+      await actThenWait(
+        page.waitForRequest(
+          (request) =>
+            request.method() === "POST" &&
+            /^\/api\/execute(Session)?Query$/.test(
+              new URL(request.url()).pathname,
+            ),
+          { timeout: 60_000 },
+        ),
+        () =>
+          panel.getByRole("button", { name: runLabel, exact: true }).click(),
+      );
       await expect(panel.getByText(/^(Success|Failed)$/)).toBeVisible({
         timeout: 60_000,
       });
@@ -339,6 +392,20 @@ export async function openSqlEditor(
       ).toBeVisible();
     },
   };
+}
+
+// Do an action that a wait, started before it, waits for: the click that sends a request, for
+// example. When the action fails, the step fails with its error, and nothing waits on the wait
+// any more. The wait is marked as handled, so that its time-out later does not fail the test
+// outside the step, for example outside a retry loop such as expectQuery. When the action takes,
+// the step waits, with the time limit of the wait.
+export async function actThenWait<T>(
+  wait: Promise<T>,
+  action: () => Promise<unknown>,
+): Promise<T> {
+  wait.catch(() => {});
+  await action();
+  return wait;
 }
 
 // The overview of the test service, by its ID. Use it to come back to a service that a spec has
@@ -419,14 +486,19 @@ export async function expectRestarted(
 }
 
 // Run a query that returns one row when the check passes. Try again on a new load of the page
-// until it does.
+// until it does. Each attempt passes only when the click on `Run` sends the statement and the
+// statement comes back with Success and one row (SqlEditor.run). While the service restarts, an
+// attempt can fail: the `Run` button does not take the click, or Console sends no statement. When
+// the check needed more than one attempt, say so in the log, with the number of attempts.
 export async function expectQuery(
   page: Page,
   service: TestService,
   sql: string,
   timeout: number,
 ): Promise<void> {
+  let attempts = 0;
   await expect(async () => {
+    attempts++;
     await openServiceOverview(page, service);
     const editor = await openSqlEditor(page, "SQL Editor", service);
     await editor.run(sql, 1);
@@ -434,6 +506,8 @@ export async function expectQuery(
     timeout,
     intervals: [5_000, 10_000],
   });
+  if (attempts > 1)
+    console.log(`The service answered in SQL Editor on attempt ${attempts}`);
 }
 
 // Open the react-select drop-down that sits in `box` and choose `option`. The select has no name of
@@ -489,22 +563,25 @@ export async function callConsole(
           body,
         });
         const json = await response.json().catch(() => undefined);
-        return {
-          status: response.status,
-          data: json?.data ?? null,
-          errors: json?.errors?.length ?? 0,
-        };
+        // The message and the code of each error only: callFailure decides what goes to the log.
+        const errors = Array.isArray(json?.errors)
+          ? json.errors.map(
+              (e: { message?: unknown; extensions?: { code?: unknown } }) => ({
+                message: String(e?.message ?? ""),
+                extensions: { code: String(e?.extensions?.code ?? "") },
+              }),
+            )
+          : [];
+        return { status: response.status, data: json?.data ?? null, errors };
       } catch {
         // The guard aborted the call, and printed why.
-        return { status: 0, data: null, errors: 0 };
+        return { status: 0, data: null, errors: [] as GraphQLError[] };
       }
     },
     callBody(name, variables),
   );
-  if (answer.status !== 200 || answer.errors || !answer.data)
-    throw new Error(
-      `${name} failed: HTTP ${answer.status}, ${answer.errors} errors`,
-    );
+  if (answer.status !== 200 || answer.errors.length || !answer.data)
+    throw new Error(callFailure(name, answer.status, answer.errors));
   return answer.data as Record<string, unknown>;
 }
 
@@ -566,15 +643,16 @@ export async function loadAndRead(
   path: string,
   operationName: string,
 ): Promise<Record<string, unknown>> {
-  const answer = page.waitForResponse(
-    (response) =>
-      new URL(response.url()).pathname === "/api/query" &&
-      operations(response.request().postData()).some(
-        (op) => op.operationName === operationName,
-      ),
+  const response = await actThenWait(
+    page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === "/api/query" &&
+        operations(response.request().postData()).some(
+          (op) => op.operationName === operationName,
+        ),
+    ),
+    () => page.goto(path),
   );
-  await page.goto(path);
-  const response = await answer;
   const sent = operations(response.request().postData());
   const answers = [await response.json()].flat() as {
     data?: Record<string, unknown>;
@@ -593,15 +671,17 @@ export async function clickAndWaitFor(
   control: Locator,
   operationName: string,
 ): Promise<void> {
-  const answer = page.waitForResponse(
-    (response) =>
-      new URL(response.url()).pathname === "/api/query" &&
-      (response.request().postData() ?? "").includes(
-        `"operationName":"${operationName}"`,
-      ),
+  const answer = await actThenWait(
+    page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === "/api/query" &&
+        (response.request().postData() ?? "").includes(
+          `"operationName":"${operationName}"`,
+        ),
+    ),
+    () => control.click(),
   );
-  await control.click();
-  expect((await answer).ok(), `the answer to ${operationName}`).toBe(true);
+  expect(answer.ok(), `the answer to ${operationName}`).toBe(true);
 }
 
 // Bind the spec to its page (bindPage in lib/labels.ts): the labels and fences of the page, and

@@ -3,6 +3,7 @@ import {
   expect,
   expectPath,
   openProject,
+  openServiceTab,
   openSqlEditor,
   selectService,
   test,
@@ -34,7 +35,7 @@ test("SQL Editor runs the test query on a service", async ({
   await selectService(page, service);
 
   // The setting that turns SQL Editor on or off. The test reads it and does not change it.
-  await page.getByRole("tab", { name: OPERATIONS, exact: true }).click();
+  await openServiceTab(page, OPERATIONS);
   await page.getByRole("link", { name: SECURITY, exact: true }).click();
   await page
     .getByRole("tab", { name: PASSWORDLESS_ACCESS, exact: true })

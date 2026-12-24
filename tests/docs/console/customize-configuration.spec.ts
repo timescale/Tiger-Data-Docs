@@ -9,6 +9,7 @@ import {
   expectQuery,
   openProject,
   openServiceOverview,
+  openServiceTab,
   selectService,
   test,
 } from "./console.ts";
@@ -33,7 +34,7 @@ test("change a parameter that needs a restart, and restart", async ({
 }) => {
   test.setTimeout(900_000);
   const openParameters = async () => {
-    await page.getByRole("tab", { name: OPERATIONS, exact: true }).click();
+    await openServiceTab(page, OPERATIONS);
     await page
       .getByRole("link", { name: DATABASE_PARAMETERS, exact: true })
       .click();

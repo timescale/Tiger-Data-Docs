@@ -15,6 +15,7 @@ import {
   expectPath,
   openProject,
   openServiceOverview,
+  openServiceTab,
   openSqlEditor,
   selectService,
   test,
@@ -64,7 +65,7 @@ const replicaName = (service: TestService) =>
   `${service.name}-replica-${suffix}`;
 
 async function openReadScaling(page: Page): Promise<void> {
-  await page.getByRole("tab", { name: OPERATIONS, exact: true }).click();
+  await openServiceTab(page, OPERATIONS);
   await page.getByRole("link", { name: READ_SCALING, exact: true }).click();
   await expectPath(page, /\/operations\/read-replicas$/);
 }
@@ -168,7 +169,7 @@ test("create, change and delete a read replica set", async ({
 
   // The allowable lag: select the set, then change the two parameters on it.
   await row.getByRole("link", { name: replicaName(service) }).click();
-  await page.getByRole("tab", { name: OPERATIONS, exact: true }).click();
+  await openServiceTab(page, OPERATIONS);
   await page
     .getByRole("link", { name: DATABASE_PARAMETERS, exact: true })
     .click();
@@ -242,7 +243,7 @@ test("create, change and delete a read replica set", async ({
     page,
     new RegExp(`/services/(?!${service.id})\\w+/overview$`),
   );
-  await page.getByRole("tab", { name: OPERATIONS, exact: true }).click();
+  await openServiceTab(page, OPERATIONS);
   await page
     .getByRole("link", { name: COMPUTE_AND_STORAGE, exact: true })
     .click();

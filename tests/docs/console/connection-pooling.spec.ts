@@ -13,6 +13,7 @@ import {
   expect,
   openProject,
   openServiceOverview,
+  openServiceTab,
   selectService,
   test,
 } from "./console.ts";
@@ -53,7 +54,7 @@ const MY_APP = "my_app";
 const appPassword = randomBytes(18).toString("hex");
 
 async function openPooling(page: Page): Promise<void> {
-  await page.getByRole("tab", { name: OPERATIONS, exact: true }).click();
+  await openServiceTab(page, OPERATIONS);
   await page
     .getByRole("link", { name: CONNECTION_POOLING, exact: true })
     .click();

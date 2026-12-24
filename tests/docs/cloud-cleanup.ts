@@ -1,6 +1,8 @@
 // Delete the doc-test services that a cancelled run left behind: the services whose name starts
 // with docs-ci- and that are older than three hours. A run deletes its own service in its
-// teardown, and no run takes three hours. .github/workflows/doc-tests-nightly.yml runs this
+// teardown, and the Console jobs also in a step after the tests (console/cleanup-run.ts). No run
+// takes three hours. One service that fails or is slow does not stop the others
+// (deleteServices in lib/cloud.ts). .github/workflows/doc-tests-nightly.yml runs this
 // script after the cloud tests:
 //
 //   node tests/docs/cloud-cleanup.ts

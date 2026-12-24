@@ -10,6 +10,7 @@ import {
   expect,
   expectPath,
   openProject,
+  openServiceTab,
   openSqlEditor,
   selectService,
   type SqlEditor,
@@ -69,7 +70,7 @@ async function chooseRadio(page: Page, name: string) {
 }
 
 async function openMonitoring(page: Page, label: string, path: RegExp) {
-  await page.getByRole("tab", { name: named(MONITORING) }).click();
+  await openServiceTab(page, MONITORING);
   await page.getByRole("link", { name: named(label) }).click();
   await expectPath(page, path);
 }

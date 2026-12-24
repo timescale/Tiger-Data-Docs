@@ -6,9 +6,8 @@
 // Editor, as tsdbadmin, in tsdb, with TimescaleDB. It uses the page's own
 // controls and fences.
 
-import { randomBytes } from "node:crypto";
 import { readFileSync, rmSync } from "node:fs";
-import { cloudClient, PREFIX, readCredentials } from "../lib/cloud.ts";
+import { cloudClient, readCredentials } from "../lib/cloud.ts";
 import {
   bindPage,
   captioned,
@@ -20,7 +19,7 @@ import {
   selectService,
   test,
 } from "./console.ts";
-import type { TestService } from "./service.ts";
+import { runServiceName, type TestService } from "./service.ts";
 import { ConsoleTerminal } from "./terminal.ts";
 
 const doc = bindPage(
@@ -40,7 +39,8 @@ const CONNECT = doc.fence('psql "<your-service-url>"');
 const TEST_QUERY = doc.fence("SELECT CURRENT_DATE;");
 
 // The wizard creates the service with CreateService. The guard lets it through only with a
-// docs-ci- name. The spec runs in the replicas lane, but it uses no service of the run.
+// docs-ci- name. The spec runs in the replicas lane, but it uses no service of the run. The answer
+// of Console gives the ID of the new service, and then SQL Editor may run on it (guard.ts).
 test.use({
   serviceKey: "none",
   allowedMutations: ["CreateService"],
@@ -48,7 +48,8 @@ test.use({
 });
 
 const api = () => cloudClient(readCredentials());
-const name = `${PREFIX}${randomBytes(4).toString("hex")}`;
+// The tag of the run is in the name, so the cleanup step of the workflow finds the service too.
+const name = runServiceName();
 let configFile: string | undefined;
 
 // The service that the wizard created, by its exact name, or undefined.

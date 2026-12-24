@@ -242,37 +242,67 @@ export async function credentialInProject(
   );
 }
 
-// The teardown: for each credential that the test made, delete it by its public key if it is still
-// in the project, and confirm with a new answer of Console that it is gone. It does not use the
-// table of the page. A failure says what to delete by hand, and stops the credential tests of the
-// run.
+// The teardown: for each credential that the test made and that is still in the project, delete
+// it by its public key with the call of the delete button, and confirm with a new read of Console.
+// When it is still there, rename it to the test name and delete it with the controls of the page,
+// and confirm again. A credential that is still there then stops the credential tests of the run
+// and says what to delete by hand. One line says which path did the work.
 export async function removeCredentials(
   page: Page,
   made: MadeByTest,
 ): Promise<void> {
   for (const { accessKey } of made.credentials) {
+    const gone = () =>
+      expect
+        .poll(() => credentialInProject(page, accessKey), {
+          timeout: 30_000,
+          intervals: [2_000],
+        })
+        .toBe(false)
+        .then(
+          () => true,
+          () => false,
+        );
     try {
       // A Console page gives the call the session and the origin of the run.
       await page.goto(settingsPath());
-      const present = await credentialInProject(page, accessKey);
-      // The call of the delete button, by the key. The guard lets it through only for a key that
-      // this test made.
-      if (present)
+      if (!(await credentialInProject(page, accessKey))) {
+        console.log(
+          `The client credential of this test is gone, ${ending(accessKey)}`,
+        );
+        continue;
+      }
+      let path = "direct call";
+      try {
+        // The guard lets the call through only for a key that this test made.
         await callConsole(page, "DeletePATRecord", {
           accessKey,
           projectId: projectId(),
         });
-      await expect
-        .poll(() => credentialInProject(page, accessKey), {
-          message: "the credential is gone from the project",
-          timeout: 30_000,
-          intervals: [2_000],
-        })
-        .toBe(false);
+      } catch (error) {
+        console.log(
+          `The call of Console did not delete the client credential of this test: ${(error as Error).message}`,
+        );
+      }
+      if (!(await gone())) {
+        path = "fallback (the controls of the page)";
+        await page.goto(settingsPath());
+        const credential = made.credentials.find(
+          (c) => c.accessKey === accessKey,
+        )!;
+        if (!credential.name.startsWith(PREFIX))
+          await renameCredential(
+            page,
+            made,
+            accessKey,
+            credentialName(accessKey),
+          );
+        await deleteCredential(page, made, accessKey);
+      }
+      if (!(await gone()))
+        throw new Error("the credential is still in the project");
       console.log(
-        present
-          ? `Removed the client credential of this test, ${ending(accessKey)}`
-          : `The client credential of this test is gone, ${ending(accessKey)}`,
+        `Removed the client credential of this test, ${ending(accessKey)}, by ${path}`,
       );
     } catch (error) {
       stopOnDoubt(
