@@ -118,9 +118,6 @@ Use `test: {}` when the page has no placeholders. The test then runs every `sql`
 in page order, including the fences in imported partials. Each fence is one step, named by its file
 and line, for example `src/partials/_pgcrypto.mdx:69`.
 
-A page that has a `<TestPlan>` of the older test tool loses it when it opts in. The test checks at
-least what the plan checked.
-
 ### Placeholders
 
 The test replaces each `<NAME>` placeholder (upper snake case in angle brackets) with its value from
