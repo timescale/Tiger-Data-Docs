@@ -1,0 +1,262 @@
+---
+title: "Integrate OLake with TimescaleDB"
+description: "Sync hypertables from your database to Apache Iceberg tables with full and incremental loads"
+products: [self_hosted]
+integrationCategory: "data-engineering-etl"
+integrationPlatforms: ["self-hosted"]
+integrationIndustry: ["iot", "manufacturing", "energy"]
+keywords: ["olake","apache iceberg","data lakehouse","incremental sync","data replication","etl"]
+pageLabels: ["Vendor-provided"]
+sidebar:
+  label: "OLake"
+---
+
+import * as C from "@constants";
+
+import IntegrationPrereqsSelfOnly from '@partials/_prereqs-self-instance.mdx';
+import ConnectionDetails from '@partials/_prereqs-connection-details.mdx';
+import { Prerequisites } from "@components/Prerequisites";
+import { NumberedList, NumberedItem } from "@components/NumberedList";
+import { RelatedContentCards, RelatedContentCard } from "@components/RelatedContentCards";
+
+[OLake Go](https://olake.io/docs/) is an open-source EL (Extract-Load) platform that writes Apache Iceberg tables or Parquet files to object storage.
+Its {C.PG} source reads tables with a full load, and then reads new rows with an incremental sync.
+
+This page shows you how to sync a {C.HYPERTABLE} from {C.SELF_LONG} to an Apache Iceberg table with OLake Go.
+
+In this integration guide, you:
+
+- Create a {C.PG} user for OLake Go and a {C.HYPERTABLE} to sync.
+- Configure the OLake Go source, the Iceberg destination, and the {C.HYPERTABLE} stream.
+- Run a full load, then an incremental sync that reads only the new rows.
+
+<Prerequisites context="integration">
+<IntegrationPrereqsSelfOnly />
+<ConnectionDetails />
+
+- [Docker](https://docs.docker.com/engine/install/) installed on your development machine. OLake Go runs as a Docker image.
+- An Apache Iceberg catalog with object storage that OLake Go can write to, for example a REST catalog with S3 or MinIO.
+</Prerequisites>
+
+## Prepare your database
+
+OLake Go reads your tables with `SELECT` queries. It needs a user with read access to the schema that holds your {C.HYPERTABLE}s.
+
+<NumberedList>
+  <NumberedItem title={`Connect to your ${C.SELF_LONG} instance`}>
+
+    Use [`psql`](/integrate/query-administration/psql#connect-to-your-service).
+
+  </NumberedItem>
+  <NumberedItem title="Create a user for OLake Go">
+
+    Create the user, then give it access to the `public` schema and to the tables in it. Replace `<dbname>` with the name of your database:
+
+    ```sql
+    CREATE USER olake_user WITH PASSWORD '<olakepassword>';
+    GRANT CONNECT ON DATABASE <dbname> TO olake_user;
+    GRANT USAGE ON SCHEMA public TO olake_user;
+    GRANT SELECT ON ALL TABLES IN SCHEMA public TO olake_user;
+    ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO olake_user;
+    ```
+
+    `SELECT` on a {C.HYPERTABLE} is enough: OLake Go reads the rows of every chunk through the {C.HYPERTABLE}.
+
+  </NumberedItem>
+  <NumberedItem title={`Create a ${C.HYPERTABLE} to sync`}>
+
+    If you already have a {C.HYPERTABLE}, skip this step and use its name in the next sections. Otherwise, create one with three days of sample data:
+
+    ```sql
+    CREATE TABLE conditions (
+      time        TIMESTAMPTZ NOT NULL,
+      device_id   INTEGER NOT NULL,
+      temperature DOUBLE PRECISION,
+      PRIMARY KEY (device_id, time)
+    ) WITH (tsdb.hypertable, tsdb.partition_column = 'time');
+
+    INSERT INTO conditions
+    SELECT t, d, 20 + random() * 5
+    FROM generate_series(now() - INTERVAL '3 days', now(), INTERVAL '1 hour') AS t,
+         generate_series(1, 3) AS d;
+    ```
+
+    The `INSERT` adds 219 rows. The primary key includes `device_id`, an integer column that OLake Go uses to split the first load.
+
+  </NumberedItem>
+</NumberedList>
+
+## Configure OLake Go
+
+OLake Go reads its settings from JSON files in one folder, and the OLake Go Docker image reads that folder from `/mnt/config`.
+
+<NumberedList>
+  <NumberedItem title="Create the source configuration">
+
+    Create a folder for the OLake Go files, and in it, create `source.json`. Use your [connection details](/integrate/find-connection-details) and the password of `olake_user`:
+
+    ```json
+    {
+      "host": "<host>",
+      "port": 5432,
+      "database": "<dbname>",
+      "username": "olake_user",
+      "password": "<olakepassword>",
+      "schemas": ["public"],
+      "ssl": { "mode": "disable" },
+      "max_threads": 3
+    }
+    ```
+
+    OLake Go runs in a container, so `localhost` is the container itself. If your database runs on the same machine as Docker, set `host` to `host.docker.internal`. If your database requires TLS, set `ssl.mode` to `require`. For every field, see the [OLake Go {C.PG} source documentation](https://olake.io/docs/connectors/postgres/).
+
+    This configuration has no `update_method` block. That block turns on CDC, so omit it for Full Refresh and Incremental only.
+
+  </NumberedItem>
+  <NumberedItem title="Create the Iceberg destination configuration">
+
+    In the same folder, create `destination.json`. For a REST catalog with S3-compatible storage:
+
+    ```json
+    {
+      "type": "ICEBERG",
+      "writer": {
+        "catalog_type": "rest",
+        "catalog_name": "olake_iceberg",
+        "rest_catalog_url": "http://<REST_ENDPOINT>:8181",
+        "iceberg_s3_path": "s3://<BUCKET_NAME>",
+        "s3_endpoint": "http://<S3_ENDPOINT>:9090",
+        "aws_region": "<AWS_REGION>",
+        "aws_access_key": "<AWS_ACCESS_KEY>",
+        "aws_secret_key": "<AWS_SECRET_KEY>",
+        "arrow_writes": false
+      }
+    }
+    ```
+
+    For other catalogs and a Docker Compose setup for local testing, see the [OLake REST catalog documentation](https://olake.io/docs/writers/iceberg/catalog/rest/).
+
+  </NumberedItem>
+  <NumberedItem title="Check the connection">
+
+    From the folder, run:
+
+    ```bash
+    docker run --pull=always \
+      -v "$PWD:/mnt/config" \
+      olakego/source-postgres:latest \
+      check \
+      --config /mnt/config/source.json
+    ```
+
+    The last line of the output includes `"status":"SUCCEEDED"`.
+
+  </NumberedItem>
+  <NumberedItem title="Discover the tables">
+
+    ```bash
+    docker run --pull=always \
+      -v "$PWD:/mnt/config" \
+      olakego/source-postgres:latest \
+      discover \
+      --config /mnt/config/source.json
+    ```
+
+    Discover writes `selected_streams.json`, `available_streams.json`, and `streams.json` to the folder. Each {C.HYPERTABLE} is listed as one stream, for example `conditions`. The chunks are not listed.
+
+  </NumberedItem>
+  <NumberedItem title={`Select the ${C.HYPERTABLE} and its sync mode`}>
+
+    Replace the content of `selected_streams.json` with the streams to sync. For `conditions`:
+
+    ```json
+    {
+      "selected_streams": {
+        "public": [
+          {
+            "stream_name": "conditions",
+            "sync_mode": "incremental",
+            "cursor_field": "time",
+            "chunk_column": "device_id",
+            "partition_regex": "",
+            "normalization": true
+          }
+        ]
+      }
+    }
+    ```
+
+    - `sync_mode`: `incremental` starts with a full-refresh, then in subsequent syncs reads only rows where the cursor field value is greater than the last synced cursor field value.
+    - `cursor_field`: a column used to track which records have been synced, here the time column of the {C.HYPERTABLE}.
+    - `chunk_column`: an integer column of the primary key. OLake Go splits the first load of a table into ranges of this column. Without it, OLake Go sizes the load from the {C.PG} partition metadata, which does not include the chunks of a {C.HYPERTABLE}, and the first sync reads no rows.
+
+  </NumberedItem>
+</NumberedList>
+
+## Verify the integration
+
+To confirm that OLake Go syncs your {C.HYPERTABLE} to Iceberg:
+
+<NumberedList>
+  <NumberedItem title="Run the first sync">
+
+    ```bash
+    docker run --pull=always \
+      -v "$PWD:/mnt/config" \
+      olakego/source-postgres:latest \
+      sync \
+      --config /mnt/config/source.json \
+      --selected-streams /mnt/config/selected_streams.json \
+      --available-streams /mnt/config/available_streams.json \
+      --destination /mnt/config/destination.json
+    ```
+
+    The output includes `Total records read: 219`, the number of rows in `conditions`. OLake Go creates the Iceberg table `conditions` in the namespace `postgres_<dbname>_public`, and saves its position in `state.json` in the folder.
+
+  </NumberedItem>
+  <NumberedItem title="Add rows and run an incremental sync">
+
+    In `psql`, add one row for each device:
+
+    ```sql
+    INSERT INTO conditions
+    SELECT now(), d, 22.5
+    FROM generate_series(1, 3) AS d;
+    ```
+
+    Run the sync again with `--state`:
+
+    ```bash
+    docker run --pull=always \
+      -v "$PWD:/mnt/config" \
+      olakego/source-postgres:latest \
+      sync \
+      --config /mnt/config/source.json \
+      --selected-streams /mnt/config/selected_streams.json \
+      --available-streams /mnt/config/available_streams.json \
+      --destination /mnt/config/destination.json \
+      --state /mnt/config/state.json
+    ```
+
+    The output includes `Total records read: 3`: OLake Go reads only the new rows. Query the Iceberg table from any engine connected to your catalog, and you see 222 rows.
+
+  </NumberedItem>
+</NumberedList>
+
+You have successfully integrated OLake Go with {C.TIMESCALE_DB}.
+
+## Troubleshooting
+
+- **The first sync reports `Total records read: 0` for a {C.HYPERTABLE}:** the log shows `all partitions are empty for stream[public.<table>], skipping chunking`. Set `chunk_column` for the stream in `selected_streams.json`, then run the sync again without `--state`.
+
+## Limitations
+
+- An incremental sync reads only rows whose `time` is later than the last value synced. Updates and deletes of synced rows, and rows inserted with an earlier `time`, are not synced. To pick them up, set `sync_mode` to `full_refresh` and run the sync again.
+- OLake Go's change data capture modes do not capture changes to {C.HYPERTABLE}s. {C.PG} logical replication publishes these changes from the chunks, not from the {C.HYPERTABLE}.
+
+## Next steps
+
+<RelatedContentCards>
+  <RelatedContentCard title="Debezium" description="Capture and stream database changes in real time for event-driven architecture" href="/integrate/data-engineering-etl/debezium" />
+  <RelatedContentCard title="Understand hypertables" description="Learn how TimescaleDB partitions a hypertable into chunks" href="/learn/hypertables/understand-hypertables" />
+</RelatedContentCards>
