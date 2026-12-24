@@ -548,9 +548,11 @@ When an address is not set, the step that needs it skips with a reason. If an in
 
 These steps are on by default, because they act on the run's own services or create nothing: the
 IP allow list (a `docs-ci-` list with the range `203.0.113.0/24`, on the run's first service; the
-test detaches it with the page, and the teardown deletes it with the call of Console, then with the
-page when the list is still there), the fork (a `docs-ci-` fork of the run's second service, then
-deleted), and the steps that only read a page or open a dialog that creates nothing.
+test detaches it and deletes it with the steps of the page, then makes a second list of the same
+kind with the call of Console, and the teardown deletes each list of the test with the call of
+Console, then with the page when a list is still there), the fork (a `docs-ci-` fork of the run's
+second service, then deleted), and the steps that only read a page or open a dialog that creates
+nothing.
 
 When the teardown of the IP allow list spec fails, its list stays in the project. So before the
 test creates its list, it reads the lists, and it deletes each list of an earlier run with the calls
@@ -618,10 +620,11 @@ fences only.
 
 - Use `test` and the helpers of `console.ts`: `openProject`, `selectService` (the run's service, by
   its exact name), `openSqlEditor` (it checks that the editor runs on the run's service),
-  `openServiceTab` (a top tab of a service page, such as `Operations`: it checks that the page
-  moved to the tab, and clicks once more, with a line in the log, when a click did not take),
-  `expectPath`, `chooseOption` (a Console drop-down), and `expectServing` (wait
-  until the service runs SQL again).
+  `closeSqlEditor` (Console keeps the editor open for the user, and the open editor covers the
+  foot of a service page), `openServiceTab` (a top tab of a service page, such as `Operations`:
+  it checks that the page moved to the tab, and clicks once more, with a line in the log, when a
+  click did not take), `expectPath`, `chooseOption` (a Console drop-down), and `expectServing`
+  (wait until the service runs SQL again).
 - A statement that the page shows in a `sql` fence comes from `doc.fence("SELECT ...")`, which
   fails the spec as it loads when no fence of the page has that statement.
 - Find controls by role and accessible name, and use web-first assertions. Do not use fixed waits
@@ -662,7 +665,8 @@ fences only.
   - Put back in the test and after a failure: the HA replica (`ha-high-availability`,
     `tiger-cloud-essentials`), the read replica set (`ha-read-scaling`), the pooler and its role
     (`connection-pooling`), the IP allow list (`security-ip-allow-list`), a paused service
-    (`service-management`), and passwordless access (`security-passwordless-access`).
+    (`service-management`), passwordless access (`security-passwordless-access`), and the two
+    tables of the import of Console, which the psql tab makes again (`tiger-cloud-essentials`).
   - Put back in the test only: the compute size (`change-resources`), the environment
     (`service-management`), and the `conditions` table, which `quickstart-5-minutes` drops before
     and after.
