@@ -51,5 +51,5 @@ test("the project settings have the control that creates client credentials", as
 });
 
 // The parts of covered procedures, and the instructions outside a procedure, that no test runs.
-test.skip("Create client credentials, from the click on Create credentials on: the click creates a key pair in the project", () => {});
+test.skip("Create client credentials, from the click on Create credentials on: the click creates a key pair. The client credentials spec runs it when DOCS_TEST_PROJECT_ACTIONS is true", () => {});
 test.skip("Connect to MST, the MST tab: no MST account", () => {});

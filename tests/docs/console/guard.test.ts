@@ -1,11 +1,13 @@
 import { expect, test } from "@playwright/test";
-import { type Allowance, refusal } from "./guard.ts";
+import { callBody } from "./calls.ts";
+import { type Allowance, DOC_RANGE, refusal } from "./guard.ts";
 
 const API = "https://console.cloud.tigerdata.com/api";
 const call = (operation: object) => JSON.stringify(operation);
 const query = (operationName: string, variables = {}) =>
   call({ operationName, variables, query: `query ${operationName} { x }` });
-// An allowance for the run's service ours000001.
+// An allowance for the run's service ours000001 in the project proj000001. The test made the
+// credential KEYOURS, the list 41 and the invitation inv-ours.
 const allow = (
   mutations: string[],
   more: Partial<Allowance> = {},
@@ -15,6 +17,10 @@ const allow = (
   newService: [],
   serviceId: "ours000001",
   replicaSetIds: [],
+  projectId: "proj000001",
+  made: { accessKeys: ["KEYOURS"], listIds: [41], inviteIds: ["inv-ours"] },
+  inviteEmail: "invitee@example.com",
+  roleUserId: "user-member",
   ...more,
 });
 const mutation = (operationName: string, variables = {}) =>
@@ -166,6 +172,244 @@ test("lets through a mutation that creates a new service only with a test name a
       allow(["CreateService"]),
     ),
   ).toBe("mutation CreateService for a service that is not the run's own");
+});
+
+// Send one mutation with all the project rules allowed, and return the refusal.
+const project = (
+  name: string,
+  variables: object,
+  more: Partial<Allowance> = {},
+) =>
+  refusal(
+    "POST",
+    `${API}/query`,
+    mutation(name, variables),
+    allow(
+      [
+        "CreatePATRecord",
+        "RenamePATRecord",
+        "DeletePATRecord",
+        "ConfigureIPAllowList",
+        "BindIPAllowList",
+        "UnbindIPAllowList",
+        "InviteProjectMember",
+        "ResendInviteProjectMember",
+        "CancelProjectInvite",
+        "UpdateUserRole",
+      ],
+      more,
+    ),
+  );
+const P = "proj000001";
+
+test("lets through a client credential that the test creates, renames to a test name and deletes", () => {
+  expect(
+    project("CreatePATRecord", { projectId: P, name: "x1y2" }),
+  ).toBeUndefined();
+  expect(
+    project("CreatePATRecord", { projectId: "proj000002", name: "x" }),
+  ).toBe("mutation CreatePATRecord for a project that is not the test project");
+  expect(
+    project("CreatePATRecord", {
+      projectId: P,
+      name: "x",
+      accessKey: "KEYOTHER",
+    }),
+  ).toBe(
+    "mutation CreatePATRecord with variables other than a name and the project",
+  );
+  const rename = {
+    projectId: P,
+    accessKey: "KEYOURS",
+    newName: "docs-ci-0000",
+  };
+  expect(project("RenamePATRecord", rename)).toBeUndefined();
+  expect(project("RenamePATRecord", { ...rename, accessKey: "KEYOTHER" })).toBe(
+    "mutation RenamePATRecord for a client credential that this test did not create",
+  );
+  expect(project("RenamePATRecord", { ...rename, newName: "my-key" })).toBe(
+    "mutation RenamePATRecord with a name without the prefix docs-ci-",
+  );
+  expect(
+    project("DeletePATRecord", { projectId: P, accessKey: "KEYOURS" }),
+  ).toBeUndefined();
+  expect(
+    project("DeletePATRecord", { projectId: P, accessKey: "KEYOTHER" }),
+  ).toBe(
+    "mutation DeletePATRecord for a client credential that this test did not create",
+  );
+  // Without the mutation in the allowance, the rule does not apply.
+  expect(
+    refusal(
+      "POST",
+      `${API}/query`,
+      mutation("DeletePATRecord", { projectId: P, accessKey: "KEYOURS" }),
+      allow([]),
+    ),
+  ).toBe("mutation DeletePATRecord");
+});
+
+test("lets through an IP allow list with a test name and the documentation range, on the run's service only", () => {
+  const create = {
+    projectId: P,
+    cidrBlocks: [DOC_RANGE],
+    description: "docs-ci-0000",
+  };
+  expect(project("ConfigureIPAllowList", create)).toBeUndefined();
+  const badCreate =
+    "mutation ConfigureIPAllowList that creates a list without a docs-ci- name or with other ranges than the documentation range";
+  expect(
+    project("ConfigureIPAllowList", { ...create, description: "office" }),
+  ).toBe(badCreate);
+  expect(
+    project("ConfigureIPAllowList", { ...create, cidrBlocks: ["10.0.0.0/8"] }),
+  ).toBe(badCreate);
+  expect(
+    project("ConfigureIPAllowList", {
+      ...create,
+      cidrBlocks: [DOC_RANGE, "10.0.0.0/8"],
+    }),
+  ).toBe(badCreate);
+  // Delete: the list of the test, no ranges and no name.
+  const remove = { projectId: P, listId: 41, cidrBlocks: [], description: "" };
+  expect(project("ConfigureIPAllowList", remove)).toBeUndefined();
+  expect(project("ConfigureIPAllowList", { ...remove, listId: 42 })).toBe(
+    "mutation ConfigureIPAllowList for an IP allow list that this test did not create",
+  );
+  expect(project("ConfigureIPAllowList", { ...create, listId: 41 })).toBe(
+    "mutation ConfigureIPAllowList that changes a list instead of deleting it",
+  );
+  for (const name of ["BindIPAllowList", "UnbindIPAllowList"]) {
+    const bind = { projectId: P, serviceId: "ours000001", listId: 41 };
+    expect(project(name, bind)).toBeUndefined();
+    expect(project(name, { ...bind, serviceId: "other00001" })).toBe(
+      `mutation ${name} for a service that is not the run's own`,
+    );
+    expect(project(name, { ...bind, listId: 42 })).toBe(
+      `mutation ${name} for an IP allow list that this test did not create`,
+    );
+  }
+});
+
+test("lets through an invitation to the configured address only, and changes to the invitation of the test", () => {
+  const invite = { projectId: P, email: "invitee@example.com", role: "VIEWER" };
+  expect(project("InviteProjectMember", invite)).toBeUndefined();
+  expect(
+    project("InviteProjectMember", { ...invite, email: "someone@example.com" }),
+  ).toBe(
+    "mutation InviteProjectMember for an address that is not the configured invite address",
+  );
+  expect(project("InviteProjectMember", { ...invite, role: "ADMIN" })).toBe(
+    "mutation InviteProjectMember with another role than Viewer",
+  );
+  // Without a configured address, no invitation goes out.
+  expect(project("InviteProjectMember", invite, { inviteEmail: "" })).toBe(
+    "mutation InviteProjectMember for an address that is not the configured invite address",
+  );
+  for (const name of ["ResendInviteProjectMember", "CancelProjectInvite"]) {
+    expect(
+      project(name, { projectId: P, inviteId: "inv-ours" }),
+    ).toBeUndefined();
+    expect(project(name, { projectId: P, inviteId: "inv-other" })).toBe(
+      `mutation ${name} for an invitation that this test did not send`,
+    );
+  }
+});
+
+test("lets through a role change for the configured member only, never to Owner", () => {
+  const change = { projectId: P, userId: "user-member", role: "VIEWER" };
+  expect(project("UpdateUserRole", change)).toBeUndefined();
+  expect(project("UpdateUserRole", { ...change, userId: "user-owner" })).toBe(
+    "mutation UpdateUserRole for a member who is not the configured member",
+  );
+  expect(project("UpdateUserRole", { ...change, role: "OWNER" })).toBe(
+    "mutation UpdateUserRole that makes a member the owner",
+  );
+  expect(project("UpdateUserRole", change, { roleUserId: "" })).toBe(
+    "mutation UpdateUserRole for a member who is not the configured member",
+  );
+});
+
+test("checks the calls that the teardowns send themselves as any other call", () => {
+  // The bodies of callConsole, with the documents of calls.ts.
+  const send = (
+    name: Parameters<typeof callBody>[0],
+    variables: Record<string, unknown>,
+    more: Partial<Allowance> = {},
+  ) =>
+    refusal(
+      "POST",
+      `${API}/query`,
+      callBody(name, variables),
+      allow(["DeletePATRecord", "CancelProjectInvite", "UpdateUserRole"], more),
+    );
+  // The reads change nothing, and pass with no allowance.
+  for (const name of [
+    "GetPATRecords",
+    "GetProjectInvites",
+    "GetProjectMembers",
+  ] as const)
+    expect(
+      refusal("POST", `${API}/query`, callBody(name, { projectId: P })),
+    ).toBeUndefined();
+  // The credential, the invitation and the member of the test pass.
+  expect(
+    send("DeletePATRecord", { accessKey: "KEYOURS", projectId: P }),
+  ).toBeUndefined();
+  expect(
+    send("CancelProjectInvite", { inviteId: "inv-ours", projectId: P }),
+  ).toBeUndefined();
+  expect(
+    send("UpdateUserRole", {
+      role: "DEVELOPER",
+      projectId: P,
+      userId: "user-member",
+    }),
+  ).toBeUndefined();
+  // Anything else does not.
+  expect(send("DeletePATRecord", { accessKey: "KEYOTHER", projectId: P })).toBe(
+    "mutation DeletePATRecord for a client credential that this test did not create",
+  );
+  expect(
+    send("CancelProjectInvite", { inviteId: "inv-other", projectId: P }),
+  ).toBe(
+    "mutation CancelProjectInvite for an invitation that this test did not send",
+  );
+  expect(
+    send("UpdateUserRole", {
+      role: "DEVELOPER",
+      projectId: P,
+      userId: "user-owner",
+    }),
+  ).toBe(
+    "mutation UpdateUserRole for a member who is not the configured member",
+  );
+  expect(
+    send("UpdateUserRole", {
+      role: "OWNER",
+      projectId: P,
+      userId: "user-member",
+    }),
+  ).toBe("mutation UpdateUserRole that makes a member the owner");
+  // Before the fixture knows the member, no role changes.
+  expect(
+    send(
+      "UpdateUserRole",
+      { role: "DEVELOPER", projectId: P, userId: "user-member" },
+      { roleUserId: "" },
+    ),
+  ).toBe(
+    "mutation UpdateUserRole for a member who is not the configured member",
+  );
+  // A call of another project does not pass.
+  expect(
+    send("CancelProjectInvite", {
+      inviteId: "inv-ours",
+      projectId: "proj000002",
+    }),
+  ).toBe(
+    "mutation CancelProjectInvite for a project that is not the test project",
+  );
 });
 
 test("lets a drawer run its statement on the run's own service only", () => {

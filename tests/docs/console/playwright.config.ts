@@ -38,11 +38,12 @@ if (trace && process.env.CI)
   );
 
 // The specs of the "replicas" lane. Each spec that makes a service beside the two services of the
-// run is in this lane: the wizard makes one, and read scaling makes a read replica set. The lane
-// runs one spec at a time, so at most three docs-ci- services exist at once. The wizard spec uses
-// no service of the run (it sets serviceKey "none").
+// run is in this lane: the wizard makes one, the fork makes one, and read scaling makes a read
+// replica set. The lane runs one spec at a time, so at most three docs-ci- services exist at once.
+// The wizard spec uses no service of the run (it sets serviceKey "none").
 const REPLICA_SPECS = [
   "create-service.spec.ts",
+  "fork-services.spec.ts",
   "ha-high-availability.spec.ts",
   "ha-read-scaling.spec.ts",
   "tiger-cloud-essentials.spec.ts",
@@ -105,7 +106,8 @@ export default defineConfig<{ serviceKey: ServiceKey }>({
       testMatch: "service.teardown.ts",
       use: { serviceKey: "replicas" },
     },
-    // One spec at a time on the main service.
+    // One spec at a time on the main service. The IP allow list spec needs this: while its list
+    // is on the service, the service takes connections from the documentation range only.
     {
       name: "console",
       testMatch: "*.spec.ts",

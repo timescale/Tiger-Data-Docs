@@ -13,6 +13,7 @@ import {
   test as base,
   type Locator,
   type Page,
+  type Response,
 } from "@playwright/test";
 import { cloudClient, readCredentials } from "../lib/cloud.ts";
 import {
@@ -21,6 +22,13 @@ import {
   type Procedures,
 } from "../lib/labels.ts";
 import { CONSOLE_URL, projectId } from "./auth.ts";
+import { callBody, type CallName } from "./calls.ts";
+import {
+  LEARNED,
+  type LearnedAnswer,
+  learnAnswer,
+  type MadeByTest,
+} from "./learn.ts";
 import { type Allowance, refusal } from "./guard.ts";
 import {
   connection,
@@ -30,11 +38,76 @@ import {
 } from "./service.ts";
 import { ConsoleTerminal } from "./terminal.ts";
 
+export type { MadeByTest };
+
 // The read replica sets of the run's service, which an allowed mutation may name too. The API lists
 // the replica sets of the service, which proves that they belong to it.
 async function replicaSetIds(service: TestService): Promise<string[]> {
   const sets = await cloudClient(readCredentials()).listReplicaSets(service.id);
   return sets.map((set) => set.id);
+}
+
+// The switch of the tests that act outside the run's own services: they create a client
+// credential, send an invitation or change the role of a member. See tests/docs/README.md.
+export const PROJECT_ACTIONS = "DOCS_TEST_PROJECT_ACTIONS";
+
+// Skip the current test unless the switch is on.
+export function needProjectActions(): void {
+  test.skip(
+    process.env[PROJECT_ACTIONS] !== "true",
+    `${PROJECT_ACTIONS} is not "true". This test acts on the project, outside the run's services (see tests/docs/README.md)`,
+  );
+}
+
+// The addresses of the members specs. Each is a secret: no test prints it, and no locator holds
+// it (see markRows). A spec never invites or changes the account that the tests log in as, or the
+// owner of the project, so such an address counts as not given.
+export function memberAddresses(env = process.env): {
+  invite: string;
+  role: string;
+} {
+  const never = [env.CONSOLE_EMAIL, env.DOCTEST_INPUT_OWNER_EMAIL]
+    .filter(Boolean)
+    .map((address) => address!.trim().toLowerCase());
+  const given = (name: string) => {
+    const address = (env[name] ?? "").trim().toLowerCase();
+    return address && !never.includes(address) ? address : "";
+  };
+  return {
+    invite: given("DOCTEST_INPUT_INVITE_EMAIL"),
+    role: given("DOCTEST_INPUT_ROLE_EMAIL"),
+  };
+}
+
+// The operations of a request to /api/query: one, or a batch.
+function operations(
+  body: string | null,
+): { operationName?: string; variables?: Record<string, unknown> }[] {
+  try {
+    return [JSON.parse(body ?? "")].flat();
+  } catch {
+    return [];
+  }
+}
+
+// Read one answer of Console into `made` (learnAnswer in learn.ts).
+async function learn(
+  response: Response,
+  made: MadeByTest,
+  addresses: { invite: string; role: string },
+): Promise<void> {
+  if (new URL(response.url()).pathname !== "/api/query") return;
+  const sent = operations(response.request().postData());
+  if (!sent.some((op) => LEARNED.has(op.operationName ?? ""))) return;
+  let answers: unknown[];
+  try {
+    answers = [await response.json()].flat();
+  } catch {
+    return;
+  }
+  sent.forEach((op, i) =>
+    learnAnswer(made, addresses, op, answers[i] as LearnedAnswer),
+  );
 }
 
 export const test = base.extend<{
@@ -43,6 +116,7 @@ export const test = base.extend<{
   allowedMutations: string[];
   replicaSetOnlyMutations: string[];
   newServiceMutations: string[];
+  made: MadeByTest;
 }>({
   // Which service of the run a project uses (see service.ts). The config sets it per project.
   serviceKey: ["main", { option: true }],
@@ -62,6 +136,17 @@ export const test = base.extend<{
   // wizard. They name no service, and the new service must have a docs-ci- name.
   newServiceMutations: [[], { option: true }],
 
+  made: async ({}, use) =>
+    use({
+      accessKeys: [],
+      listIds: [],
+      inviteIds: [],
+      credentials: [],
+      forkIds: [],
+      invited: false,
+      member: { userId: "", roleBefore: "" },
+    }),
+
   page: async (
     {
       page,
@@ -69,26 +154,53 @@ export const test = base.extend<{
       replicaSetOnlyMutations,
       newServiceMutations,
       serviceKey,
+      made,
     },
     use,
     testInfo,
   ) => {
     // A project with no service of the run, such as the wizard, may name no service.
     const service = serviceKey === "none" ? undefined : readService(serviceKey);
+    const addresses = memberAddresses();
     const allowance: Allowance = {
       mutations: allowedMutations,
       replicaSetOnly: replicaSetOnlyMutations,
       newService: newServiceMutations,
       serviceId: service?.id ?? "",
       replicaSetIds: [],
+      projectId: projectId(),
+      made,
+      inviteEmail: addresses.invite,
+      roleUserId: "",
     };
+    // Learn what the test makes from the answers of Console. A check waits for the answers that
+    // are still being read.
+    const reading = new Set<Promise<void>>();
+    page.on("response", (response) => {
+      const done = learn(response, made, addresses).finally(() =>
+        reading.delete(done),
+      );
+      reading.add(done);
+    });
     const refused: string[] = [];
     // Refuse each Console call that writes, unless the allowance of the spec covers it.
     await page.route(`${CONSOLE_URL}/api/**`, async (route) => {
       const request = route.request();
-      const check = () =>
-        refusal(request.method(), request.url(), request.postData(), allowance);
+      const check = () => {
+        allowance.roleUserId = made.member.userId;
+        return refusal(
+          request.method(),
+          request.url(),
+          request.postData(),
+          allowance,
+        );
+      };
       let why = check();
+      // The answer that names a new object can still be in reading. Wait for it, then check again.
+      if (why && reading.size) {
+        await Promise.all([...reading]);
+        why = check();
+      }
       // A read replica set has its own ID. Read the replica sets of the service again, then check
       // once more: a spec can create a replica set and then change it.
       if (service && why?.endsWith("is not the run's own")) {
@@ -359,6 +471,69 @@ export function captioned(
     .last();
 }
 
+// Send one call of calls.ts to the Console API from the page, with the session of the run, and
+// return its data. The page must show Console. The call goes through the guard as each call of the
+// page does, and the fixture learns from its answer. A teardown uses it so that it does not depend
+// on the controls that its test checks. An error gives the call and counts only.
+export async function callConsole(
+  page: Page,
+  name: CallName,
+  variables: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const answer = await page.evaluate(
+    async (body) => {
+      try {
+        const response = await fetch("/api/query", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body,
+        });
+        const json = await response.json().catch(() => undefined);
+        return {
+          status: response.status,
+          data: json?.data ?? null,
+          errors: json?.errors?.length ?? 0,
+        };
+      } catch {
+        // The guard aborted the call, and printed why.
+        return { status: 0, data: null, errors: 0 };
+      }
+    },
+    callBody(name, variables),
+  );
+  if (answer.status !== 200 || answer.errors || !answer.data)
+    throw new Error(
+      `${name} failed: HTTP ${answer.status}, ${answer.errors} errors`,
+    );
+  return answer.data as Record<string, unknown>;
+}
+
+// Mark each row of the tables on the page that holds `value`, with data-docs-test="<mark>", and
+// return the number of rows with the mark. Use it for a value that no locator may hold, such as an
+// address or a key: Playwright prints a locator in its errors. The value goes to the browser as an
+// argument only. A row that Console draws again loses the mark, so a step on it then fails, and
+// the guard checks each mutation on its own (guard.ts).
+export async function markRows(
+  page: Page,
+  value: string,
+  mark: string,
+): Promise<number> {
+  return page.evaluate(
+    ([text, name]) => {
+      let count = 0;
+      for (const row of document.querySelectorAll('[role="row"]')) {
+        const holds = (row.textContent ?? "").toLowerCase().includes(text);
+        if (holds) count++;
+        if (holds) row.setAttribute("data-docs-test", name);
+        else if (row.getAttribute("data-docs-test") === name)
+          row.removeAttribute("data-docs-test");
+      }
+      return count;
+    },
+    [value.toLowerCase(), mark],
+  );
+}
+
 // Type a secret value, such as an address, into a field. A fill that fails prints its value in
 // the call log, and the logs are public. A click and insertText print no value.
 export async function typeSecret(field: Locator, value: string): Promise<void> {
@@ -369,6 +544,45 @@ export async function typeSecret(field: Locator, value: string): Promise<void> {
     (await field.inputValue()) === value,
     "the field holds the typed value",
   ).toBe(true);
+}
+
+// The rows that markRows marked.
+export function marked(page: Page, mark: string): Locator {
+  return page.locator(`[data-docs-test="${mark}"]`);
+}
+
+// The ⋮ button of a table row. It has no name, only a data-cy, and the project menu of the header
+// has the same data-cy: so look in the row only.
+export function rowMenu(row: Locator): Locator {
+  return row.locator(
+    '[data-cy^="contextual-menu"][data-cy$="button-open"], [data-cy="client-credentials-context-menu"]',
+  );
+}
+
+// Load `path` and return the data of the first answer to the query `operationName`, so that a
+// teardown can confirm what is left. The data is never printed.
+export async function loadAndRead(
+  page: Page,
+  path: string,
+  operationName: string,
+): Promise<Record<string, unknown>> {
+  const answer = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === "/api/query" &&
+      operations(response.request().postData()).some(
+        (op) => op.operationName === operationName,
+      ),
+  );
+  await page.goto(path);
+  const response = await answer;
+  const sent = operations(response.request().postData());
+  const answers = [await response.json()].flat() as {
+    data?: Record<string, unknown>;
+  }[];
+  return (
+    answers[sent.findIndex((op) => op.operationName === operationName)]?.data ??
+    {}
+  );
 }
 
 // Click a control that sends a Console mutation, and wait until its answer comes back. A page that
