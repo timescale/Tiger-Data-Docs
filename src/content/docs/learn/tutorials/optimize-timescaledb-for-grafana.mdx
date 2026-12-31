@@ -1,0 +1,758 @@
+---
+title: Optimize TimescaleDB for Grafana
+description: Speed up slow Grafana dashboards with time buckets, continuous aggregates, and the columnstore, using twenty years of factory sensor data
+---
+
+import { NumberedList, NumberedItem } from "@components/NumberedList";
+
+This tutorial shows you how to make slow Grafana dashboards load fast by changing their queries and the TimescaleDB database they read, through four case studies. It uses a sample manufacturing dataset with hourly readings from ten sensors on each of twenty factory machines over twenty years, with about 35 million records in total.
+
+If you want an overview of using Grafana with Tiger Cloud first, see [Integrate Grafana with Tiger Cloud](https://www.tigerdata.com/docs/integrate/observability-alerting/grafana).
+
+## What you learn
+
+- How to write panel queries with `time_bucket()`, `$__interval`, and `$__timeFilter()`.
+- Why long-range panels should read continuous aggregates.
+- How to store percentiles in a continuous aggregate and combine them with `rollup()`.
+- How to speed up wide range scans with the columnstore.
+
+## Set up the data
+
+<NumberedList>
+<NumberedItem title="Create a Tiger Cloud service">
+
+Create a Tiger Cloud service by following [our previous guide](https://www.tigerdata.com/docs/get-started/quickstart/create-service). Download the configuration file when you create it, and keep it for the next step. The file holds your connection string.
+
+> **Note:** You can also follow this tutorial with a self-hosted TimescaleDB database instead.
+
+</NumberedItem>
+<NumberedItem title="Connect to your service">
+
+Save your connection string in the `DATABASE_URL` environment variable and connect to your database with these commands:
+
+```bash
+export DATABASE_URL="<connection string>"
+psql "$DATABASE_URL"
+```
+
+Initializing `DATABASE_URL` is required for the loading script in Step 4.
+
+</NumberedItem>
+<NumberedItem title="Create the hypertable">
+
+Create the `sensor_data` hypertable by running this SQL in your `psql` session:
+
+```sql
+CREATE TABLE sensor_data (
+    reading_id  bigint NOT NULL,
+    time        timestamptz NOT NULL,
+    device_id   text NOT NULL,
+    tag         text NOT NULL,
+    value       double precision,
+    unit        text,
+    description text
+);
+
+SELECT create_hypertable(
+    'sensor_data',
+    by_range('time', INTERVAL '7 days'),
+    create_default_indexes => false
+);
+
+CREATE INDEX sensor_data_device_tag_time_idx
+    ON sensor_data (device_id, tag, time DESC);
+```
+
+</NumberedItem>
+<NumberedItem title="Load the manufacturing dataset">
+
+Type `\q` to quit `psql`. Stay in the same terminal, so `DATABASE_URL` keeps its value, and download `manufacturing-large.zip`.
+
+Unzip the dataset and install `psycopg`, the PostgreSQL driver for Python, by running these commands:
+
+```bash
+unzip manufacturing-large.zip
+pip install "psycopg[binary]"
+```
+
+Save this script as `load_data.py` and run it in the same directory. It may take about four minutes, depending on your internet connection.
+
+```python
+"""
+Load manufacturing-large.csv into the sensor_data hypertable.
+
+The script numbers each reading in file order, which is time order,
+and shifts every timestamp forward so the newest reading falls in
+the current hour.
+"""
+import csv
+import os
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+import psycopg
+
+CSV_PATH = Path(__file__).resolve().parent / "manufacturing-large.csv"
+COPY_SQL = """
+    COPY sensor_data
+        (reading_id, time, device_id, tag, value, unit, description)
+    FROM STDIN
+"""
+
+
+def read_rows():
+    with CSV_PATH.open(newline="", encoding="utf-8") as f:
+        yield from csv.DictReader(f)
+
+
+def main():
+    url = os.environ.get("DATABASE_URL")
+    if not url:
+        sys.exit("Set DATABASE_URL to your service connection string.")
+    if not CSV_PATH.exists():
+        sys.exit(f"Can't find {CSV_PATH}. Unzip manufacturing-large.zip first.")
+
+    print("Finding the newest reading in the file...")
+    newest = max(datetime.fromisoformat(r["time"]) for r in read_rows())
+    this_hour = datetime.now(timezone.utc).replace(
+        minute=0, second=0, microsecond=0
+    )
+    shift = this_hour - newest
+    print(f"Shifting timestamps forward by {shift.days} days.")
+
+    with psycopg.connect(url) as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT count(*) FROM sensor_data")
+            if cur.fetchone()[0] > 0:
+                sys.exit("sensor_data already has rows. Nothing loaded.")
+
+            with cur.copy(COPY_SQL) as copy:
+                for reading_id, r in enumerate(read_rows(), start=1):
+                    copy.write_row((
+                        reading_id,
+                        datetime.fromisoformat(r["time"]) + shift,
+                        r["device_id"],
+                        r["tag"],
+                        r["value"],
+                        r["unit"],
+                        r["description"],
+                    ))
+                    if reading_id % 500_000 == 0:
+                        print(f"Sent {reading_id:,} rows...")
+
+    print(f"Loaded {reading_id:,} rows into sensor_data.")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+The loading script does three things:
+
+- It reads the file once to find the newest reading, then shifts every timestamp forward by the same amount so the newest reading falls in the current hour. The shift makes queries about today and the past year return data.
+- It numbers the readings in the order they appear in the file, which is time order, and stores the number in `reading_id`.
+- It streams the rows into `sensor_data` with the PostgreSQL `COPY` command, which is much faster than inserting rows one at a time.
+
+Verify the script loaded about 35 million rows into the table.
+
+```
+Finding the newest reading in the file...
+Shifting timestamps forward by 121 days.
+Sent 500,000 rows...
+...
+Sent 35,000,000 rows...
+Loaded 35,040,200 rows into sensor_data.
+```
+
+</NumberedItem>
+<NumberedItem title="Verify the data loaded correctly">
+
+Reconnect to your database with `psql`. Update the planner statistics with `ANALYZE` and count the rows and chunks by running this SQL:
+
+```sql
+ANALYZE sensor_data;
+
+SELECT count(*) AS readings,
+        min(time) AS first_reading,
+        max(time) AS last_reading
+FROM sensor_data;
+
+SELECT count(*) AS chunks FROM show_chunks('sensor_data');
+```
+
+Verify the output shows about 35 million readings, a time range of about twenty years that ends in the current hour, and about one chunk for each week of data.
+
+```
+ readings |     first_reading      |      last_reading
+----------+------------------------+------------------------
+ 35040200 | 2006-12-29 22:00:00+00 | 2026-12-24 22:00:00+00
+(1 row)
+
+ chunks
+--------
+   1044
+(1 row)
+```
+
+</NumberedItem>
+</NumberedList>
+
+## Connect Grafana to your service
+
+<NumberedList>
+<NumberedItem title="Create a read-only role">
+
+Create the `grafana_reader` role and let it read `sensor_data` by running this SQL in your `psql` session. Replace `<password>` with a password you choose.
+
+```sql
+CREATE ROLE grafana_reader WITH LOGIN PASSWORD '<password>';
+GRANT USAGE ON SCHEMA public TO grafana_reader;
+GRANT SELECT ON sensor_data TO grafana_reader;
+```
+
+</NumberedItem>
+<NumberedItem title="Start Grafana (in a second terminal)">
+
+Start Grafana in a Docker container by running this command:
+
+```bash
+docker run -d -p 3000:3000 --name=grafana grafana/grafana-enterprise
+```
+
+Open `http://localhost:3000` in your browser. Grafana may take a few seconds to start, so reload the page if it doesn't open. Sign in with the username `admin` and the password `admin`, then select `Skip` in the `Update your password` dialog.
+
+> **Note:** You can also follow this tutorial with an existing Grafana instance or a Grafana Cloud account.
+
+</NumberedItem>
+<NumberedItem title="Add the data source">
+
+In Grafana, open `Connections` > `Add new connection`, select `PostgreSQL`, and select `Add new data source`. Enter these settings, with the host and port from your connection string, and leave the other fields as they are.
+
+| Field | Value |
+|---|---|
+| `Host URL` | `<host>:<port>` |
+| `Database name` | `tsdb`, or your database's name on self-hosted TimescaleDB |
+| `Username` | `grafana_reader` |
+| `Password` | The password from Step 1 |
+| `TLS/SSL Mode` | `require` |
+| `TimescaleDB`, under `Additional settings` | On |
+
+Select `Save & test`. Verify Grafana reports `Database Connection OK`.
+
+</NumberedItem>
+</NumberedList>
+
+## Import the slow dashboards
+
+<NumberedList>
+<NumberedItem title="Import the Machine readings dashboard">
+
+In Grafana, open `Dashboards`, select `New` > `Import dashboard`, and paste this JSON into the text area:
+
+```json
+{
+  "__inputs": [
+    {
+      "name": "DS_TIGER_CLOUD",
+      "label": "Tiger Cloud",
+      "type": "datasource",
+      "pluginId": "grafana-postgresql-datasource"
+    }
+  ],
+  "title": "Machine readings",
+  "time": { "from": "now-20y", "to": "now" },
+  "schemaVersion": 39,
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Temperatures, machine1",
+      "gridPos": { "h": 12, "w": 24, "x": 0, "y": 0 },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_TIGER_CLOUD}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT time, tag, value\nFROM sensor_data\nWHERE device_id = 'machine1'\n  AND tag IN ('temperature', 'bearing_temperature', 'hydraulic_oil_temp')\n  AND $__timeFilter(time)\nORDER BY time"
+        }
+      ]
+    }
+  ]
+}
+```
+
+Select `Load`, select your PostgreSQL data source in the `DS_TIGER_CLOUD` field, then select `Import`.
+
+</NumberedItem>
+<NumberedItem title="Import the Plant history dashboard">
+
+Import this JSON the same way:
+
+```json
+{
+  "__inputs": [
+    {
+      "name": "DS_TIGER_CLOUD",
+      "label": "Tiger Cloud",
+      "type": "datasource",
+      "pluginId": "grafana-postgresql-datasource"
+    }
+  ],
+  "title": "Plant history",
+  "time": { "from": "now-20y", "to": "now" },
+  "schemaVersion": 39,
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Peak power by machine",
+      "gridPos": { "h": 10, "w": 24, "x": 0, "y": 0 },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_TIGER_CLOUD}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT time_bucket('$__interval', time) AS time,\n       device_id,\n       max(value) AS peak_kw\nFROM sensor_data\nWHERE tag = 'power_consumption'\n  AND $__timeFilter(time)\nGROUP BY 1, 2\nORDER BY 1"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "heatmap",
+      "title": "Vibration, 95th percentile by machine",
+      "gridPos": { "h": 10, "w": 24, "x": 0, "y": 10 },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${DS_TIGER_CLOUD}"
+      },
+      "options": { "calculate": false },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT time_bucket('$__interval', time) AS time,\n       device_id,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY value) AS p95\nFROM sensor_data\nWHERE tag = 'vibration'\n  AND $__timeFilter(time)\nGROUP BY 1, 2\nORDER BY 1"
+        }
+      ]
+    }
+  ]
+}
+```
+
+</NumberedItem>
+<NumberedItem title="Read a panel's query time">
+
+Open the `Machine readings` dashboard, which opens at a 20-year time range. Hover over the `Temperatures, machine1` panel, open its menu, and select `Inspect` > `Query`. Then open the `Stats` tab.
+
+Verify the tab shows `Total request time` and `Total number rows` for the panel's query. You will read these two figures for each panel in the cases that follow.
+
+</NumberedItem>
+</NumberedList>
+
+## Case 1: Group raw readings with `time_bucket()`
+
+### Symptom
+
+The `Temperatures, machine1` panel on the `Machine readings` dashboard draws three temperature sensors over twenty years. It shows the correct lines and takes a long time to load.
+
+### Diagnosis
+
+Find the row count in the stats you read in the previous section. The panel runs this query:
+
+```sql
+SELECT time, tag, value
+FROM sensor_data
+WHERE device_id = 'machine1'
+  AND tag IN ('temperature', 'bearing_temperature', 'hydraulic_oil_temp')
+  AND $__timeFilter(time)
+ORDER BY time
+```
+
+Verify the `Stats` tab shows about 175,000 rows.
+
+Grafana fetches every reading in the time range, which is far more points than the panel can draw.
+
+### Fix
+
+Open the panel's menu and select `Edit`. Replace the query with this SQL:
+
+```sql
+SELECT time_bucket('$__interval', time) AS time,
+       tag,
+       avg(value) AS value
+FROM sensor_data
+WHERE device_id = 'machine1'
+  AND tag IN ('temperature', 'bearing_temperature', 'hydraulic_oil_temp')
+  AND $__timeFilter(time)
+GROUP BY 1, 2
+ORDER BY 1
+```
+
+Select `Run query`. Select `Save`, then `Save` again in the dialog. Select `Back`, then `Exit edit`, to return to the dashboard.
+
+Grafana replaces `$__interval` with a bucket width that suits the time range and the panel's width, and it replaces `$__timeFilter(time)` with the dashboard's time range. TimescaleDB uses that range on `time` to skip the chunks outside it.
+
+### Confirm
+
+Read the panel's stats again. Verify the `Stats` tab shows far fewer rows and a much shorter total request time.
+
+On the test service, the row count fell from 175,201 to 1,044, and the total request time fell from 3.9 s to 0.57 s.
+
+## Case 2: Move long ranges to a continuous aggregate
+
+### Symptom
+
+The `Peak power by machine` panel on the `Plant history` dashboard already groups its readings with `time_bucket()` and `$__interval`. It still takes a long time to load at the 20-year range.
+
+### Diagnosis
+
+Read the panel's stats, as you did in [Import the slow dashboards](#import-the-slow-dashboards). The panel runs this query:
+
+```sql
+SELECT time_bucket('$__interval', time) AS time,
+       device_id,
+       max(value) AS peak_kw
+FROM sensor_data
+WHERE tag = 'power_consumption'
+  AND $__timeFilter(time)
+GROUP BY 1, 2
+ORDER BY 1
+```
+
+Verify the `Stats` tab shows a low row count and a long total request time.
+
+PostgreSQL reads twenty years of raw readings and recalculates every bucket on each load for each person who opens the dashboard.
+
+### Fix
+
+Create a [continuous aggregate](https://www.tigerdata.com/docs/build/continuous-aggregates/create-a-continuous-aggregate) that stores the daily peak for each machine and sensor, add a refresh policy, and let `grafana_reader` read it, by running this SQL in your `psql` session. TimescaleDB calculates twenty years of daily buckets when you create it, which may take about 30 seconds.
+
+```sql
+CREATE MATERIALIZED VIEW sensor_daily
+WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS
+SELECT time_bucket('1 day', time) AS bucket,
+       device_id,
+       tag,
+       max(value) AS max_value
+FROM sensor_data
+GROUP BY bucket, device_id, tag;
+
+SELECT add_continuous_aggregate_policy('sensor_daily',
+    start_offset => INTERVAL '1 month',
+    end_offset => INTERVAL '1 day',
+    schedule_interval => INTERVAL '1 hour');
+
+GRANT SELECT ON sensor_daily TO grafana_reader;
+```
+
+With `timescaledb.materialized_only = false`, you turn on [real-time aggregation](https://www.tigerdata.com/docs/learn/continuous-aggregates/real-time-aggregates), so the panel also gets the readings that arrived after the last refresh.
+
+Open the panel's menu and select `Edit`. Replace the query with this SQL:
+
+```sql
+SELECT time_bucket('$__interval', bucket) AS time,
+       device_id,
+       max(max_value) AS peak_kw
+FROM sensor_daily
+WHERE tag = 'power_consumption'
+  AND $__timeFilter(bucket)
+GROUP BY 1, 2
+ORDER BY 1
+```
+
+Select `Query options` above the query and set `Min interval` to `1d`. Then select `Run query`, save the dashboard, and return to it as before.
+
+With `Min interval` at `1d`, Grafana never asks for buckets narrower than the daily buckets in `sensor_daily`.
+
+### Confirm
+
+Read the panel's stats again. Verify the `Stats` tab shows a much shorter total request time at the 20-year range.
+
+On the test service, the total request time fell from 2.1 s to 0.24 s.
+
+## Case 3: Store percentiles in a continuous aggregate
+
+### Symptom
+
+The `Vibration, 95th percentile by machine` heatmap on the `Plant history` dashboard takes a long time to load at the 20-year range.
+
+### Diagnosis
+
+Read the heatmap's stats. The panel runs this query:
+
+```sql
+SELECT time_bucket('$__interval', time) AS time,
+       device_id,
+       percentile_cont(0.95) WITHIN GROUP (ORDER BY value) AS p95
+FROM sensor_data
+WHERE tag = 'vibration'
+  AND $__timeFilter(time)
+GROUP BY 1, 2
+ORDER BY 1
+```
+
+Verify the `Stats` tab shows a low row count and a long total request time.
+
+PostgreSQL sorts the raw readings in every bucket to find each percentile on each load.
+
+### Fix
+
+Store a sketch of each day's values with [`percentile_agg()`](https://www.tigerdata.com/docs/reference/toolkit/percentile-approximation/uddsketch/percentile_agg) from TimescaleDB Toolkit by running this SQL in your `psql` session. Creating the continuous aggregate may take about a minute.
+
+```sql
+CREATE EXTENSION IF NOT EXISTS timescaledb_toolkit;
+
+CREATE MATERIALIZED VIEW sensor_daily_percentiles
+WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS
+SELECT time_bucket('1 day', time) AS bucket,
+       device_id,
+       tag,
+       percentile_agg(value) AS percentiles
+FROM sensor_data
+GROUP BY bucket, device_id, tag;
+
+SELECT add_continuous_aggregate_policy('sensor_daily_percentiles',
+    start_offset => INTERVAL '1 month',
+    end_offset => INTERVAL '1 day',
+    schedule_interval => INTERVAL '1 hour');
+
+GRANT SELECT ON sensor_daily_percentiles TO grafana_reader;
+```
+
+Open the panel's menu and select `Edit`. Replace the query with this SQL:
+
+```sql
+SELECT time_bucket('$__interval', bucket) AS time,
+       device_id,
+       approx_percentile(0.95, rollup(percentiles)) AS p95
+FROM sensor_daily_percentiles
+WHERE tag = 'vibration'
+  AND $__timeFilter(bucket)
+GROUP BY 1, 2
+ORDER BY 1
+```
+
+Set `Min interval` to `1d` under `Query options`. Then select `Run query`, save the dashboard, and return to it as before.
+
+A 95th percentile for a week can't be calculated from seven daily percentiles, which is why you store a sketch of each day's values in `sensor_daily_percentiles`. [`rollup()`](https://www.tigerdata.com/docs/reference/toolkit/percentile-approximation/uddsketch/rollup) combines the daily sketches into the panel's buckets, and [`approx_percentile()`](https://www.tigerdata.com/docs/reference/toolkit/percentile-approximation/uddsketch/approx_percentile) reads the 95th percentile from each combined sketch.
+
+### Confirm
+
+Read the heatmap's stats again. Verify the heatmap shows the same pattern as before, and the `Stats` tab shows a shorter total request time.
+
+On the test service, the total request time fell from 3.3 s to 1.2 s.
+
+## Case 4: Turn on the columnstore
+
+### Symptom
+
+After Case 1, the `Temperatures, machine1` panel receives few rows. PostgreSQL still reads twenty years of raw readings on each load to calculate them. This panel has to keep reading `sensor_data` because, for short time ranges, it shows hourly readings, and you stored only daily values in the continuous aggregates.
+
+### Diagnosis
+
+Run [`EXPLAIN (ANALYZE, BUFFERS)`](https://www.postgresql.org/docs/current/sql-explain.html) on the panel's query in your `psql` session. In this version, the seven-day bucket and the 20-year range are written out, because `psql` has no Grafana macros.
+
+```sql
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT time_bucket('7 days', time) AS time,
+       tag,
+       avg(value) AS value
+FROM sensor_data
+WHERE device_id = 'machine1'
+  AND tag IN ('temperature', 'bearing_temperature', 'hydraulic_oil_temp')
+  AND time >= now() - INTERVAL '20 years'
+GROUP BY 1, 2
+ORDER BY 1;
+```
+
+Here's an example output, trimmed to the first chunk line:
+
+```
+Sort  (cost=507128.72..507778.87 rows=260060 width=30) (actual time=709.618..710.847 rows=3132.00 loops=1)
+  Sort Key: (time_bucket('7 days'::interval, sensor_data."time"))
+  Sort Method: quicksort  Memory: 260kB
+  Buffers: shared hit=209623
+  ->  Finalize HashAggregate  (cost=470908.63..483738.30 rows=260060 width=30) (actual time=707.878..709.958 rows=3132.00 loops=1)
+        Group Key: (time_bucket('7 days'::interval, sensor_data."time")), sensor_data.tag
+        Planned Partitions: 4  Batches: 1  Memory Usage: 2577kB
+        Buffers: shared hit=209620
+        ->  Custom Scan (ChunkAppend) on sensor_data  (cost=434764.97..440479.38 rows=457153 width=54) (actual time=1.060..705.715 rows=6261.00 loops=1)
+              Chunks excluded during startup: 0
+              Buffers: shared hit=209620
+              ->  Partial HashAggregate  (cost=307.05..311.02 rows=318 width=54) (actual time=1.059..1.063 rows=6.00 loops=1)
+                    Group Key: time_bucket('7 days'::interval, _hyper_10_4997_chunk."time"), _hyper_10_4997_chunk.tag
+                    Batches: 1  Memory Usage: 48kB
+                    Buffers: shared hit=148
+                    ->  Bitmap Heap Scan on _hyper_10_4997_chunk  (cost=18.82..304.30 rows=366 width=30) (actual time=0.185..0.967 rows=366.00 loops=1)
+                          Recheck Cond: ((device_id = 'machine1'::text) AND (tag = ANY ('{temperature,bearing_temperature,hydraulic_oil_temp}'::text[])) AND ("time" >= (now() - '20 years'::interval)))
+                          Heap Blocks: exact=137
+                          Buffers: shared hit=148
+                          ->  Bitmap Index Scan on _hyper_10_4997_chunk_sensor_data_device_tag_time_idx  (cost=0.00..18.73 rows=366 width=0) (actual time=0.120..0.120 rows=366.00 loops=1)
+                                Index Cond: ((device_id = 'machine1'::text) AND (tag = ANY ('{temperature,bearing_temperature,hydraulic_oil_temp}'::text[])) AND ("time" >= (now() - '20 years'::interval)))
+                                Index Searches: 2
+                                Buffers: shared hit=11
+              ...
+Planning:
+  Buffers: shared hit=60642
+Planning Time: 154.722 ms
+Execution Time: 799.365 ms
+```
+
+Verify the plan has a chunk line for each week in the range and a high count on the top `Buffers` line.
+
+In the rowstore, PostgreSQL reads whole rows to get `time` and `value`, including the `unit` and `description` text stored with every reading.
+
+### Fix
+
+Turn on the [columnstore](https://www.tigerdata.com/docs/learn/columnar-storage/understand-hypercore) for `sensor_data` by running this SQL. It groups rows by machine and sensor, and sorts them by time within each group.
+
+```sql
+ALTER TABLE sensor_data SET (
+    timescaledb.enable_columnstore = true,
+    timescaledb.segmentby = 'device_id, tag',
+    timescaledb.orderby = 'time DESC'
+);
+```
+
+Convert every chunk to the columnstore with [`convert_to_columnstore()`](https://www.tigerdata.com/docs/reference/timescaledb/hypercore/convert_to_columnstore) by running this SQL. The conversion may take about a minute.
+
+```sql
+DO $$
+DECLARE
+    chunk regclass;
+BEGIN
+    FOR chunk IN SELECT c FROM show_chunks('sensor_data') AS c LOOP
+        CALL convert_to_columnstore(chunk);
+    END LOOP;
+END
+$$;
+```
+
+In an application, add a [columnstore policy](https://www.tigerdata.com/docs/reference/timescaledb/hypercore/add_columnstore_policy) to convert chunks automatically as they age.
+
+### Confirm
+
+Run `EXPLAIN (ANALYZE, BUFFERS)` on the same query again:
+
+```sql
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT time_bucket('7 days', time) AS time,
+       tag,
+       avg(value) AS value
+FROM sensor_data
+WHERE device_id = 'machine1'
+  AND tag IN ('temperature', 'bearing_temperature', 'hydraulic_oil_temp')
+  AND time >= now() - INTERVAL '20 years'
+GROUP BY 1, 2
+ORDER BY 1;
+```
+
+Here's an example output, trimmed to the first chunk line:
+
+```
+Sort  (cost=60286.85..60756.53 rows=187871 width=30) (actual time=88.440..89.683 rows=3132.00 loops=1)
+  Sort Key: (time_bucket('7 days'::interval, sensor_data."time"))
+  Sort Method: quicksort  Memory: 260kB
+  Buffers: shared hit=4178
+  ->  Finalize HashAggregate  (cost=41011.87..43829.94 rows=187871 width=30) (actual time=86.771..88.827 rows=3132.00 loops=1)
+        Group Key: (time_bucket('7 days'::interval, sensor_data."time")), sensor_data.tag
+        Batches: 1  Memory Usage: 2577kB
+        Buffers: shared hit=4175
+        ->  Custom Scan (ChunkAppend) on sensor_data  (cost=25155.17..35065.61 rows=792835 width=54) (actual time=0.125..85.352 rows=6261.00 loops=1)
+              Chunks excluded during startup: 0
+              Buffers: shared hit=4175
+              ->  Custom Scan (VectorAgg)  (cost=24.09..32.70 rows=688 width=54) (actual time=0.124..0.127 rows=6.00 loops=1)
+                    Buffers: shared hit=4
+                    ->  Custom Scan (ColumnarScan) on _hyper_10_4997_chunk  (cost=16.59..16.59 rows=1000 width=30) (actual time=0.000..0.001 rows=366.00 loops=1)
+                          Vectorized Filter: ("time" >= (now() - '20 years'::interval))
+                          ->  Index Scan using _hyper_10_4997_chunk_compress_device_id_tag__ts_meta_v2_fir_idx on _hyper_10_4997_chunk_compressed  (cost=0.28..6.59 rows=1 width=148) (actual time=0.048..0.051 rows=3.00 loops=1)
+                                Index Cond: ((device_id = 'machine1'::text) AND (tag = ANY ('{temperature,bearing_temperature,hydraulic_oil_temp}'::text[])) AND (_ts_meta_v2_first_time >= (now() - '20 years'::interval)))
+                                Index Searches: 1
+                                Buffers: shared hit=4
+              ...
+Planning:
+  Buffers: shared hit=274090 read=1044
+  I/O Timings: shared read=9.773
+Planning Time: 536.247 ms
+Execution Time: 173.040 ms
+```
+
+Verify the chunk lines show `ColumnarScan` and the top `Buffers` line shows a much lower count. With rows grouped by machine and sensor and each column stored separately, PostgreSQL reads only `time` and `value` for the three sensors in the query.
+
+The planning time is longer on the first run in a `psql` session. On the test service, the planning time fell to about 180 ms on a second run in the same session.
+
+Reload the `Machine readings` dashboard and read the panel's stats. Verify the `Stats` tab shows a shorter total request time.
+
+On the test service, the total request time fell from 0.57 s to 0.29 s.
+
+## Export the dashboards
+
+<NumberedList>
+<NumberedItem title="Check both dashboards">
+
+Open each dashboard. Verify every panel loads quickly at the 20-year range.
+
+</NumberedItem>
+<NumberedItem title="Export each dashboard as JSON">
+
+In the sidebar on the right of the dashboard, select `Export` > `Export as code`, turn on `Share dashboard with another instance`, and select `Download file`.
+
+Verify the `rawSql` fields in each file hold the queries from the cases. You can import each file into another Grafana instance the same way you imported the starting dashboards.
+
+</NumberedItem>
+</NumberedList>
+
+## Troubleshooting
+
+These problems can come up while you follow the tutorial.
+
+- **A panel fails with `permission denied for view sensor_daily`.** You gave `grafana_reader` access to `sensor_data` only, and each continuous aggregate needs its own grant. Run `GRANT SELECT ON sensor_daily TO grafana_reader;` in `psql`, with the name of the continuous aggregate in the error.
+- **A panel that reads a continuous aggregate stops before the newest readings.** You created the continuous aggregate without `timescaledb.materialized_only = false`, so the panel gets only the buckets that the last refresh stored. Run `ALTER MATERIALIZED VIEW sensor_daily SET (timescaledb.materialized_only = false);` in `psql`, with the name of the continuous aggregate the panel reads.
+- **A panel in an imported dashboard reports that its data source was not found.** The panels still point at the data source you selected during the import, and you deleted that data source or added it again since then. Import the dashboard again and select the current data source, as in [Import the slow dashboards](#import-the-slow-dashboards).
+
+## Recap
+
+You learned how to speed up Grafana dashboards by changing how their panels query TimescaleDB. Use this table to match a slow panel to its fix.
+
+| Case | Pattern | What the `Stats` tab shows | Fix |
+|---|---|---|---|
+| 1 | Raw readings over a long time range | A row count far above the panel's width | Group with `time_bucket()` and `$__interval` |
+| 2 | An aggregate calculated from raw readings on each load | A low row count and a long request time | Read a continuous aggregate |
+| 3 | A percentile calculated from raw readings on each load | A low row count and a long request time | Store `percentile_agg()` and combine with `rollup()` |
+| 4 | A panel that has to read raw readings | A long request time after the readings are grouped | Turn on the columnstore |
+
+These measurements were collected from a test Tiger Cloud service with 8 CPUs and 32 GiB of memory, running PostgreSQL 18.7 and TimescaleDB 2.32.3, with Grafana 13.4.1 in a Docker container. Times are the total request time for each panel at the 20-year range, as the median of five runs.
+
+| Case | Panel | Before | After | Change |
+|---|---|---|---|---|
+| 1 | `Temperatures, machine1` | 3.9 s | 0.57 s | 6.8 times faster |
+| 2 | `Peak power by machine` | 2.1 s | 0.24 s | 8.8 times faster |
+| 3 | `Vibration, 95th percentile by machine` | 3.3 s | 1.2 s | 2.8 times faster |
+| 4 | `Temperatures, machine1` | 0.57 s | 0.29 s | 1.9 times faster |
+
+A dashboard runs each panel's query again on every refresh, for every person who has it open. Before the fixes, the three panels took 9.3 s of request time in total on one load of the two dashboards. After the fixes, they take 1.7 s on the same load, and the heavy calculation runs once an hour in the refresh policies.
+
+For your next step, read the stats for the slowest panel on your own dashboard. If the panel aggregates raw readings over a long time range, move its query to a continuous aggregate, so the panel's load time stops growing with the range.
+
+### Learn more
+
+- [Integrate Grafana with Tiger Cloud](https://www.tigerdata.com/docs/integrate/observability-alerting/grafana)
+- [`time_bucket()`](https://www.tigerdata.com/docs/reference/timescaledb/hyperfunctions/time-series-utilities/time_bucket)
+- [Create a continuous aggregate](https://www.tigerdata.com/docs/build/continuous-aggregates/create-a-continuous-aggregate)
+- [Real-time aggregates](https://www.tigerdata.com/docs/learn/continuous-aggregates/real-time-aggregates)
+- [`add_continuous_aggregate_policy()`](https://www.tigerdata.com/docs/reference/timescaledb/continuous-aggregates/add_continuous_aggregate_policy)
+- [`percentile_agg()`](https://www.tigerdata.com/docs/reference/toolkit/percentile-approximation/uddsketch/percentile_agg)
+- [Understand hypercore](https://www.tigerdata.com/docs/learn/columnar-storage/understand-hypercore), the columnstore in TimescaleDB
+- [PostgreSQL query editor](https://grafana.com/docs/grafana/latest/datasources/postgres/query-editor/) in the Grafana documentation, which lists the macros
