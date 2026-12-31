@@ -1,0 +1,793 @@
+---
+title: Tune hypertable ingestion with batching, fewer indexes, and a staging table
+description: Benchmark insert methods, drop unused indexes, and apply late updates through a staging table, using ten years of factory sensor data
+---
+
+import { NumberedList, NumberedItem } from "@components/NumberedList";
+
+This tutorial shows you how to benchmark three insert methods on a hypertable, drop the indexes that slow writes, and apply late-arriving updates through a staging table. It uses a sample manufacturing dataset with hourly readings from ten sensors on each of five factory machines over ten years, with about 4.4 million records in total.
+
+If you want an overview of the ways to write data to a hypertable first, see the guide [Insert data](https://www.tigerdata.com/docs/build/data-management/write-data/insert).
+
+## What you learn
+
+- How to measure ingest speed by insert method and batch size.
+- How to find and drop indexes that slow writes and serve no queries.
+- How to apply late-arriving updates to columnstore chunks through a staging table.
+- Which workloads need a layer between the device and the database.
+
+## Decide whether your devices should write to the database directly
+
+A layer is software that receives the readings from your devices and writes them to the database, such as a message broker, a streaming platform, or a gateway. Use this decision tree to decide whether your devices should write to the database directly or through a layer:
+
+```mermaid
+flowchart TD
+    A["Devices produce readings"] --> B{"Can every device store its readings<br/>for as long as the database or the<br/>network may be unreachable?"}
+    B -- No --> L["Put a layer between the<br/>devices and the database"]
+    B -- Yes --> C{"Does every reading<br/>arrive exactly once?"}
+    C -- No --> L
+    C -- Yes --> D{"Do all devices send the same<br/>fields in the same format?"}
+    D -- No --> L
+    D -- Yes --> E{"Do the devices stay within the<br/>connections and the write rate<br/>that the database accepts?"}
+    E -- No --> L
+    E -- Yes --> F["Devices write to the<br/>database directly, in batches"]
+```
+
+For each question you answer with no, the layer does one of these jobs:
+
+- **Buffering.** It stores readings while the database or the network is unreachable, and delivers them afterward.
+- **Deduplication.** It drops a reading that a device sent more than once. You can also drop repeated readings inside the database with a unique index and `ON CONFLICT DO NOTHING`, which adds an index check to every insert.
+- **Schema drift.** It maps each payload format to the columns of the table, so you can update device firmware without changing the table.
+- **Back-pressure.** It holds a few database connections for the whole fleet, and writes in batches at a rate that the database accepts.
+
+If you need a layer, see [Data ingestion and streaming](https://www.tigerdata.com/docs/integrate/data-ingestion-streaming) for the integrations that Tiger Data documents, which include message brokers, Apache Kafka, and industrial platforms.
+
+## Set up the data
+
+<NumberedList>
+<NumberedItem title="Create a Tiger Cloud service">
+
+Create a Tiger Cloud service by following [our previous guide](https://www.tigerdata.com/docs/get-started/quickstart/create-service). Download the configuration file when you create it, and keep it for the next step. The file holds your connection string.
+
+> **Note:** You can also follow this tutorial with a self-hosted TimescaleDB database instead.
+
+</NumberedItem>
+<NumberedItem title="Connect to your service">
+
+Save your connection string in the `DATABASE_URL` environment variable and connect to your database with these commands:
+
+```bash
+export DATABASE_URL="<connection string>"
+psql "$DATABASE_URL"
+```
+
+Initializing `DATABASE_URL` is required for the loading script in Step 4 and for the other scripts in this tutorial.
+
+</NumberedItem>
+<NumberedItem title="Create the hypertable">
+
+Create the `sensor_data` hypertable and its four indexes by running this SQL in your `psql` session:
+
+```sql
+CREATE TABLE sensor_data (
+    reading_id  bigint NOT NULL,
+    time        timestamptz NOT NULL,
+    device_id   text NOT NULL,
+    tag         text NOT NULL,
+    value       double precision,
+    unit        text,
+    description text
+);
+
+SELECT create_hypertable(
+    'sensor_data',
+    by_range('time', INTERVAL '7 days'),
+    create_default_indexes => false
+);
+
+CREATE UNIQUE INDEX sensor_data_device_tag_time_idx
+    ON sensor_data (device_id, tag, time DESC);
+
+CREATE INDEX sensor_data_time_idx
+    ON sensor_data (time DESC);
+
+CREATE INDEX sensor_data_tag_value_idx
+    ON sensor_data (tag, value);
+
+CREATE INDEX sensor_data_reading_id_idx
+    ON sensor_data (reading_id);
+```
+
+The three indexes after the unique index play the role of the indexes that an application collects over the years.
+
+</NumberedItem>
+<NumberedItem title="Load the manufacturing dataset">
+
+Type `\q` to quit `psql`. Stay in the same terminal, so `DATABASE_URL` keeps its value, and download `manufacturing.zip`.
+
+Unzip the dataset and install `psycopg`, the PostgreSQL driver for Python, by running these commands:
+
+```bash
+unzip manufacturing.zip
+pip install "psycopg[binary]"
+```
+
+Save this script as `load_data.py` and run it in the same directory. It may take a minute or two, depending on your internet connection.
+
+```python
+"""
+Load manufacturing.csv into the sensor_data hypertable.
+
+The script numbers each reading in file order, which is time order,
+and shifts every timestamp forward so the newest reading falls in
+the current hour.
+"""
+import csv
+import os
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+import psycopg
+
+CSV_PATH = Path(__file__).resolve().parent / "manufacturing.csv"
+COPY_SQL = """
+    COPY sensor_data
+        (reading_id, time, device_id, tag, value, unit, description)
+    FROM STDIN
+"""
+
+
+def read_rows():
+    with CSV_PATH.open(newline="", encoding="utf-8") as f:
+        yield from csv.DictReader(f)
+
+
+def main():
+    url = os.environ.get("DATABASE_URL")
+    if not url:
+        sys.exit("Set DATABASE_URL to your service connection string.")
+    if not CSV_PATH.exists():
+        sys.exit(f"Can't find {CSV_PATH}. Unzip manufacturing.zip first.")
+
+    print("Finding the newest reading in the file...")
+    newest = max(datetime.fromisoformat(r["time"]) for r in read_rows())
+    this_hour = datetime.now(timezone.utc).replace(
+        minute=0, second=0, microsecond=0
+    )
+    shift = this_hour - newest
+    print(f"Shifting timestamps forward by {shift.days} days.")
+
+    with psycopg.connect(url) as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT count(*) FROM sensor_data")
+            if cur.fetchone()[0] > 0:
+                sys.exit("sensor_data already has rows. Nothing loaded.")
+
+            with cur.copy(COPY_SQL) as copy:
+                for reading_id, r in enumerate(read_rows(), start=1):
+                    copy.write_row((
+                        reading_id,
+                        datetime.fromisoformat(r["time"]) + shift,
+                        r["device_id"],
+                        r["tag"],
+                        r["value"],
+                        r["unit"],
+                        r["description"],
+                    ))
+                    if reading_id % 500_000 == 0:
+                        print(f"Sent {reading_id:,} rows...")
+
+    print(f"Loaded {reading_id:,} rows into sensor_data.")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+The loading script does three things:
+
+- It reads the file once to find the newest reading, then shifts every timestamp forward by the same amount so the newest reading falls in the current hour. The shift makes the queries about recent days in this tutorial return data.
+- It numbers the readings in the order they appear in the file, which is time order, and stores the number in `reading_id`. One of the indexes you created in Step 3 is on this column.
+- It streams the rows into `sensor_data` with the PostgreSQL `COPY` command, which is much faster than inserting rows one at a time.
+
+Verify the script loaded about 4.4 million rows into the table.
+
+```
+Finding the newest reading in the file...
+Shifting timestamps forward by 119 days.
+Sent 500,000 rows...
+Sent 1,000,000 rows...
+Sent 1,500,000 rows...
+Sent 2,000,000 rows...
+Sent 2,500,000 rows...
+Sent 3,000,000 rows...
+Sent 3,500,000 rows...
+Sent 4,000,000 rows...
+Loaded 4,380,050 rows into sensor_data.
+```
+
+</NumberedItem>
+<NumberedItem title="Verify the data loaded correctly">
+
+Reconnect to your database with `psql`. Update the planner statistics with `ANALYZE` and count the rows and chunks by running this SQL:
+
+```sql
+ANALYZE sensor_data;
+
+SELECT count(*) AS readings,
+       min(time) AS first_reading,
+       max(time) AS last_reading
+FROM sensor_data;
+
+SELECT count(*) AS chunks FROM show_chunks('sensor_data');
+```
+
+Verify the output shows about 4.4 million readings, a time range of about ten years ending in the current hour, and about one chunk per week of data.
+
+```
+ readings |     first_reading      |      last_reading
+----------+------------------------+------------------------
+  4380050 | 2016-12-26 19:00:00+00 | 2026-12-24 19:00:00+00
+(1 row)
+
+ chunks
+--------
+    523
+(1 row)
+```
+
+</NumberedItem>
+</NumberedList>
+
+## Benchmark insert methods and batch sizes
+
+<NumberedList>
+<NumberedItem title="Save the benchmark script (in a second terminal)">
+
+Open a second terminal in the directory where you unzipped `manufacturing.zip`, and set `DATABASE_URL` there with the `export` command from [Set up the data](#set-up-the-data). Save this script as `ingest_benchmark.py` in the same directory:
+
+```python
+"""
+Measure how fast rows load into a copy of the sensor_data hypertable.
+
+The script loads the first rows of manufacturing.csv with three insert
+methods at three batch sizes, and prints the rows per second of each
+of the nine runs.
+"""
+import csv
+import itertools
+import os
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+import psycopg
+
+CSV_PATH = Path(__file__).resolve().parent / "manufacturing.csv"
+SAMPLE_ROWS = 200_000
+MAX_SECONDS = 15
+BATCH_SIZES = (1, 100, 10_000)
+
+COLUMNS = "(reading_id, time, device_id, tag, value, unit, description)"
+INSERT_SQL = f"""
+    INSERT INTO sensor_data_bench {COLUMNS}
+    VALUES (%s, %s, %s, %s, %s, %s, %s)
+"""
+UNNEST_SQL = f"""
+    INSERT INTO sensor_data_bench {COLUMNS}
+    SELECT * FROM unnest(
+        %s::bigint[], %s::timestamptz[], %s::text[], %s::text[],
+        %s::double precision[], %s::text[], %s::text[]
+    )
+"""
+COPY_SQL = f"COPY sensor_data_bench {COLUMNS} FROM STDIN"
+
+
+def read_sample():
+    with CSV_PATH.open(newline="", encoding="utf-8") as f:
+        sample = itertools.islice(csv.DictReader(f), SAMPLE_ROWS)
+        return [
+            (
+                reading_id,
+                datetime.fromisoformat(r["time"]),
+                r["device_id"],
+                r["tag"],
+                float(r["value"]),
+                r["unit"],
+                r["description"],
+            )
+            for reading_id, r in enumerate(sample, start=1)
+        ]
+
+
+def insert(cur, batch):
+    cur.executemany(INSERT_SQL, batch)
+
+
+def insert_unnest(cur, batch):
+    cur.execute(UNNEST_SQL, [list(column) for column in zip(*batch)])
+
+
+def copy(cur, batch):
+    with cur.copy(COPY_SQL) as writer:
+        for row in batch:
+            writer.write_row(row)
+
+
+METHODS = (
+    ("INSERT", insert),
+    ("INSERT ... UNNEST", insert_unnest),
+    ("COPY", copy),
+)
+
+
+def run(conn, load, rows, batch_size):
+    conn.execute("TRUNCATE sensor_data_bench")
+    loaded = 0
+    start = time.perf_counter()
+    while loaded < len(rows) and time.perf_counter() - start < MAX_SECONDS:
+        batch = rows[loaded:loaded + batch_size]
+        with conn.transaction(), conn.cursor() as cur:
+            load(cur, batch)
+        loaded += len(batch)
+    return loaded, time.perf_counter() - start
+
+
+def main():
+    url = os.environ.get("DATABASE_URL")
+    if not url:
+        sys.exit("Set DATABASE_URL to your service connection string.")
+    if not CSV_PATH.exists():
+        sys.exit(f"Can't find {CSV_PATH}. Unzip manufacturing.zip first.")
+
+    rows = read_sample()
+    with psycopg.connect(url, autocommit=True) as conn:
+        conn.execute("DROP TABLE IF EXISTS sensor_data_bench")
+        conn.execute(
+            "CREATE TABLE sensor_data_bench (LIKE sensor_data INCLUDING ALL)"
+        )
+        conn.execute("""
+            SELECT create_hypertable(
+                'sensor_data_bench',
+                by_range('time', INTERVAL '7 days'),
+                create_default_indexes => false
+            )
+        """)
+
+        print(f"{'method':<18}{'batch_size':>11}{'rows':>9}"
+              f"{'seconds':>9}{'rows_per_sec':>14}")
+        for name, load in METHODS:
+            for batch_size in BATCH_SIZES:
+                loaded, seconds = run(conn, load, rows, batch_size)
+                print(f"{name:<18}{batch_size:>11,}{loaded:>9,}"
+                      f"{seconds:>9.1f}{loaded / seconds:>14,.0f}",
+                      flush=True)
+
+        conn.execute("DROP TABLE sensor_data_bench")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+The benchmark script does three things:
+
+- It creates `sensor_data_bench`, an empty hypertable with the same columns, indexes, and chunk interval as `sensor_data`, and drops it at the end.
+- It loads the first 200,000 rows of `manufacturing.csv` into `sensor_data_bench` nine times, once for each insert method at each batch size, and commits every batch as one transaction. It stops a run after 15 seconds, so slow runs load fewer rows.
+- It sends each batch with one of three insert methods:
+  - **`INSERT`.** The script sends one statement for each row.
+  - **`INSERT ... UNNEST`.** The script sends one statement for the whole batch with one array for each column, and PostgreSQL expands the arrays into rows with [`unnest()`](https://www.postgresql.org/docs/current/functions-array.html).
+  - **`COPY`.** The script streams the rows through the PostgreSQL [`COPY`](https://www.postgresql.org/docs/current/sql-copy.html) command.
+
+</NumberedItem>
+<NumberedItem title="Run the benchmark">
+
+Run `ingest_benchmark.py` in the second terminal. The script should take about two minutes.
+
+Verify the output shows nine results, and that rows per second rises with batch size for each method. Here's an example output:
+
+```
+method             batch_size     rows  seconds  rows_per_sec
+INSERT                      1      914     15.0            61
+INSERT                    100   61,700     15.0         4,109
+INSERT                 10,000  190,000     15.5        12,235
+INSERT ... UNNEST           1      899     15.0            60
+INSERT ... UNNEST         100   74,900     15.0         4,990
+INSERT ... UNNEST      10,000  200,000      5.4        37,278
+COPY                        1      699     15.0            47
+COPY                      100   61,800     15.0         4,118
+COPY                   10,000  200,000      2.2        90,050
+```
+
+PostgreSQL commits one transaction per batch, and the script waits for the network round trips for each batch, so that fixed cost is divided among more rows as the batch grows.
+
+</NumberedItem>
+</NumberedList>
+
+## Remove indexes that slow writes
+
+<NumberedList>
+<NumberedItem title="List the size and the scans of each index (in the first terminal)">
+
+Back in the first terminal, run this query, which plays the role of a dashboard panel for one sensor:
+
+```sql
+SELECT round(avg(value)::numeric, 2) AS avg_temperature,
+       round(max(value)::numeric, 2) AS max_temperature
+FROM sensor_data
+WHERE device_id = 'machine1'
+  AND tag = 'temperature'
+  AND time >= now() - INTERVAL '1 day';
+```
+
+Run this second query, which plays the role of a dashboard panel for the newest readings:
+
+```sql
+SELECT time, device_id, tag, value
+FROM sensor_data
+ORDER BY time DESC
+LIMIT 10;
+```
+
+List the size of each index and the number of scans that used it, from the [`pg_stat_user_indexes`](https://www.postgresql.org/docs/current/monitoring-stats.html#MONITORING-PG-STAT-ALL-INDEXES-VIEW) view, by running this SQL:
+
+```sql
+SELECT substr(s.indexrelname, length(c.chunk_name) + 2) AS index_name,
+       pg_size_pretty(sum(pg_relation_size(s.indexrelid))) AS size,
+       sum(s.idx_scan) AS scans
+FROM timescaledb_information.chunks AS c
+JOIN pg_stat_user_indexes AS s
+  ON s.schemaname = c.chunk_schema
+ AND s.relname = c.chunk_name
+WHERE c.hypertable_name = 'sensor_data'
+GROUP BY index_name
+ORDER BY scans, index_name;
+```
+
+Verify that `sensor_data_reading_id_idx` and `sensor_data_tag_value_idx` show no scans.
+
+```
+           index_name            |  size  | scans
+---------------------------------+--------+-------
+ sensor_data_reading_id_idx      | 102 MB |     0
+ sensor_data_tag_value_idx       | 263 MB |     0
+ sensor_data_device_tag_time_idx | 269 MB |     2
+ sensor_data_time_idx            | 61 MB  |   523
+(4 rows)
+```
+
+On your own service, read the counts after your workload has run a full cycle, such as a month that includes its reports. Keep a unique index, whatever its count, because PostgreSQL enforces a constraint with it.
+
+</NumberedItem>
+<NumberedItem title="Drop the indexes with no scans">
+
+Drop the two indexes that no query used by running this SQL:
+
+```sql
+DROP INDEX sensor_data_tag_value_idx;
+DROP INDEX sensor_data_reading_id_idx;
+```
+
+</NumberedItem>
+<NumberedItem title="Run the benchmark again (in the second terminal)">
+
+Run `ingest_benchmark.py` again in the second terminal.
+
+Verify that rows per second is higher than in the first run at 10,000 rows per batch. Here's an example output:
+
+```
+method             batch_size     rows  seconds  rows_per_sec
+INSERT                      1      806     15.0            54
+INSERT                    100   57,400     15.0         3,821
+INSERT                 10,000  200,000     14.5        13,754
+INSERT ... UNNEST           1      790     15.0            53
+INSERT ... UNNEST         100   67,900     15.0         4,524
+INSERT ... UNNEST      10,000  200,000      4.9        41,191
+COPY                        1      598     15.0            40
+COPY                      100   55,200     15.0         3,676
+COPY                   10,000  200,000      1.9       103,197
+```
+
+At 1 and 100 rows per batch, the results can come out slightly higher or lower than in the first run. Most of the time at those batch sizes goes to the commit and the network round trips of each batch, so dropping indexes changes little there.
+
+</NumberedItem>
+</NumberedList>
+
+## Apply late-arriving updates through a staging table
+
+<NumberedList>
+<NumberedItem title="Turn on the columnstore (in the first terminal)">
+
+Back in the first terminal, turn on the [columnstore](https://www.tigerdata.com/docs/learn/columnar-storage/understand-hypercore) for `sensor_data` and convert every chunk older than one week with [`convert_to_columnstore()`](https://www.tigerdata.com/docs/reference/timescaledb/hypercore/convert_to_columnstore) by running this SQL:
+
+```sql
+ALTER TABLE sensor_data SET (
+    timescaledb.enable_columnstore = true,
+    timescaledb.segmentby = 'device_id, tag',
+    timescaledb.orderby = 'time DESC'
+);
+
+DO $$
+DECLARE
+    chunk regclass;
+BEGIN
+    FOR chunk IN
+        SELECT c
+        FROM show_chunks('sensor_data', older_than => INTERVAL '7 days') AS c
+    LOOP
+        CALL convert_to_columnstore(chunk);
+    END LOOP;
+END
+$$;
+```
+
+Count the chunks in the columnstore and in the rowstore by running this SQL:
+
+```sql
+SELECT is_compressed, count(*) AS chunks
+FROM timescaledb_information.chunks
+WHERE hypertable_name = 'sensor_data'
+GROUP BY is_compressed
+ORDER BY is_compressed;
+```
+
+Verify the output shows two chunks where `is_compressed` is `f`, and every other chunk where it is `t`.
+
+```
+ is_compressed | chunks
+---------------+--------
+ f             |      2
+ t             |    521
+(2 rows)
+```
+
+</NumberedItem>
+<NumberedItem title="Create the late readings file">
+
+Create `late_readings.csv`, which plays the role of a batch of corrected vibration readings that arrives one to four months late, by running this SQL:
+
+```sql
+CREATE TEMP VIEW late_readings AS
+SELECT reading_id, time, device_id, tag,
+       value + 0.5 AS value, unit, description
+FROM sensor_data
+WHERE tag = 'vibration'
+  AND time >= date_trunc('day', now()) - INTERVAL '120 days'
+  AND time <  date_trunc('day', now()) - INTERVAL '30 days';
+
+\copy (SELECT * FROM late_readings ORDER BY time, device_id) TO 'late_readings.csv' WITH (FORMAT csv, HEADER)
+```
+
+Verify the output shows `COPY` with about 10,800 rows, one for each hour of 90 days on each of the five machines.
+
+```
+CREATE VIEW
+COPY 10800
+```
+
+</NumberedItem>
+<NumberedItem title="Time one UPDATE for each row (in the second terminal)">
+
+Save this script as `update_rows.py` in the directory where you started `psql`, which is where `psql` wrote `late_readings.csv`, and run it in the second terminal:
+
+```python
+"""
+Apply late_readings.csv to sensor_data with one UPDATE per row.
+
+The script times the updates inside one transaction, then rolls the
+transaction back, so sensor_data keeps its original values.
+"""
+import csv
+import os
+import sys
+import time
+from pathlib import Path
+
+import psycopg
+
+CSV_PATH = Path(__file__).resolve().parent / "late_readings.csv"
+UPDATE_SQL = """
+    UPDATE sensor_data
+    SET value = %s
+    WHERE device_id = %s
+      AND tag = %s
+      AND time = %s
+"""
+
+
+def main():
+    url = os.environ.get("DATABASE_URL")
+    if not url:
+        sys.exit("Set DATABASE_URL to your service connection string.")
+    if not CSV_PATH.exists():
+        sys.exit(f"Can't find {CSV_PATH}. Create it with psql first.")
+
+    with CSV_PATH.open(newline="", encoding="utf-8") as f:
+        rows = [
+            (float(r["value"]), r["device_id"], r["tag"], r["time"])
+            for r in csv.DictReader(f)
+        ]
+
+    with psycopg.connect(url) as conn:
+        with conn.cursor() as cur:
+            start = time.perf_counter()
+            cur.executemany(UPDATE_SQL, rows)
+            seconds = time.perf_counter() - start
+            updated = cur.rowcount
+        conn.rollback()
+
+    print(f"Updated {updated:,} rows with one UPDATE per row "
+          f"in {seconds:.1f} seconds, then rolled back.")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+Verify the script reports about 10,800 rows, the number of rows in the file. Here's an example output:
+
+```
+Updated 10,800 rows with one UPDATE per row in 3.6 seconds, then rolled back.
+```
+
+</NumberedItem>
+<NumberedItem title="Merge the file through a staging table (in the first terminal)">
+
+Back in the first terminal, turn on timing, load the file into the `sensor_data_staging` table with `\copy`, and merge that table into `sensor_data` with one [`INSERT ... ON CONFLICT DO UPDATE`](https://www.postgresql.org/docs/current/sql-insert.html#SQL-ON-CONFLICT) by running this SQL:
+
+```sql
+\timing on
+CREATE TABLE sensor_data_staging (LIKE sensor_data);
+
+\copy sensor_data_staging FROM 'late_readings.csv' WITH (FORMAT csv, HEADER)
+
+INSERT INTO sensor_data
+SELECT * FROM sensor_data_staging
+ON CONFLICT (device_id, tag, time) DO UPDATE
+    SET value = EXCLUDED.value;
+```
+
+Verify that `COPY` and `INSERT` report the same number of rows, and compare the sum of their two times with the time that `update_rows.py` reported. Here's an example output:
+
+```
+Timing is on.
+CREATE TABLE
+Time: 10.601 ms
+COPY 10800
+Time: 108.608 ms
+INSERT 0 10800
+Time: 196.950 ms
+```
+
+</NumberedItem>
+<NumberedItem title="Recompress the changed chunks">
+
+TimescaleDB left the readings that the merge changed in the rowstore. Return them to the columnstore by converting their chunks again with `recompress => true`:
+
+```sql
+DO $$
+DECLARE
+    chunk regclass;
+BEGIN
+    FOR chunk IN
+        SELECT format('%I.%I', chunk_schema, chunk_name)::regclass
+        FROM timescaledb_information.chunks
+        WHERE hypertable_name = 'sensor_data'
+          AND range_end > (SELECT min(time) FROM sensor_data_staging)
+          AND range_start <= (SELECT max(time) FROM sensor_data_staging)
+        ORDER BY range_start
+    LOOP
+        CALL convert_to_columnstore(chunk, recompress => true);
+    END LOOP;
+END
+$$;
+```
+
+</NumberedItem>
+<NumberedItem title="Verify the result">
+
+Count the readings in `sensor_data` and the readings whose value matches the file by running this SQL:
+
+```sql
+SELECT (SELECT count(*) FROM sensor_data) AS readings,
+       (SELECT count(*)
+        FROM sensor_data AS d
+        JOIN sensor_data_staging AS s USING (device_id, tag, time)
+        WHERE d.value = s.value) AS corrected;
+```
+
+Verify the output shows the same `readings` count as in [Set up the data](#set-up-the-data), and a `corrected` count equal to the number of rows in the file.
+
+```
+ readings | corrected
+----------+-----------
+  4380050 |     10800
+(1 row)
+```
+
+Run `EXPLAIN` on a count of the corrected readings to see where TimescaleDB stores them:
+
+```sql
+EXPLAIN (COSTS OFF)
+SELECT count(*)
+FROM sensor_data
+WHERE tag = 'vibration'
+  AND time >= date_trunc('day', now()) - INTERVAL '120 days'
+  AND time <  date_trunc('day', now()) - INTERVAL '30 days';
+```
+
+Verify that each chunk appears in one `Custom Scan (ColumnarScan)` line, with a scan of its `_compressed` table below it. A chunk that still held rows in the rowstore would appear a second time, in a `Bitmap Heap Scan` or an `Index Scan` on the chunk itself. Here's an example output, trimmed to the first chunk:
+
+```
+Finalize Aggregate
+  ->  Custom Scan (ChunkAppend) on sensor_data
+        Chunks excluded during startup: 509
+        ->  Custom Scan (VectorAgg)
+              ->  Custom Scan (ColumnarScan) on _hyper_16_1591_chunk
+                    Vectorized Filter: (("time" >= (date_trunc('day'::text, now()) - '120 days'::interval)) AND ("time" < (date_trunc('day'::text, now()) - '30 days'::interval)))
+                    ->  Index Scan using _hyper_16_1591_chunk_compress_device_id_tag__ts_meta_v2_fir_idx on _hyper_16_1591_chunk_compressed
+                          Index Cond: ((tag = 'vibration'::text) AND (_ts_meta_v2_first_time >= (date_trunc('day'::text, now()) - '120 days'::interval)) AND (_ts_meta_v2_last_time < (date_trunc('day'::text, now()) - '30 days'::interval)))
+```
+
+Drop the staging table with `DROP TABLE sensor_data_staging;`.
+
+</NumberedItem>
+</NumberedList>
+
+## Troubleshooting
+
+These problems can come up while you follow the tutorial.
+
+- **The loading script reports that `sensor_data` already has rows.** An earlier load finished or stopped partway. Run `TRUNCATE sensor_data;` in `psql`, then run the script again.
+- **The benchmark results change from run to run.** Each run lasts 15 seconds at most, and it shares your network connection and your service with other work. Run `ingest_benchmark.py` three times and compare the middle result for each method and batch size.
+- **The listing shows no scans for every index.** PostgreSQL adds a session's scans to the statistics views shortly after the session goes idle, and you ran the listing before the counts from the two dashboard queries arrived. Wait a few seconds, then run the listing in [Remove indexes that slow writes](#remove-indexes-that-slow-writes) again.
+- **The merge fails with `there is no unique or exclusion constraint matching the ON CONFLICT specification`.** The unique index on `device_id`, `tag`, and `time` is missing from `sensor_data`, which happens when you drop `sensor_data_device_tag_time_idx` along with the unused indexes. Run the `CREATE UNIQUE INDEX` statement from [Set up the data](#set-up-the-data) again, then run the merge again.
+- **The merge fails with `tuple decompression limit exceeded by operation`.** The merge has to move more rows out of the columnstore than TimescaleDB allows in one transaction, which is 100,000 rows by default. Run `SET timescaledb.max_tuples_decompressed_per_dml_transaction TO 0;` to remove the limit for your session, then run the merge again. For more detail, see [Troubleshoot hypercore](https://www.tigerdata.com/docs/build/tips-and-tricks/troubleshoot-hypercore).
+
+## Recap
+
+In this tutorial, you measured the ingest speed of a hypertable by insert method and batch size, dropped two indexes that no query used, and applied late readings to columnstore chunks through a staging table. Use this table to find the technique that fits your own system.
+
+| If this is true of your system | Do this | Section |
+|---|---|---|
+| Your devices lose their connection, repeat readings, send different formats, or open more connections than the database accepts | Put a layer, such as a message broker, between the devices and the database | [Decide whether your devices should write to the database directly](#decide-whether-your-devices-should-write-to-the-database-directly) |
+| The process that writes to the database commits one row, or a few rows, at a time | Send thousands of rows in each transaction, with `COPY` or `INSERT ... UNNEST` | [Benchmark insert methods and batch sizes](#benchmark-insert-methods-and-batch-sizes) |
+| Your hypertable has indexes that were added over time | List the scan count of each index after your workload has run a full cycle, then drop the indexes with no scans, apart from unique indexes | [Remove indexes that slow writes](#remove-indexes-that-slow-writes) |
+| Corrected or late readings arrive for data that is already in the columnstore | Load them into a staging table with `\copy`, merge them with one `INSERT ... ON CONFLICT DO UPDATE`, then convert the changed chunks again | [Apply late-arriving updates through a staging table](#apply-late-arriving-updates-through-a-staging-table) |
+
+Here is what each technique changed on a test Tiger Cloud service with 8 CPUs and 32 GiB of memory, running PostgreSQL 18.7 and TimescaleDB 2.32.3. The scripts ran from a computer with a network round trip of about 6 ms to the service, and each rate is the mean of two runs.
+
+**Batch size has the largest effect.** Every method loaded far more rows per second as the batch grew. `COPY` at 10,000 rows per batch loaded about 1,600 times as many rows per second as `INSERT` at one row per batch. A device or gateway that commits each reading in its own transaction stays at the rates in the first column, regardless of service size.
+
+| Rows per second, with four indexes | 1 row per batch | 100 rows per batch | 10,000 rows per batch |
+|---|---|---|---|
+| `INSERT` | 57 | 3,920 | 12,400 |
+| `INSERT ... UNNEST` | 56 | 4,720 | 37,100 |
+| `COPY` | 44 | 3,880 | 89,000 |
+
+**The insert method matters once batches are large.** In the last column, `INSERT ... UNNEST` loaded 3 times as many rows per second as `INSERT`, and `COPY` loaded 7 times as many. At 1 and 100 rows per batch, the three methods loaded at similar rates.
+
+**Dropping the two unused indexes helped at 10,000 rows per batch.** At 1 and 100 rows per batch, the rates stayed the same within the normal variation between runs.
+
+| Rows per second, at 10,000 rows per batch | Four indexes | Two indexes | Change |
+|---|---|---|---|
+| `INSERT` | 12,400 | 13,400 | 8% faster |
+| `INSERT ... UNNEST` | 37,100 | 41,300 | 11% faster |
+| `COPY` | 89,000 | 107,000 | 20% faster |
+
+**The staging table applied the late readings about 12 times faster.** One `UPDATE` for each row took 3.6 seconds for 10,800 readings, and `\copy` plus the merge took 0.3 seconds. You can use the same staging table for backfills and for files that an upstream system sends again with corrections.
+
+For your next step, run the benchmark on a copy of your own table. Change the table name, column list, and sample file in `ingest_benchmark.py`, then run it from the machine that writes to your database, because the results depend on your rows, your indexes, and the network between that machine and the database. Then list the scan counts of your own indexes with the query in [Remove indexes that slow writes](#remove-indexes-that-slow-writes).
+
+### Learn more
+
+- [Insert data](https://www.tigerdata.com/docs/build/data-management/write-data/insert)
+- [Upsert data](https://www.tigerdata.com/docs/build/data-management/write-data/upsert)
+- [Accelerate queries using indexes](https://www.tigerdata.com/docs/build/performance-optimization/indexing)
+- [Improve query and upsert performance](https://www.tigerdata.com/docs/build/performance-optimization/secondary-indexes)
+- [Understand hypercore](https://www.tigerdata.com/docs/learn/columnar-storage/understand-hypercore), the columnstore in TimescaleDB
+- [`convert_to_columnstore()`](https://www.tigerdata.com/docs/reference/timescaledb/hypercore/convert_to_columnstore)
+- [Troubleshoot hypercore](https://www.tigerdata.com/docs/build/tips-and-tricks/troubleshoot-hypercore)
+- [Data ingestion and streaming](https://www.tigerdata.com/docs/integrate/data-ingestion-streaming)
